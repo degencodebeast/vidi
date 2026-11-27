@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
+import { request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { RefusalRecord } from '../src/contract.ts'
@@ -109,6 +110,39 @@ async function withServer(pairing: Pairing, run: (base: string) => Promise<void>
     await new Promise<void>((resolve) => server.close(() => resolve()))
     store.close()
   }
+}
+
+/** A raw POST so an oversize body is sent in full; `fetch` may reset before the server answers. */
+function rawPairPost(base: string, body: string): Promise<{ status: number | string; body: string }> {
+  const url = new URL(`${base}/api/pair`)
+  return new Promise((resolve) => {
+    const req = request(
+      {
+        host: url.hostname,
+        port: url.port,
+        path: url.pathname,
+        method: 'POST',
+        agent: false,
+        headers: {
+          'content-type': 'application/json',
+          'content-length': Buffer.byteLength(body),
+          connection: 'close',
+        },
+      },
+      (res) => {
+        let data = ''
+        res.setEncoding('utf8')
+        res.on('data', (chunk: string) => {
+          data += chunk
+        })
+        res.on('end', () => resolve({ status: res.statusCode ?? 'none', body: data }))
+      },
+    )
+    req.on('error', (error) =>
+      resolve({ status: `error ${(error as NodeJS.ErrnoException).code}`, body: '' }),
+    )
+    req.end(body)
+  })
 }
 
 // ---------------------------------------------------------------- §8 pairing
@@ -311,6 +345,39 @@ test('§9 PAIR_LOCKED: /pair after the first success is refused with PAIR_LOCKED
   assert.equal(tg.sent.length, 1)
   assert.match(tg.sent[0]?.text ?? '', /already paired/i)
   assert.equal(logRecords(logPath).at(-1)?.code, 'PAIR_LOCKED')
+})
+
+test('§8 PAIR_LOCKED a large body after pairing still gets 403 PAIR_LOCKED', async () => {
+  const { pairing, logPath } = openPairing()
+  const { code } = pairing.issueCode({ now: T0 })
+  assert.equal(pairing.pair({ code, now: new Date(T0.getTime() + 1_000) }).status, 200)
+  const before = logRecords(logPath).length
+
+  await withServer(pairing, async (base) => {
+    const res = await rawPairPost(base, JSON.stringify({ code, pad: 'x'.repeat(5_000) }))
+    assert.equal(res.status, 403)
+    assert.deepEqual(JSON.parse(res.body), { state: 'refused', code: 'PAIR_LOCKED' })
+  })
+
+  const records = logRecords(logPath)
+  assert.equal(records.length, before + 1)
+  assert.equal(records.at(-1)?.code, 'PAIR_LOCKED')
+  assert.equal(records.at(-1)?.http_status, 403)
+})
+
+test('§9 BAD_PAIR_CODE a large body answers 401 and writes its refusals.log line', async () => {
+  const { pairing, logPath } = openPairing()
+  pairing.issueCode({ now: T0 })
+
+  await withServer(pairing, async (base) => {
+    const res = await rawPairPost(base, JSON.stringify({ code: '000000', pad: 'x'.repeat(5_000) }))
+    assert.equal(res.status, 401)
+    assert.deepEqual(JSON.parse(res.body), { state: 'refused', code: 'BAD_PAIR_CODE' })
+  })
+
+  const records = logRecords(logPath)
+  assert.equal(records.filter((record) => record.code === 'BAD_PAIR_CODE').length, 1)
+  assert.equal(records.at(-1)?.http_status, 401)
 })
 
 // ---------------------------------------------------------------- §9 NOT_PAIRED
