@@ -27,6 +27,8 @@ export const SCHEMA_SQL = `
     request_message_id INTEGER,
     request_key TEXT UNIQUE,
     approve_attempt_id TEXT,
+    why_asked INTEGER NOT NULL DEFAULT 0,
+    teammate_reply TEXT,
     created_at TEXT NOT NULL
   );
 
@@ -62,6 +64,7 @@ export const SCHEMA_SQL = `
     request_id INTEGER NOT NULL REFERENCES requests(id),
     version INTEGER NOT NULL,
     terms_hash TEXT NOT NULL,
+    actor TEXT NOT NULL DEFAULT '',
     started_at TEXT NOT NULL,
     ends_at TEXT NOT NULL,
     ended_at TEXT
