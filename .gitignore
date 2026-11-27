@@ -9,3 +9,5 @@ data/
 *.sqlite-*
 evidence/raw/
 .claude/settings.local.json
+.omc/
+**/.omc/

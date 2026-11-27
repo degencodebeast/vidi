@@ -1,0 +1,75 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { createIntake } from '../src/intake.ts'
+import { loadConfig } from '../src/config.ts'
+import { lensView } from '../src/lensView.ts'
+import { Store } from '../src/store.ts'
+import type { TelegramPort, TgUpdate } from '../src/telegram.ts'
+
+const GROUP = -100
+const TEAMMATE = 22
+const APPROVER = 11
+const config = loadConfig({
+  TELEGRAM_BOT_TOKEN: 'test-token',
+  TELEGRAM_BOT_USERNAME: 'aoh_test_team_bot',
+  TELEGRAM_GROUP_CHAT_ID: String(GROUP),
+  TELEGRAM_APPROVER_USER_ID: String(APPROVER),
+  TELEGRAM_TEST_TEAMMATE_USER_ID: String(TEAMMATE),
+})
+
+/** Records what the backend would send to Telegram. The real Bot API cannot run in a test. */
+function fakeTelegram() {
+  const sent: { chatId: number; text: string; replyToMessageId?: number }[] = []
+  const port: TelegramPort = {
+    async sendMessage(input) {
+      sent.push(input)
+      return { messageId: 1000 + sent.length }
+    },
+  }
+  return { port, sent }
+}
+
+const startedAt = new Date('2026-11-27T10:00:00Z')
+const update = (fromId: number, text: string, messageId = 5): TgUpdate => ({
+  update_id: messageId,
+  message: { message_id: messageId, date: startedAt.getTime() / 1000 + 10, chat: { id: GROUP, type: 'group' }, from: { id: fromId, is_bot: false, first_name: 'M (test teammate)' }, text },
+})
+
+test('a valid /request from the requester creates a pending request, posts the card, and shows on the lens', async () => {
+  const store = new Store(':memory:')
+  const tg = fakeTelegram()
+  const intake = createIntake({ config, store, telegram: tg.port, startedAt })
+  const outcome = await intake.handle(update(TEAMMATE, '/request 7,800 USDC to Test Vendor A: Q4 hosting'))
+  assert.equal(outcome.kind, 'created')
+  assert.equal(tg.sent.length, 1)
+  assert.match(tg.sent[0]?.text ?? '', /^\[PENDING\] #1 \| 7,800 USDC -> Test Vendor A \| Q4 hosting \| from M \(test teammate\) \d\d:\d\d \| terms #[0-9a-f]{4}/)
+  assert.equal(tg.sent[0]?.replyToMessageId, 5)
+  const view = lensView({ pending: store.pending(), now: startedAt })
+  assert.equal(view.pending_count, 1)
+  assert.equal(view.card?.amount_display, '7,800 USDC')
+  assert.equal(store.get(1).cardMessageId, 1001)
+})
+
+test('refusals: not a requester, over the cap, bad format; no card is created', async () => {
+  const store = new Store(':memory:')
+  const tg = fakeTelegram()
+  const intake = createIntake({ config, store, telegram: tg.port, startedAt })
+  assert.deepEqual(await intake.handle(update(APPROVER, '/request 10 USDC to X: y', 6)), { kind: 'refused', code: 'NOT_REQUESTER' })
+  assert.deepEqual(await intake.handle(update(TEAMMATE, '/request 24,000 USDC to Test Vendor B: annual licence', 7)), { kind: 'refused', code: 'OVER_CAP' })
+  assert.deepEqual(await intake.handle(update(TEAMMATE, '/request lots USDC to X: y', 8)), { kind: 'refused', code: 'BAD_FORMAT' })
+  assert.equal(store.pending().length, 0)
+  assert.match(tg.sent[1]?.text ?? '', /24,000 USDC is over the cap of 10,000 USDC/)
+})
+
+test('stale messages and other chats are ignored; a migration moves the active chat', async () => {
+  const store = new Store(':memory:')
+  const tg = fakeTelegram()
+  const intake = createIntake({ config, store, telegram: tg.port, startedAt })
+  const stale = update(TEAMMATE, '/request 1 USD to X: y')
+  if (stale.message) stale.message.date = startedAt.getTime() / 1000 - 3600
+  assert.equal((await intake.handle(stale)).kind, 'ignored')
+  const migrate: TgUpdate = { update_id: 9, message: { message_id: 9, date: startedAt.getTime() / 1000, chat: { id: GROUP, type: 'group' }, migrate_to_chat_id: -1001 } }
+  assert.deepEqual(await intake.handle(migrate), { kind: 'chat_migrated', newChatId: -1001 })
+  assert.equal(intake.activeChatId(), -1001)
+  assert.equal(tg.sent.length, 0)
+})
