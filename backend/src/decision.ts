@@ -420,7 +420,9 @@ function checkGrant(gate: Gate, event: CheckGrantEvent): Outcome {
 
   // Step 4: the given hash is not current and its version had a grant.
   if (event.termsHash !== gate.termsHash) {
-    const grant = gate.grants.find((row) => row.termsHash === event.termsHash)
+    // When amends bring back an earlier hash, several grants share it; the latest grant issued
+    // for that hash decides, because it is the one the runner saw last.
+    const grant = gate.grants.findLast((row) => row.termsHash === event.termsHash)
     if (grant !== undefined) {
       // The first event that ended this grant names the answer.
       if (grant.revokedAt !== null) return stateOutcome(409, 'held_after_approval')
