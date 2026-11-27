@@ -18,8 +18,8 @@ Tested in the simulator only (Even Hub simulator 0.9.5, SDK 0.0.16). Not tested 
 
 - The lens follows the backend with a long poll (`fetch`), not a window timer. SDK 0.0.16 replaces window timers with shadow timers, which the host must tick, and the simulator does not tick them. Shadow timers exist so timers keep running while the Even app is in the background. How a phone treats a held 20-second `fetch` with the Even app in the background is not tested.
 
-## What existed before Nov 23, and what came from elsewhere
+## Prior work and outside material
 
-- `app/` started as a copy of Even Realities' minimal Even Hub template (the official starter), upgraded to SDK 0.0.16.
-- `world-view-proto` (the builder's earlier G2 video prototype, not in this repository) was built on 2026-11-24, during the contest, before this idea was chosen. Its recording scripts (`render.mjs`, `take.mjs`, `server.mjs`) are reused for the demo takes. All lens footage in the video is new, from this app.
+- Prior work: app/ started as a copy of Even Realities' minimal Even Hub template (the official starter), upgraded to SDK 0.0.16. The video tools come from outside this repo: video-studio, from my earlier NEAR hackathon project, and world-view-proto (take.mjs, render.mjs, server.mjs), which I built on Nov 24, during the contest.
+- All lens footage in the video is new, from this app.
 - Street footage in the video opening: Pexels video 3874684, used under the Pexels License (https://www.pexels.com/license/). The clip is not in this repository.
