@@ -115,9 +115,8 @@ type VoidRow = {
 
 type DecisionRow = {
   request_id: number
+  state: string
   decided_at: string
-  consumed_at: string | null
-  revoked_at: string | null
 }
 
 type WindowRow = {
@@ -164,6 +163,13 @@ function deltaDisplay({ from, to, currency }: { from: number; to: number; curren
  */
 function voidedFor(db: DatabaseSync, row: CardRow, currentVersion: number): LensVoided | undefined {
   if (row.state !== 'pending' || row.why_asked === 1 || currentVersion <= 1) return undefined
+  // §8: the void clears at the next decision on the request. Any approve attempt is bound to the
+  // version it saw, and an attempt on the current version can only start after the amend that
+  // created it, so its presence means a decision has happened since the void.
+  const laterDecision = db
+    .prepare('SELECT 1 AS seen FROM approve_attempts WHERE request_id = ? AND version = ? LIMIT 1')
+    .get(row.id, currentVersion)
+  if (laterDecision !== undefined) return undefined
   const currentCurrency = cardCurrency(row.currency)
   const grant = db
     .prepare(
@@ -237,19 +243,18 @@ function listCards(db: DatabaseSync): LensCard[] {
 function lastDecision(db: DatabaseSync): LensLastDecision | null {
   const row = db
     .prepare(
-      `SELECT request_id, decided_at, consumed_at, revoked_at
-       FROM grants
-       ORDER BY COALESCE(consumed_at, revoked_at, decided_at) DESC, decided_at DESC, rowid DESC
+      `SELECT id AS request_id, last_decision_state AS state, last_decision_at AS decided_at
+       FROM requests
+       WHERE last_decision_state IS NOT NULL AND last_decision_at IS NOT NULL
+       ORDER BY last_decision_at DESC, id DESC
        LIMIT 1`,
     )
     .get() as DecisionRow | undefined
   if (row === undefined) return null
-  const state = row.consumed_at !== null ? 'consumed' : row.revoked_at !== null ? 'held' : 'approved'
-  const decidedAt = row.consumed_at ?? row.revoked_at ?? row.decided_at
   return {
     request_id: Number(row.request_id),
-    state,
-    decided_at_display: clock(decidedAt),
+    state: row.state as LensLastDecision['state'],
+    decided_at_display: clock(row.decided_at),
   }
 }
 

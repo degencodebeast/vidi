@@ -440,6 +440,8 @@ export class DecisionStore {
     )
     if (!columns.has('why_asked')) this.#db.exec('ALTER TABLE requests ADD COLUMN why_asked INTEGER NOT NULL DEFAULT 0')
     if (!columns.has('teammate_reply')) this.#db.exec('ALTER TABLE requests ADD COLUMN teammate_reply TEXT')
+    if (!columns.has('last_decision_state')) this.#db.exec('ALTER TABLE requests ADD COLUMN last_decision_state TEXT')
+    if (!columns.has('last_decision_at')) this.#db.exec('ALTER TABLE requests ADD COLUMN last_decision_at TEXT')
     const attemptColumns = new Set(
       (this.#db.prepare('PRAGMA table_info(approve_attempts)').all() as { name: string }[]).map((column) => column.name),
     )
@@ -521,6 +523,19 @@ export class DecisionStore {
         requestId,
       )
     if (!after.whyAsked) this.#db.prepare('UPDATE requests SET teammate_reply = NULL WHERE id = ?').run(requestId)
+
+    // §8 `last_decision`: the newest approval, hold or spend. A hold from pending has no grant
+    // row, so the store keeps the time and state here, in the same transaction as the decision.
+    const decidedState =
+      after.state !== before.state &&
+      (after.state === 'approved' || after.state === 'held' || after.state === 'consumed')
+        ? after.state
+        : null
+    if (decidedState !== null) {
+      this.#db
+        .prepare('UPDATE requests SET last_decision_state = ?, last_decision_at = ? WHERE id = ?')
+        .run(decidedState, at, requestId)
+    }
 
     if (options.terms !== undefined && after.version !== before.version) {
       const { amountMinor, currency, payee, reason } = options.terms

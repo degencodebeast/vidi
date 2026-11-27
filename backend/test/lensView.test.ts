@@ -510,6 +510,68 @@ test('§8 last_decision: a hold after approval reports the hold time and state',
   store.close()
 })
 
+test('§8 voided clears at the next decision', () => {
+  const store = new DecisionStore(':memory:')
+  const oldTerms: Terms = { amountMinor: 4_200_000_000, currency: 'USDC', payee: 'Test Vendor D', reason: 'Conference booth' }
+  const newTerms: Terms = { ...oldTerms, amountMinor: 4_950_000_000 }
+  const id = create(store, { terms: oldTerms })
+  const first = approve(store, id, oldTerms, at(5))
+  commit(store, id, first, at(7))
+  store.amend({ requestId: id, terms: newTerms, overCap: false, originalRequester: true, actor: 'Test requester', source: 'telegram', now: at(10) })
+
+  const amended = buildLensView({ store, paired: true, now: at(11), signals: signals() })
+  assert.equal(amended.paired, true)
+  if (!amended.paired) return
+  assert.ok(amended.cards[0]?.voided, 'voided shown right after the voiding amend')
+
+  approve(store, id, newTerms, at(20))
+  store.cancel({ requestId: id, termsHash: termsHash(newTerms), paired: true, approver: true, actor: 'Magic', source: 'lens', now: at(21) })
+
+  const after = buildLensView({ store, paired: true, now: at(22), signals: signals() })
+  assert.equal(after.paired, true)
+  if (!after.paired) return
+  assert.equal(after.cards[0]?.state, 'pending')
+  assert.equal(after.cards[0]?.voided, undefined)
+  store.close()
+})
+
+test('§8 why_asked clears at the next decision', () => {
+  const store = new DecisionStore(':memory:')
+  const id = create(store)
+  store.why({ requestId: id, approver: true, actor: 'Magic', source: 'lens', now: at(2) })
+
+  const asked = buildLensView({ store, paired: true, now: at(3), signals: signals() })
+  assert.equal(asked.paired, true)
+  if (!asked.paired) return
+  assert.equal(asked.cards[0]?.why_asked, true)
+
+  approve(store, id, VENDOR_A, at(5))
+  store.cancel({ requestId: id, termsHash: termsHash(VENDOR_A), paired: true, approver: true, actor: 'Magic', source: 'lens', now: at(6) })
+
+  const after = buildLensView({ store, paired: true, now: at(7), signals: signals() })
+  assert.equal(after.paired, true)
+  if (!after.paired) return
+  assert.equal(after.cards[0]?.state, 'pending')
+  assert.equal(after.cards[0]?.why_asked, false)
+  store.close()
+})
+
+test('§8 last_decision shows a hold from pending', () => {
+  const store = new DecisionStore(':memory:')
+  const id = create(store)
+  store.hold({ requestId: id, approver: true, actor: 'Magic', source: 'lens', now: at(5) })
+
+  const view = buildLensView({ store, paired: true, now: at(6), signals: signals() })
+  assert.equal(view.paired, true)
+  if (!view.paired) return
+  assert.deepEqual(view.last_decision, {
+    request_id: id,
+    state: 'held',
+    decided_at_display: clock(at(5).toISOString()),
+  })
+  store.close()
+})
+
 test('§8 server_time: the payload echoes the backend clock', () => {
   const store = new DecisionStore(':memory:')
   create(store)
