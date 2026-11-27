@@ -9,7 +9,7 @@ export type RequestCommand =
 export const REQUEST_FORM = '/request <amount> <USD|USDC> to <payee>: <reason>'
 
 const COMMAND = /^\/request(?:@(\w+))?(?:\s+([\s\S]*))?$/
-const BODY = /^(\S+)\s+(\S+)\s+to\s+(.+?)\s*:\s*(.+)$/i
+const BODY = /^(\S+)\s+(\S+)\s+to\s+([^:]+)\s*:\s*(.+)$/i
 
 export function parseRequestCommand({ text, botUsername }: { text: string; botUsername: string }): RequestCommand {
   const command = COMMAND.exec(text.trim())

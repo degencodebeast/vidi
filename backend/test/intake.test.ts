@@ -113,6 +113,31 @@ test('§7: a whitespace-only payee is refused as BAD_FORMAT with no stored reque
   assert.equal(store.pending().length, 0)
 })
 
+test('§7: an empty payee with a colon in the reason is refused, while a valid reason colon parses and is stored', async () => {
+  const store = new Store(':memory:')
+  const tg = fakeTelegram()
+  const intake = createIntake({ config, store, telegram: tg.port, startedAt })
+
+  for (const [text, messageId] of [
+    ['/request 100 USDC to  : Q4: hosting', 44],
+    ['/request 100 USDC to : 14:30 invoice', 45],
+  ] as const) {
+    assert.deepEqual(parseRequestCommand({ text, botUsername: 'aoh_test_team_bot' }), { kind: 'bad_format' })
+    assert.deepEqual(await intake.handle(update(TEAMMATE, text, messageId)), { kind: 'refused', code: 'BAD_FORMAT' })
+  }
+  assert.equal(store.pending().length, 0)
+
+  const valid = '/request 100 USDC to Vendor A: 14:30 invoice'
+  assert.deepEqual(parseRequestCommand({ text: valid, botUsername: 'aoh_test_team_bot' }), {
+    kind: 'terms',
+    terms: { amountMinor: 100_000_000, currency: 'USDC', payee: 'Vendor A', reason: '14:30 invoice' },
+  })
+  assert.equal((await intake.handle(update(TEAMMATE, valid, 46))).kind, 'created')
+  assert.equal(store.pending().length, 1)
+  assert.equal(store.get(1).payee, 'Vendor A')
+  assert.equal(store.get(1).reason, '14:30 invoice')
+})
+
 test('the lens version changes when a request arrives and ignores the clock', async () => {
   const { lensVersion } = await import('../src/lensView.ts')
   const store = new Store(':memory:')
