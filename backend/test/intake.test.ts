@@ -73,3 +73,15 @@ test('stale messages and other chats are ignored; a migration moves the active c
   assert.equal(intake.activeChatId(), -1001)
   assert.equal(tg.sent.length, 0)
 })
+
+test('the lens version changes when a request arrives and ignores the clock', async () => {
+  const { lensVersion } = await import('../src/lensView.ts')
+  const store = new Store(':memory:')
+  const tg = fakeTelegram()
+  const intake = createIntake({ config, store, telegram: tg.port, startedAt })
+  const idleA = lensVersion(lensView({ pending: store.pending(), now: startedAt }))
+  const idleB = lensVersion(lensView({ pending: store.pending(), now: new Date(startedAt.getTime() + 60_000) }))
+  assert.equal(idleA, idleB)
+  await intake.handle(update(TEAMMATE, '/request 7,800 USDC to Test Vendor A: Q4 hosting'))
+  assert.notEqual(lensVersion(lensView({ pending: store.pending(), now: startedAt })), idleA)
+})

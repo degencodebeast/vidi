@@ -8,7 +8,8 @@ import {
 import { BACKEND_DOWN_TEXT, isLensView, lensText } from './lensCopy.ts'
 
 const BACKEND = import.meta.env.VITE_AOH_BACKEND_URL ?? 'http://localhost:8787'
-const POLL_MS = 3_000
+const REQUEST_TIMEOUT_MS = 25_000
+const RETRY_MS = 2_000
 const CONTAINER = { containerID: 1, containerName: 'main' } as const
 
 const bridge = await waitForEvenAppBridge()
@@ -41,19 +42,36 @@ function show(text: string): void {
   bridge.textContainerUpgrade(new TextContainerUpgrade({ ...CONTAINER, content: text }))
 }
 
-async function poll(): Promise<void> {
-  try {
-    const response = await fetch(`${BACKEND}/api/lens`, { signal: AbortSignal.timeout(2_500) })
-    const body: unknown = await response.json()
-    // Never show a stale request as pending: anything but a valid view is "backend down".
-    show(response.ok && isLensView(body) ? lensText(body) : BACKEND_DOWN_TEXT)
-  } catch {
-    show(BACKEND_DOWN_TEXT)
+/**
+ * Waits without window.setTimeout. The Even Hub SDK replaces window timers in the WebView with
+ * "shadow timers" that the simulator never ticks; AbortSignal.timeout uses the browser's own timer.
+ */
+function pause(ms: number): Promise<void> {
+  return new Promise(resolve => AbortSignal.timeout(ms).addEventListener('abort', () => resolve(), { once: true }))
+}
+
+let running = true
+
+/** Long poll: the backend answers at once on a change, else holds the request up to 20 s. No interval timer. */
+async function follow(): Promise<void> {
+  let version = ''
+  while (running) {
+    try {
+      const response = await fetch(`${BACKEND}/api/lens?after=${encodeURIComponent(version)}`, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) })
+      const body: unknown = await response.json()
+      if (!response.ok || !isLensView(body)) throw new Error('bad lens view')
+      version = body.version
+      show(lensText(body))
+    } catch {
+      // Never show a stale request as pending.
+      version = ''
+      show(BACKEND_DOWN_TEXT)
+      await pause(RETRY_MS)
+    }
   }
 }
 
-await poll()
-const timer = setInterval(() => void poll(), POLL_MS)
+void follow()
 
 // CLICK_EVENT is 0 and may arrive as `undefined`; resolve the default inside the envelope check
 // so events without that envelope never read as a tap (kept from the template).
@@ -70,7 +88,7 @@ const unsubscribe = bridge.onEvenHubEvent(event => {
     return
   }
   if (sysType === OsEventTypeList.SYSTEM_EXIT_EVENT || sysType === OsEventTypeList.ABNORMAL_EXIT_EVENT) {
-    clearInterval(timer)
+    running = false
     unsubscribe()
   }
 })

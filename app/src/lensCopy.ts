@@ -7,7 +7,7 @@ export type LensCard = {
   requester: string
   created_at_display: string
 }
-export type LensView = { pending_count: number; index: number; card: LensCard | null }
+export type LensView = { pending_count: number; index: number; card: LensCard | null; version: string }
 
 function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null
@@ -30,6 +30,7 @@ export function isLensView(v: unknown): v is LensView {
     isObject(v) &&
     typeof v.pending_count === 'number' &&
     typeof v.index === 'number' &&
+    typeof v.version === 'string' &&
     (v.card === null || isCard(v.card))
   )
 }

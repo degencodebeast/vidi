@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { formatAmount } from './money.ts'
 import type { StoredRequest } from './store.ts'
 import { clock } from './copy.ts'
@@ -42,4 +43,10 @@ export function lensView({ pending, now }: { pending: readonly StoredRequest[]; 
       : null,
     server_time: now.toISOString(),
   }
+}
+
+/** Changes exactly when what the lens would show changes; `server_time` is left out on purpose. */
+export function lensVersion(view: LensView): string {
+  const { server_time: _ignored, ...shown } = view
+  return createHash('sha256').update(JSON.stringify(shown)).digest('hex').slice(0, 16)
 }
