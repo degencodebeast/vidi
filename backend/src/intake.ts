@@ -1,6 +1,7 @@
 import type { Config } from './config.ts'
 import { log } from './log.ts'
 import { formatAmount } from './money.ts'
+import { handlePairCommand, looksLikePairCommand, type Pairing } from './pairing.ts'
 import { parseRequestCommand } from './requestCommand.ts'
 import type { Store } from './store.ts'
 import type { TelegramPort, TgMessage, TgUpdate } from './telegram.ts'
@@ -11,6 +12,8 @@ export type IntakeOutcome =
   | { kind: 'refused'; code: 'BAD_FORMAT' | 'NOT_REQUESTER' | 'OVER_CAP' }
   | { kind: 'created'; requestId: number; cardMessageId: number }
   | { kind: 'chat_migrated'; newChatId: number }
+  | { kind: 'pair_code'; code: string; messageId: number }
+  | { kind: 'pair_refused'; code: 'NOT_APPROVER' | 'PAIR_LOCKED' }
 
 /** Messages older than this, relative to start, are skipped so a restart never acts on stale requests. */
 const STALE_SECONDS = 60
@@ -20,7 +23,19 @@ export type Intake = {
   activeChatId(): number
 }
 
-export function createIntake({ config, store, telegram, startedAt }: { config: Config; store: Store; telegram: TelegramPort; startedAt: Date }): Intake {
+export function createIntake({
+  config,
+  store,
+  telegram,
+  startedAt,
+  pairing,
+}: {
+  config: Config
+  store: Store
+  telegram: TelegramPort
+  startedAt: Date
+  pairing?: Pairing
+}): Intake {
   let chatId = config.groupChatId
 
   async function refuse(message: TgMessage, code: 'BAD_FORMAT' | 'NOT_REQUESTER' | 'OVER_CAP', text: string): Promise<IntakeOutcome> {
@@ -30,6 +45,24 @@ export function createIntake({ config, store, telegram, startedAt }: { config: C
   }
 
   async function handleMessage(message: TgMessage): Promise<IntakeOutcome> {
+    if (pairing !== undefined && looksLikePairCommand(message.text ?? '')) {
+      if (message.date < startedAt.getTime() / 1000 - STALE_SECONDS) return { kind: 'ignored', why: 'stale' }
+      const outcome = await handlePairCommand({
+        message,
+        config,
+        telegram,
+        pairing,
+        now: new Date(message.date * 1000),
+      })
+      switch (outcome.kind) {
+        case 'ignored':
+          return { kind: 'ignored', why: outcome.why }
+        case 'code':
+          return { kind: 'pair_code', code: outcome.code, messageId: outcome.messageId }
+        case 'refused':
+          return { kind: 'pair_refused', code: outcome.code }
+      }
+    }
     if (message.chat.id !== chatId) return { kind: 'ignored', why: 'other chat' }
     if (message.migrate_to_chat_id !== undefined) {
       chatId = message.migrate_to_chat_id

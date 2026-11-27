@@ -2,19 +2,29 @@ import { loadConfig } from './config.ts'
 import { startHttp } from './http.ts'
 import { createIntake } from './intake.ts'
 import { log } from './log.ts'
-import { Store } from './store.ts'
+import { createPairing } from './pairing.ts'
+import { DecisionStore, Store } from './store.ts'
 import { TelegramApiError, TelegramClient } from './telegram.ts'
 
 const config = loadConfig(process.env)
+const [approverUserId] = config.approverUserIds
+if (approverUserId === undefined) throw new Error('missing setting TELEGRAM_APPROVER_USER_ID')
 const store = new Store(config.dbPath)
+// Pairing keeps its own decision-store handle so its codes, device token and refusals use the
+// same writer as every other refusal line. It touches only the pairing and refusal tables.
+const decisionStore = new DecisionStore(config.dbPath, {
+  refusalsPath: process.env.AOH_REFUSALS_LOG?.trim() || 'refusals.log',
+})
+const pairing = createPairing({ store: decisionStore, approver: String(approverUserId) })
 const telegram = new TelegramClient(config.botToken)
-const intake = createIntake({ config, store, telegram, startedAt: new Date() })
-const server = startHttp({ store, port: config.port })
+const intake = createIntake({ config, store, telegram, startedAt: new Date(), pairing })
+const server = startHttp({ store, pairing, port: config.port })
 
 let running = true
 const stop = (): void => {
   running = false
   server.close()
+  decisionStore.close()
 }
 process.on('SIGINT', stop)
 process.on('SIGTERM', stop)
