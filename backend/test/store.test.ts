@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import type { RefusalRecord } from '../src/contract.ts'
 import { DecisionStore, type CreateRequestInput, type DecisionResult } from '../src/store.ts'
 import type { Terms } from '../src/terms.ts'
@@ -812,5 +813,140 @@ test('§9 refusals.log: an intake refusal has no request_id and a refusal count 
   assert.equal(records[0]?.code, 'OVER_CAP')
   assert.equal(records[1]?.code, 'BAD_FORMAT')
   assert.equal(store.refusals().length, 2)
+  store.close()
+})
+
+// ---------------------------------------------------------------- ADV-1 W4
+
+test('W4 a second consume on a consumed request writes its own refusal row', () => {
+  const { store, logPath } = openStore()
+  const terms = USDC(7_800_000_000)
+  const hash = termsHash(terms)
+  const id = create(store, terms).requestId
+  approveAndGrant(store, id, hash)
+
+  const first = store.consume({
+    requestId: id,
+    grantId: 'grant-1',
+    termsHash: hash,
+    receiptRef: 'receipt-1',
+    now: T3,
+    actor: 'spender',
+    source: 'consume',
+  })
+  assert.equal(first.state, 'consumed')
+  assert.deepEqual(refusalRows(store), [])
+
+  const second = store.consume({
+    requestId: id,
+    grantId: 'grant-1',
+    termsHash: hash,
+    receiptRef: 'receipt-2',
+    now: new Date(T3.getTime() + 1000),
+    actor: 'spender',
+    source: 'consume',
+  })
+  assert.equal(second.status, 409)
+  assert.equal(second.state, 'already_consumed')
+  assert.equal(second.applied, false)
+
+  const rows = refusalRows(store)
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0]?.code, 'ALREADY_CONSUMED')
+  assert.equal(rows[0]?.http_status, 409)
+  assert.equal(rows[0]?.request_id, id)
+  assert.equal(rows[0]?.source, 'consume')
+  assert.equal(rows[0]?.actor, 'spender')
+
+  const lines = logRecords(logPath)
+  assert.deepEqual(lines, rows)
+  store.close()
+})
+
+// ---------------------------------------------------------------- ADV-2 §9
+
+test('§9 no refusals.log line for a refusal whose commit failed', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'aoh-store-locked-'))
+  const dbPath = join(dir, 'aoh.db')
+  const logPath = join(dir, 'refusals.log')
+  const store = new DecisionStore(dbPath, { refusalsPath: logPath })
+  const terms = USDC(7_800_000_000)
+  const id = create(store, terms).requestId
+  store.hold({ requestId: id, approver: true, actor: APPROVER, source: 'lens', now: T1 })
+  assert.equal(refusalRows(store).length, 0)
+
+  // Another connection holds a read transaction, so the next COMMIT cannot get its lock.
+  const reader = new DatabaseSync(dbPath)
+  reader.exec('BEGIN')
+  reader.prepare('SELECT count(*) FROM requests').get()
+
+  let error: unknown = null
+  try {
+    store.hold({ requestId: id, approver: true, actor: APPROVER, source: 'lens', now: T2 })
+  } catch (caught) {
+    error = caught
+  }
+  reader.exec('COMMIT')
+  reader.close()
+
+  assert.notEqual(error, null, 'the blocked COMMIT should fail')
+  const rows = refusalRows(store)
+  const lines = logRecords(logPath)
+  assert.equal(rows.length, 0, 'the failed refusal row rolled back')
+  assert.equal(lines.length, 0, '§9: a rolled-back refusal leaves no line in refusals.log')
+  assert.equal(lines.length, rows.length, 'the log and the refusals table must not drift')
+  store.close()
+})
+
+// ---------------------------------------------------------------- ADV-4 W4
+
+test('W4 setTeammateReply and setCardMessageId do not edit a final record', () => {
+  const { store } = openStore()
+  const terms = USDC(7_800_000_000)
+  const hash = termsHash(terms)
+  const id = create(store, terms).requestId
+  approveAndGrant(store, id, hash)
+  store.consume({
+    requestId: id,
+    grantId: 'grant-1',
+    termsHash: hash,
+    receiptRef: 'receipt-1',
+    now: T3,
+    actor: 'spender',
+    source: 'consume',
+  })
+
+  store.setTeammateReply({ requestId: id, reply: 'late reply' })
+  store.setCardMessageId({ requestId: id, cardMessageId: 999 })
+
+  const snapshot = store.get(id)
+  assert.equal(snapshot?.state, 'consumed')
+  assert.equal(snapshot?.teammateReply, null)
+  assert.equal(snapshot?.cardMessageId, null)
+  store.close()
+})
+
+test('W4 setTeammateReply and setCardMessageId do not edit a refused record', () => {
+  const { store } = openStore()
+  const terms = USDC(7_800_000_000)
+  const stored = create(store, terms).requestId
+  store.amend({
+    requestId: stored,
+    terms: USDC(24_000_000_000),
+    overCap: true,
+    originalRequester: true,
+    actor: TEAMMATE,
+    source: 'telegram',
+    now: T1,
+  })
+  assert.equal(store.get(stored)?.state, 'refused')
+
+  store.setTeammateReply({ requestId: stored, reply: 'late reply' })
+  store.setCardMessageId({ requestId: stored, cardMessageId: 999 })
+
+  const snapshot = store.get(stored)
+  assert.equal(snapshot?.state, 'refused')
+  assert.equal(snapshot?.teammateReply, null)
+  assert.equal(snapshot?.cardMessageId, null)
   store.close()
 })

@@ -17,6 +17,7 @@ import {
   type DecisionSource,
   type Gate,
   type Outcome,
+  type OutcomeState,
   type RequestState as DecisionRequestState,
 } from './decision.ts'
 import { isCurrency, type Currency } from './money.ts'
@@ -365,6 +366,20 @@ function toDecisionSource(source: RefusalSource): DecisionSource {
   return source === 'lens' || source === 'voice' ? source : 'telegram'
 }
 
+/**
+ * A consume the reducer answers from a final record carries no code, but §12 W4 still requires its
+ * own refusal row and §9 line. Only the codes §9 defines are mapped; the other consume answers
+ * (`voided_after_edit`, `held_after_approval`, `refused`, `approving`, `held`, `unknown`,
+ * `bad_request`) have no refusal code, so they stay state-only.
+ */
+function consumeRefusalCode(state: OutcomeState): RefusalCode | null {
+  return state === 'already_consumed' ? 'ALREADY_CONSUMED' : state === 'stale_terms' ? 'STALE_TERMS' : null
+}
+
+function isFinalState(state: string): boolean {
+  return state === 'consumed' || state === 'refused'
+}
+
 function toGateGrant(row: GrantRow): Gate['grants'][number] {
   return {
     grantId: row.grant_id,
@@ -431,14 +446,22 @@ export class DecisionStore {
     if (!attemptColumns.has('actor')) this.#db.exec("ALTER TABLE approve_attempts ADD COLUMN actor TEXT NOT NULL DEFAULT ''")
   }
 
-  #transaction<T>(work: () => T): T {
+  #transaction<T>(work: (defer: (record: RefusalRecord) => void) => T): T {
+    const toAppend: RefusalRecord[] = []
+    let committed = false
     this.#db.exec('BEGIN IMMEDIATE')
     try {
-      const result = work()
+      const result = work((record) => {
+        toAppend.push(record)
+      })
       this.#db.exec('COMMIT')
+      committed = true
+      // §9: only a refusal row that committed gets a line, so a failed COMMIT cannot leave the log
+      // with a line the database never wrote.
+      for (const record of toAppend) this.#refusals.append(record)
       return result
     } catch (error) {
-      this.#db.exec('ROLLBACK')
+      if (!committed) this.#db.exec('ROLLBACK')
       throw error
     }
   }
@@ -574,12 +597,12 @@ export class DecisionStore {
     }
   }
 
-  #recordRefusal(input: RefusalLogInput): void {
+  #recordRefusal(input: RefusalLogInput, defer: (record: RefusalRecord) => void): void {
     const record = refusalRecord(input)
     this.#db
       .prepare('INSERT INTO refusals (at, code, http_status, request_id, actor, source) VALUES (?, ?, ?, ?, ?, ?)')
       .run(record.at, record.code, record.http_status, record.request_id ?? null, record.actor, record.source)
-    this.#refusals.append(record)
+    defer(record)
   }
 
   #decide(
@@ -588,18 +611,22 @@ export class DecisionStore {
     context: CommandContext,
     terms?: Terms,
   ): DecisionResult {
-    return this.#transaction(() => {
+    return this.#transaction((defer) => {
       const before = this.#load(requestId)
       const { gate: after, outcome } = reduce(before, event)
       this.#persist(before, after, { now: context.now, by: context.actor, ...(terms === undefined ? {} : { terms }) })
-      if (outcome.code !== null) {
-        this.#recordRefusal({
-          at: context.now.toISOString(),
-          code: outcome.code,
-          ...(before.exists ? { request_id: requestId } : {}),
-          actor: context.actor,
-          source: context.source,
-        })
+      const code = outcome.code ?? (event.type === 'consume' ? consumeRefusalCode(outcome.state) : null)
+      if (code !== null) {
+        this.#recordRefusal(
+          {
+            at: context.now.toISOString(),
+            code,
+            ...(before.exists ? { request_id: requestId } : {}),
+            actor: context.actor,
+            source: context.source,
+          },
+          defer,
+        )
       }
       return { ...outcome, requestId }
     })
@@ -610,7 +637,7 @@ export class DecisionStore {
     const hash = input.terms === null ? '' : termsHash(input.terms)
 
     if (!input.valid) {
-      return this.#transaction(() => {
+      return this.#transaction((defer) => {
         const { outcome } = reduce(emptyGate(), {
           type: 'create',
           requestId: 0,
@@ -620,12 +647,15 @@ export class DecisionStore {
           refusal: input.refusal,
         })
         if (outcome.code !== null) {
-          this.#recordRefusal({
-            at: input.now.toISOString(),
-            code: outcome.code,
-            actor: input.actor,
-            source: input.source,
-          })
+          this.#recordRefusal(
+            {
+              at: input.now.toISOString(),
+              code: outcome.code,
+              actor: input.actor,
+              source: input.source,
+            },
+            defer,
+          )
         }
         return { ...outcome, requestId: 0 }
       })
@@ -786,11 +816,21 @@ export class DecisionStore {
   }
 
   setCardMessageId({ requestId, cardMessageId }: { requestId: number; cardMessageId: number }): void {
-    this.#db.prepare('UPDATE requests SET card_message_id = ? WHERE id = ?').run(cardMessageId, requestId)
+    this.#transaction(() => {
+      const row = this.#db.prepare('SELECT state FROM requests WHERE id = ?').get(requestId) as { state: string } | undefined
+      // §12 W4: a consumed or refused record is final; these card-housekeeping writes never edit it.
+      if (row === undefined || isFinalState(row.state)) return
+      this.#db.prepare('UPDATE requests SET card_message_id = ? WHERE id = ?').run(cardMessageId, requestId)
+    })
   }
 
   setTeammateReply({ requestId, reply }: { requestId: number; reply: string | null }): void {
-    this.#db.prepare('UPDATE requests SET teammate_reply = ? WHERE id = ?').run(reply, requestId)
+    this.#transaction(() => {
+      const row = this.#db.prepare('SELECT state FROM requests WHERE id = ?').get(requestId) as { state: string } | undefined
+      // §12 W4: a consumed or refused record is final; a late reply never edits it.
+      if (row === undefined || isFinalState(row.state)) return
+      this.#db.prepare('UPDATE requests SET teammate_reply = ? WHERE id = ?').run(reply, requestId)
+    })
   }
 
   get(requestId: number): RequestSnapshot | null {
