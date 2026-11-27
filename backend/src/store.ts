@@ -1,7 +1,27 @@
 import { DatabaseSync } from 'node:sqlite'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
+import {
+  type ApproveAttempt,
+  type GrantRecord,
+  type RefusalCode,
+  type RefusalRecord,
+  type RefusalSource,
+  type RequesterKind,
+  type RequestVersion,
+} from './contract.ts'
+import {
+  emptyGate,
+  reduce,
+  type DecisionEvent,
+  type DecisionSource,
+  type Gate,
+  type Outcome,
+  type RequestState as DecisionRequestState,
+} from './decision.ts'
 import { isCurrency, type Currency } from './money.ts'
+import { RefusalLog, refusalRecord, type RefusalLogInput } from './refusals.ts'
+import { createSchema } from './schema.ts'
 import { termsHash, type Terms } from './terms.ts'
 
 export type RequestState = 'pending' | 'approved' | 'held' | 'consumed'
@@ -123,6 +143,716 @@ export class Store {
 
   pending(): StoredRequest[] {
     return this.#db.prepare("SELECT * FROM requests WHERE state = 'pending' ORDER BY id").all().map(toRequest)
+  }
+
+  close(): void {
+    this.#db.close()
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Decision store
+//
+// The decision module's only writer (§12 W1). Every command loads the pure `Gate` from SQLite,
+// runs the reducer once, and writes the returned gate back in one transaction. Intake, the lens
+// API, voice, the Telegram adapter and the grant gate call these methods; none of them writes
+// request, version, attempt, grant or refusal rows itself.
+// ---------------------------------------------------------------------------------------------
+
+const APPROVE_WINDOW_MS = 2_000
+
+const DECISION_STATES: readonly DecisionRequestState[] = [
+  'pending',
+  'approving',
+  'approved',
+  'held',
+  'consumed',
+  'refused',
+]
+
+function toDecisionState(value: string): DecisionRequestState {
+  if (!(DECISION_STATES as readonly string[]).includes(value)) throw new Error(`corrupt request state ${value}`)
+  return value as DecisionRequestState
+}
+
+function toRequesterKind(value: string): RequesterKind {
+  if (value !== 'human' && value !== 'agent') throw new Error(`corrupt requester kind ${value}`)
+  return value
+}
+
+function toCurrency(value: string): Currency {
+  if (!isCurrency(value)) throw new Error(`corrupt currency ${value}`)
+  return value
+}
+
+type RequestRow = {
+  id: number
+  requester: string
+  requester_kind: string
+  amount_minor: number
+  currency: string
+  payee: string
+  reason: string
+  terms_hash: string
+  state: string
+  chat_id: number
+  card_message_id: number | null
+  request_message_id: number | null
+  request_key: string | null
+  approve_attempt_id: string | null
+  why_asked: number
+  teammate_reply: string | null
+  created_at: string
+}
+
+type GrantRow = {
+  grant_id: string
+  request_id: number
+  version: number
+  terms_hash: string
+  decided_by: string
+  decided_at: string
+  consumed_at: string | null
+  receipt_ref: string | null
+  revoked_at: string | null
+  voided_at: string | null
+}
+
+type AttemptRow = {
+  approve_attempt_id: string
+  request_id: number
+  version: number
+  terms_hash: string
+  actor: string
+  started_at: string
+  ends_at: string
+  ended_at: string | null
+}
+
+type RefusalRow = {
+  at: string
+  code: string
+  http_status: number
+  request_id: number | null
+  actor: string
+  source: string
+}
+
+export type DecisionStoreOptions = {
+  /** `refusals.log` (§9). Without it the refusal rows stay in SQLite only. */
+  refusalsPath?: string | null
+}
+
+export type DecisionResult = Outcome & { requestId: number }
+
+export type CreateRequestInput = {
+  chatId: number
+  requester: string
+  requesterKind: RequesterKind
+  requestMessageId?: number | null
+  requestKey?: string | null
+  /** Required for a valid create; not stored for an intake refusal. */
+  terms: Terms | null
+  now: Date
+  valid: boolean
+  refusal?: 'OVER_CAP' | 'BAD_FORMAT' | 'NOT_REQUESTER'
+  actor: string
+  source: RefusalSource
+}
+
+export type ApproveInput = {
+  requestId: number
+  attemptId: string
+  termsHash: string
+  version?: number
+  paired: boolean
+  approver: boolean
+  actor: string
+  source: RefusalSource
+  now: Date
+}
+
+export type CancelInput = {
+  requestId: number
+  termsHash: string
+  version?: number
+  paired: boolean
+  approver: boolean
+  actor: string
+  source: RefusalSource
+  now: Date
+}
+
+export type HoldInput = {
+  requestId: number
+  termsHash?: string
+  version?: number
+  approver: boolean
+  actor: string
+  source: RefusalSource
+  now: Date
+}
+
+export type WhyInput = {
+  requestId: number
+  termsHash?: string
+  version?: number
+  approver: boolean
+  source: RefusalSource
+  actor: string
+  now: Date
+}
+
+export type AmendInput = {
+  requestId: number
+  terms: Terms
+  overCap: boolean
+  originalRequester: boolean
+  actor: string
+  source: RefusalSource
+  now: Date
+}
+
+export type TimerInput = {
+  requestId: number
+  attemptId: string
+  grantId: string
+  now: Date
+}
+
+export type ConsumeInput = {
+  requestId: number
+  grantId: string
+  termsHash: string
+  receiptRef: string
+  now: Date
+  actor: string
+  source: RefusalSource
+}
+
+export type RequestSnapshot = {
+  id: number
+  requester: string
+  requesterKind: RequesterKind
+  chatId: number
+  amountMinor: number
+  currency: Currency
+  payee: string
+  reason: string
+  termsHash: string
+  state: DecisionRequestState
+  version: number
+  cardMessageId: number | null
+  requestMessageId: number | null
+  requestKey: string | null
+  whyAsked: boolean
+  teammateReply: string | null
+  approveAttemptId: string | null
+  createdAt: string
+}
+
+type CommandContext = {
+  now: Date
+  actor: string
+  source: RefusalSource
+}
+
+/**
+ * The reducer names the channel that produced an action for its own bookkeeping; only lens,
+ * voice and Telegram can hold, why or amend today. The refusal log keeps the exact source.
+ */
+function toDecisionSource(source: RefusalSource): DecisionSource {
+  return source === 'lens' || source === 'voice' ? source : 'telegram'
+}
+
+function toGateGrant(row: GrantRow): Gate['grants'][number] {
+  return {
+    grantId: row.grant_id,
+    version: Number(row.version),
+    termsHash: row.terms_hash,
+    decidedBy: row.decided_by,
+    decidedAt: row.decided_at,
+    consumedAt: row.consumed_at,
+    receiptRef: row.receipt_ref,
+    revokedAt: row.revoked_at,
+    voidedAt: row.voided_at,
+  }
+}
+
+function toGrantRecord(row: GrantRow): GrantRecord {
+  return {
+    grant_id: row.grant_id,
+    request_id: Number(row.request_id),
+    version: Number(row.version),
+    terms_hash: row.terms_hash,
+    decided_by: row.decided_by,
+    decided_at: row.decided_at,
+    consumed_at: row.consumed_at,
+    receipt_ref: row.receipt_ref,
+    revoked_at: row.revoked_at,
+    voided_at: row.voided_at,
+  }
+}
+
+function toAttempt(row: AttemptRow): ApproveAttempt {
+  return {
+    approve_attempt_id: row.approve_attempt_id,
+    request_id: Number(row.request_id),
+    version: Number(row.version),
+    terms_hash: row.terms_hash,
+    started_at: row.started_at,
+    ends_at: row.ends_at,
+    ended_at: row.ended_at,
+  }
+}
+
+export class DecisionStore {
+  readonly #db: DatabaseSync
+  readonly #refusals: RefusalLog
+
+  constructor(path: string, options: DecisionStoreOptions = {}) {
+    if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true })
+    this.#db = new DatabaseSync(path)
+    createSchema(this.#db)
+    this.#migrate()
+    this.#refusals = new RefusalLog(options.refusalsPath ?? null)
+  }
+
+  /** Keep a database created by K04's schema usable: add the lens flags and the attempt actor in place. */
+  #migrate(): void {
+    const columns = new Set(
+      (this.#db.prepare('PRAGMA table_info(requests)').all() as { name: string }[]).map((column) => column.name),
+    )
+    if (!columns.has('why_asked')) this.#db.exec('ALTER TABLE requests ADD COLUMN why_asked INTEGER NOT NULL DEFAULT 0')
+    if (!columns.has('teammate_reply')) this.#db.exec('ALTER TABLE requests ADD COLUMN teammate_reply TEXT')
+    const attemptColumns = new Set(
+      (this.#db.prepare('PRAGMA table_info(approve_attempts)').all() as { name: string }[]).map((column) => column.name),
+    )
+    if (!attemptColumns.has('actor')) this.#db.exec("ALTER TABLE approve_attempts ADD COLUMN actor TEXT NOT NULL DEFAULT ''")
+  }
+
+  #transaction<T>(work: () => T): T {
+    this.#db.exec('BEGIN IMMEDIATE')
+    try {
+      const result = work()
+      this.#db.exec('COMMIT')
+      return result
+    } catch (error) {
+      this.#db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  #load(requestId: number): Gate {
+    const row = this.#db.prepare('SELECT * FROM requests WHERE id = ?').get(requestId) as RequestRow | undefined
+    if (row === undefined) return emptyGate()
+
+    const versionRow = this.#db
+      .prepare('SELECT COALESCE(MAX(version), 1) AS version FROM request_versions WHERE request_id = ?')
+      .get(requestId) as { version: number } | undefined
+    const grants = (this.#db.prepare('SELECT * FROM grants WHERE request_id = ? ORDER BY decided_at, rowid').all(requestId) as GrantRow[]).map(
+      toGateGrant,
+    )
+    const attemptRow =
+      row.approve_attempt_id === null
+        ? undefined
+        : (this.#db.prepare('SELECT * FROM approve_attempts WHERE approve_attempt_id = ?').get(row.approve_attempt_id) as
+            | AttemptRow
+            | undefined)
+
+    return {
+      exists: true,
+      requestId: row.id,
+      state: toDecisionState(row.state),
+      version: Number(versionRow?.version ?? 1),
+      termsHash: row.terms_hash,
+      liveAttempt:
+        attemptRow === undefined
+          ? null
+          : {
+              attemptId: attemptRow.approve_attempt_id,
+              version: Number(attemptRow.version),
+              termsHash: attemptRow.terms_hash,
+              actor: attemptRow.actor,
+              startedAt: attemptRow.started_at,
+            },
+      grants,
+      lastVoid: null,
+      whyAsked: Number(row.why_asked) === 1,
+    }
+  }
+
+  /** Writes only the difference between two gates, and never touches a gate the reducer left alone. */
+  #persist(before: Gate, after: Gate, options: { now: Date; terms?: Terms; by?: string }): void {
+    if (!before.exists || before === after) return
+    const at = options.now.toISOString()
+    const requestId = after.requestId
+
+    this.#db
+      .prepare('UPDATE requests SET state = ?, terms_hash = ?, why_asked = ?, approve_attempt_id = ? WHERE id = ?')
+      .run(
+        after.state,
+        after.termsHash,
+        after.whyAsked ? 1 : 0,
+        after.liveAttempt?.attemptId ?? null,
+        requestId,
+      )
+    if (!after.whyAsked) this.#db.prepare('UPDATE requests SET teammate_reply = NULL WHERE id = ?').run(requestId)
+
+    if (options.terms !== undefined && after.version !== before.version) {
+      const { amountMinor, currency, payee, reason } = options.terms
+      this.#db
+        .prepare('UPDATE requests SET amount_minor = ?, currency = ?, payee = ?, reason = ? WHERE id = ?')
+        .run(amountMinor, currency, payee, reason, requestId)
+      this.#db
+        .prepare(
+          `INSERT INTO request_versions (request_id, version, amount_minor, currency, payee, reason, terms_hash, at, "by")
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(requestId, after.version, amountMinor, currency, payee, reason, after.termsHash, at, options.by ?? 'requester')
+    }
+
+    const previousAttempt = before.liveAttempt
+    const nextAttempt = after.liveAttempt
+    if (previousAttempt !== null && previousAttempt.attemptId !== nextAttempt?.attemptId) {
+      this.#db
+        .prepare('UPDATE approve_attempts SET ended_at = ? WHERE approve_attempt_id = ?')
+        .run(at, previousAttempt.attemptId)
+    }
+    if (nextAttempt !== null && nextAttempt.attemptId !== previousAttempt?.attemptId) {
+      const endsAt = new Date(new Date(nextAttempt.startedAt).getTime() + APPROVE_WINDOW_MS).toISOString()
+      this.#db
+        .prepare(
+          `INSERT INTO approve_attempts (approve_attempt_id, request_id, version, terms_hash, actor, started_at, ends_at, ended_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, NULL)`,
+        )
+        .run(
+          nextAttempt.attemptId,
+          requestId,
+          nextAttempt.version,
+          nextAttempt.termsHash,
+          nextAttempt.actor,
+          nextAttempt.startedAt,
+          endsAt,
+        )
+    }
+
+    for (const grant of after.grants) {
+      const previous = before.grants.find((row) => row.grantId === grant.grantId)
+      if (previous === undefined) {
+        this.#db
+          .prepare(
+            `INSERT INTO grants (grant_id, request_id, version, terms_hash, decided_by, decided_at, consumed_at, receipt_ref, revoked_at, voided_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            grant.grantId,
+            requestId,
+            grant.version,
+            grant.termsHash,
+            grant.decidedBy,
+            grant.decidedAt,
+            grant.consumedAt,
+            grant.receiptRef,
+            grant.revokedAt,
+            grant.voidedAt,
+          )
+        continue
+      }
+      if (
+        previous.consumedAt !== grant.consumedAt ||
+        previous.receiptRef !== grant.receiptRef ||
+        previous.revokedAt !== grant.revokedAt ||
+        previous.voidedAt !== grant.voidedAt
+      ) {
+        this.#db
+          .prepare(
+            'UPDATE grants SET consumed_at = ?, receipt_ref = ?, revoked_at = ?, voided_at = ? WHERE grant_id = ?',
+          )
+          .run(grant.consumedAt, grant.receiptRef, grant.revokedAt, grant.voidedAt, grant.grantId)
+      }
+    }
+  }
+
+  #recordRefusal(input: RefusalLogInput): void {
+    const record = refusalRecord(input)
+    this.#db
+      .prepare('INSERT INTO refusals (at, code, http_status, request_id, actor, source) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(record.at, record.code, record.http_status, record.request_id ?? null, record.actor, record.source)
+    this.#refusals.append(record)
+  }
+
+  #decide(
+    requestId: number,
+    event: DecisionEvent,
+    context: CommandContext,
+    terms?: Terms,
+  ): DecisionResult {
+    return this.#transaction(() => {
+      const before = this.#load(requestId)
+      const { gate: after, outcome } = reduce(before, event)
+      this.#persist(before, after, { now: context.now, by: context.actor, ...(terms === undefined ? {} : { terms }) })
+      if (outcome.code !== null) {
+        this.#recordRefusal({
+          at: context.now.toISOString(),
+          code: outcome.code,
+          ...(before.exists ? { request_id: requestId } : {}),
+          actor: context.actor,
+          source: context.source,
+        })
+      }
+      return { ...outcome, requestId }
+    })
+  }
+
+  create(input: CreateRequestInput): DecisionResult {
+    if (input.valid && input.terms === null) throw new Error('a valid create needs terms')
+    const hash = input.terms === null ? '' : termsHash(input.terms)
+
+    if (!input.valid) {
+      return this.#transaction(() => {
+        const { outcome } = reduce(emptyGate(), {
+          type: 'create',
+          requestId: 0,
+          termsHash: hash,
+          at: input.now.toISOString(),
+          valid: false,
+          refusal: input.refusal,
+        })
+        if (outcome.code !== null) {
+          this.#recordRefusal({
+            at: input.now.toISOString(),
+            code: outcome.code,
+            actor: input.actor,
+            source: input.source,
+          })
+        }
+        return { ...outcome, requestId: 0 }
+      })
+    }
+
+    const terms = input.terms as Terms
+    return this.#transaction(() => {
+      const { lastInsertRowid } = this.#db
+        .prepare(
+          `INSERT INTO requests (requester, requester_kind, amount_minor, currency, payee, reason, terms_hash, state, chat_id, request_message_id, request_key, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
+        )
+        .run(
+          input.requester,
+          input.requesterKind,
+          terms.amountMinor,
+          terms.currency,
+          terms.payee,
+          terms.reason,
+          hash,
+          input.chatId,
+          input.requestMessageId ?? null,
+          input.requestKey ?? null,
+          input.now.toISOString(),
+        )
+      const requestId = Number(lastInsertRowid)
+      this.#db
+        .prepare(
+          `INSERT INTO request_versions (request_id, version, amount_minor, currency, payee, reason, terms_hash, at, "by")
+           VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(requestId, terms.amountMinor, terms.currency, terms.payee, terms.reason, hash, input.now.toISOString(), input.actor)
+
+      const { gate, outcome } = reduce(emptyGate(), {
+        type: 'create',
+        requestId,
+        termsHash: hash,
+        at: input.now.toISOString(),
+        valid: true,
+      })
+      this.#db
+        .prepare('UPDATE requests SET state = ?, terms_hash = ?, why_asked = ?, approve_attempt_id = ? WHERE id = ?')
+        .run(gate.state, gate.termsHash, gate.whyAsked ? 1 : 0, gate.liveAttempt?.attemptId ?? null, requestId)
+      return { ...outcome, requestId }
+    })
+  }
+
+  approve(input: ApproveInput): DecisionResult {
+    return this.#decide(
+      input.requestId,
+      {
+        type: 'approve',
+        attemptId: input.attemptId,
+        termsHash: input.termsHash,
+        ...(input.version === undefined ? {} : { version: input.version }),
+        paired: input.paired,
+        approver: input.approver,
+        actor: input.actor,
+        at: input.now.toISOString(),
+      },
+      { now: input.now, actor: input.actor, source: input.source },
+    )
+  }
+
+  cancel(input: CancelInput): DecisionResult {
+    return this.#decide(
+      input.requestId,
+      {
+        type: 'cancel',
+        termsHash: input.termsHash,
+        ...(input.version === undefined ? {} : { version: input.version }),
+        paired: input.paired,
+        approver: input.approver,
+      },
+      { now: input.now, actor: input.actor, source: input.source },
+    )
+  }
+
+  hold(input: HoldInput): DecisionResult {
+    return this.#decide(
+      input.requestId,
+      {
+        type: 'hold',
+        ...(input.termsHash === undefined ? {} : { termsHash: input.termsHash }),
+        ...(input.version === undefined ? {} : { version: input.version }),
+        approver: input.approver,
+        actor: input.actor,
+        source: toDecisionSource(input.source),
+        at: input.now.toISOString(),
+      },
+      { now: input.now, actor: input.actor, source: input.source },
+    )
+  }
+
+  why(input: WhyInput): DecisionResult {
+    return this.#decide(
+      input.requestId,
+      {
+        type: 'why',
+        ...(input.termsHash === undefined ? {} : { termsHash: input.termsHash }),
+        ...(input.version === undefined ? {} : { version: input.version }),
+        approver: input.approver,
+        source: toDecisionSource(input.source),
+        at: input.now.toISOString(),
+      },
+      { now: input.now, actor: input.actor, source: input.source },
+    )
+  }
+
+  amend(input: AmendInput): DecisionResult {
+    return this.#decide(
+      input.requestId,
+      {
+        type: 'amend',
+        termsHash: termsHash(input.terms),
+        overCap: input.overCap,
+        originalRequester: input.originalRequester,
+        actor: input.actor,
+        source: toDecisionSource(input.source),
+        at: input.now.toISOString(),
+      },
+      { now: input.now, actor: input.actor, source: input.source },
+      input.terms,
+    )
+  }
+
+  timer(input: TimerInput): DecisionResult {
+    return this.#transaction(() => {
+      const before = this.#load(input.requestId)
+      const { gate, outcome } = reduce(before, {
+        type: 'timer',
+        attemptId: input.attemptId,
+        grantId: input.grantId,
+        at: input.now.toISOString(),
+      })
+      this.#persist(before, gate, { now: input.now })
+      return { ...outcome, requestId: input.requestId }
+    })
+  }
+
+  checkGrant(input: { requestId: number; termsHash: string }): Outcome {
+    const gate = this.#load(input.requestId)
+    return reduce(gate, { type: 'check_grant', termsHash: input.termsHash }).outcome
+  }
+
+  consume(input: ConsumeInput): DecisionResult {
+    return this.#decide(
+      input.requestId,
+      {
+        type: 'consume',
+        grantId: input.grantId,
+        termsHash: input.termsHash,
+        receiptRef: input.receiptRef,
+        at: input.now.toISOString(),
+      },
+      { now: input.now, actor: input.actor, source: input.source },
+    )
+  }
+
+  setCardMessageId({ requestId, cardMessageId }: { requestId: number; cardMessageId: number }): void {
+    this.#db.prepare('UPDATE requests SET card_message_id = ? WHERE id = ?').run(cardMessageId, requestId)
+  }
+
+  setTeammateReply({ requestId, reply }: { requestId: number; reply: string | null }): void {
+    this.#db.prepare('UPDATE requests SET teammate_reply = ? WHERE id = ?').run(reply, requestId)
+  }
+
+  get(requestId: number): RequestSnapshot | null {
+    const row = this.#db.prepare('SELECT * FROM requests WHERE id = ?').get(requestId) as RequestRow | undefined
+    if (row === undefined) return null
+    const versionRow = this.#db
+      .prepare('SELECT COALESCE(MAX(version), 1) AS version FROM request_versions WHERE request_id = ?')
+      .get(requestId) as { version: number } | undefined
+    return {
+      id: row.id,
+      requester: row.requester,
+      requesterKind: toRequesterKind(row.requester_kind),
+      chatId: Number(row.chat_id),
+      amountMinor: Number(row.amount_minor),
+      currency: toCurrency(row.currency),
+      payee: row.payee,
+      reason: row.reason,
+      termsHash: row.terms_hash,
+      state: toDecisionState(row.state),
+      version: Number(versionRow?.version ?? 1),
+      cardMessageId: row.card_message_id,
+      requestMessageId: row.request_message_id,
+      requestKey: row.request_key,
+      whyAsked: Number(row.why_asked) === 1,
+      teammateReply: row.teammate_reply,
+      approveAttemptId: row.approve_attempt_id,
+      createdAt: row.created_at,
+    }
+  }
+
+  grants(requestId: number): GrantRecord[] {
+    return (this.#db.prepare('SELECT * FROM grants WHERE request_id = ? ORDER BY decided_at, rowid').all(requestId) as GrantRow[]).map(
+      toGrantRecord,
+    )
+  }
+
+  versions(requestId: number): RequestVersion[] {
+    return this.#db
+      .prepare('SELECT * FROM request_versions WHERE request_id = ? ORDER BY version')
+      .all(requestId) as RequestVersion[]
+  }
+
+  attempts(requestId: number): ApproveAttempt[] {
+    return (this.#db.prepare('SELECT * FROM approve_attempts WHERE request_id = ? ORDER BY started_at, rowid').all(requestId) as AttemptRow[]).map(
+      toAttempt,
+    )
+  }
+
+  refusals(): RefusalRecord[] {
+    return (this.#db.prepare('SELECT * FROM refusals ORDER BY id').all() as RefusalRow[]).map((row) => ({
+      at: row.at,
+      code: row.code as RefusalCode,
+      http_status: Number(row.http_status),
+      request_id: row.request_id === null ? undefined : Number(row.request_id),
+      actor: row.actor,
+      source: row.source as RefusalSource,
+    }))
+  }
+
+  /** Read-only access for the lens and the badges, so no other module needs a writable handle. */
+  read<T>(reader: (db: DatabaseSync) => T): T {
+    return reader(this.#db)
   }
 
   close(): void {
