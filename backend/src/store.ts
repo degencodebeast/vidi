@@ -66,6 +66,9 @@ export class Store {
         request_message_id INTEGER NOT NULL,
         created_at TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS processed_updates (
+        update_id INTEGER PRIMARY KEY
+      );
       CREATE TABLE IF NOT EXISTS request_versions (
         request_id INTEGER NOT NULL REFERENCES requests(id),
         version INTEGER NOT NULL,
@@ -100,6 +103,12 @@ export class Store {
       this.#db.exec('ROLLBACK')
       throw error
     }
+  }
+
+  /** Records a Telegram update_id once. Returns false when it was already seen, so a retry is dropped. */
+  claimUpdate(updateId: number): boolean {
+    const { changes } = this.#db.prepare('INSERT OR IGNORE INTO processed_updates (update_id) VALUES (?)').run(updateId)
+    return Number(changes) > 0
   }
 
   setCardMessageId({ id, cardMessageId }: { id: number; cardMessageId: number }): void {

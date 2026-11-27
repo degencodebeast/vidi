@@ -25,5 +25,8 @@ export function parseRequestCommand({ text, botUsername }: { text: string; botUs
   if (!isCurrency(currency)) return { kind: 'bad_format' }
   const amount = parseAmount({ text: amountText, currency })
   if (!amount.ok) return { kind: 'bad_format' }
-  return { kind: 'terms', terms: { amountMinor: amount.minor, currency, payee: payee.trim(), reason: reason.trim() } }
+  const payeeText = payee.trim()
+  const reasonText = reason.trim()
+  if (!payeeText || !reasonText) return { kind: 'bad_format' }
+  return { kind: 'terms', terms: { amountMinor: amount.minor, currency, payee: payeeText, reason: reasonText } }
 }

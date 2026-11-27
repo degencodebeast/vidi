@@ -79,6 +79,7 @@ export function createIntake({ config, store, telegram, startedAt }: { config: C
   return {
     activeChatId: () => chatId,
     async handle(update) {
+      if (!store.claimUpdate(update.update_id)) return { kind: 'ignored', why: 'duplicate update' }
       if (update.message) return handleMessage(update.message)
       return { kind: 'ignored', why: 'not a new message' }
     },
