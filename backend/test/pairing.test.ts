@@ -40,16 +40,33 @@ type PairingFixture = {
   setNow: (value: Date) => void
 }
 
-function openPairing({ code = '123456', token = 'device-token-1' }: { code?: string; token?: string } = {}): PairingFixture {
+function openPairing({
+  code = '123456',
+  token = 'device-token-1',
+  codes,
+}: {
+  code?: string
+  token?: string
+  /** A fixed sequence of codes for tests that issue more than one `/pair` code. */
+  codes?: string[]
+} = {}): PairingFixture {
   const dir = mkdtempSync(join(tmpdir(), 'aoh-pairing-'))
   const logPath = join(dir, 'refusals.log')
   const store = new DecisionStore(':memory:', { refusalsPath: logPath })
   let current = new Date(T0)
+  const queue = codes === undefined ? null : [...codes]
   const pairing = createPairing({
     store,
     approver: String(APPROVER),
     now: () => current,
-    generateCode: () => code,
+    generateCode:
+      queue === null
+        ? () => code
+        : () => {
+            const next = queue.shift()
+            if (next === undefined) throw new Error('ran out of queued pair codes')
+            return next
+          },
     generateToken: () => token,
   })
   return {
@@ -305,6 +322,72 @@ test('§9 BAD_PAIR_CODE: POST /api/pair with a wrong code answers 401 and the re
     assert.equal(response.status, 401)
     assert.deepEqual(await response.json(), { state: 'refused', code: 'BAD_PAIR_CODE' })
   })
+  store.close()
+})
+
+test('§8 pair code stops after 5 wrong codes', () => {
+  const { pairing, store, logPath } = openPairing({ codes: ['111111', '222222'] })
+  assert.equal(pairing.issueCode({ now: T0 }).code, '111111')
+
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const result = pairing.pair({ code: '000000', now: new Date(T0.getTime() + attempt * 1_000) })
+    assertRefused(result, 401, 'BAD_PAIR_CODE')
+  }
+  assert.equal(logRecords(logPath).filter((record) => record.code === 'BAD_PAIR_CODE').length, 5)
+
+  // The sixth try is the right code, but the current code has stopped working.
+  const lockedOut = pairing.pair({ code: '111111', now: new Date(T0.getTime() + 6_000) })
+  assertRefused(lockedOut, 401, 'BAD_PAIR_CODE')
+  assert.equal(store.pairedDevice(), null)
+
+  // A new `/pair` code replaces the old one and pairs the first device.
+  assert.equal(pairing.issueCode({ now: new Date(T0.getTime() + 7_000) }).code, '222222')
+  const paired = pairing.pair({ code: '222222', now: new Date(T0.getTime() + 8_000) })
+  assert.equal(paired.status, 200)
+  if (paired.status !== 200) return
+  assert.equal(paired.deviceToken, 'device-token-1')
+
+  // Once paired, a wrong try still answers PAIR_LOCKED before any code check.
+  const afterPairing = pairing.pair({ code: '000000', now: new Date(T0.getTime() + 9_000) })
+  assertRefused(afterPairing, 403, 'PAIR_LOCKED')
+  assert.equal(pairing.pairedDevice()?.deviceToken, 'device-token-1')
+  store.close()
+})
+
+test('§8 pairing: a new /pair code starts its own wrong-code count at zero', () => {
+  const { pairing, store } = openPairing({ codes: ['111111', '222222'] })
+  assert.equal(pairing.issueCode({ now: T0 }).code, '111111')
+
+  // Four wrong tries leave the first code one try short of the limit.
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    assertRefused(pairing.pair({ code: '000000', now: new Date(T0.getTime() + attempt * 1_000) }), 401, 'BAD_PAIR_CODE')
+  }
+
+  // A new `/pair` replaces the old code; its own count starts at zero, so four more wrong tries
+  // still leave it usable (a shared count of eight would have locked it).
+  assert.equal(pairing.issueCode({ now: new Date(T0.getTime() + 5_000) }).code, '222222')
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    assertRefused(pairing.pair({ code: '000000', now: new Date(T0.getTime() + 6_000 + attempt * 1_000) }), 401, 'BAD_PAIR_CODE')
+  }
+
+  const paired = pairing.pair({ code: '222222', now: new Date(T0.getTime() + 11_000) })
+  assert.equal(paired.status, 200)
+  if (paired.status !== 200) return
+  assert.equal(paired.deviceToken, 'device-token-1')
+  store.close()
+})
+
+test('§8 pairing: a new /pair code replaces the old one', () => {
+  const { pairing, store } = openPairing({ codes: ['111111', '222222'] })
+  assert.equal(pairing.issueCode({ now: T0 }).code, '111111')
+  assert.equal(pairing.issueCode({ now: new Date(T0.getTime() + 1_000) }).code, '222222')
+
+  const oldCode = pairing.pair({ code: '111111', now: new Date(T0.getTime() + 2_000) })
+  assertRefused(oldCode, 401, 'BAD_PAIR_CODE')
+  assert.equal(store.pairedDevice(), null)
+
+  const newCode = pairing.pair({ code: '222222', now: new Date(T0.getTime() + 3_000) })
+  assert.equal(newCode.status, 200)
   store.close()
 })
 
