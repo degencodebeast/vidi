@@ -189,6 +189,7 @@ function toCurrency(value: string): Currency {
 type RequestRow = {
   id: number
   requester: string
+  requester_name: string | null
   requester_kind: string
   amount_minor: number
   currency: string
@@ -249,9 +250,16 @@ export type DecisionResult = Outcome & { requestId: number }
 export type CreateRequestInput = {
   chatId: number
   requester: string
+  /** Telegram display name, read from the account (§10). Falls back to `requester` when absent. */
+  requesterName?: string
   requesterKind: RequesterKind
   requestMessageId?: number | null
   requestKey?: string | null
+  /**
+   * The Telegram `update_id` this create came from. The claim is written in the same transaction
+   * as the request, so a restart cannot bring a duplicate request back (S7-06).
+   */
+  updateId?: number
   /** Required for a valid create; not stored for an intake refusal. */
   terms: Terms | null
   now: Date
@@ -355,6 +363,8 @@ export type PairDeviceResult =
 export type RequestSnapshot = {
   id: number
   requester: string
+  /** Telegram display name (§10); the id is the fallback when no name was captured. */
+  requesterName: string
   requesterKind: RequesterKind
   chatId: number
   amountMinor: number
@@ -461,6 +471,8 @@ export class DecisionStore {
     )
     if (!columns.has('why_asked')) this.#db.exec('ALTER TABLE requests ADD COLUMN why_asked INTEGER NOT NULL DEFAULT 0')
     if (!columns.has('teammate_reply')) this.#db.exec('ALTER TABLE requests ADD COLUMN teammate_reply TEXT')
+    // K10: the card and the lens show the Telegram display name (§10), so keep it with the request.
+    if (!columns.has('requester_name')) this.#db.exec('ALTER TABLE requests ADD COLUMN requester_name TEXT')
     const attemptColumns = new Set(
       (this.#db.prepare('PRAGMA table_info(approve_attempts)').all() as { name: string }[]).map((column) => column.name),
     )
@@ -624,6 +636,23 @@ export class DecisionStore {
     }
   }
 
+  /**
+   * S7-06: records a Telegram `update_id` once. Returns false when it was already seen. Callers
+   * outside a transaction use `claimUpdate`; `create` runs the same statement in its transaction.
+   */
+  #claim(updateId: number): boolean {
+    const { changes } = this.#db.prepare('INSERT OR IGNORE INTO processed_updates (update_id) VALUES (?)').run(updateId)
+    return Number(changes) > 0
+  }
+
+  claimUpdate(updateId: number): boolean {
+    return this.#claim(updateId)
+  }
+
+  #duplicate(requestId = 0): DecisionResult {
+    return { status: 200, state: 'duplicate', code: null, applied: false, requestId }
+  }
+
   #recordRefusal(input: RefusalLogInput, defer: (record: RefusalRecord) => void): void {
     const record = refusalRecord(input)
     this.#db
@@ -665,6 +694,7 @@ export class DecisionStore {
 
     if (!input.valid) {
       return this.#transaction((defer) => {
+        if (input.updateId !== undefined && !this.#claim(input.updateId)) return this.#duplicate()
         const { outcome } = reduce(emptyGate(), {
           type: 'create',
           requestId: 0,
@@ -690,13 +720,17 @@ export class DecisionStore {
 
     const terms = input.terms as Terms
     return this.#transaction(() => {
+      // S7-06: the claim and the request share one transaction, so a crash cannot keep one without
+      // the other, and a restart drops the repeated update instead of posting a second card.
+      if (input.updateId !== undefined && !this.#claim(input.updateId)) return this.#duplicate()
       const { lastInsertRowid } = this.#db
         .prepare(
-          `INSERT INTO requests (requester, requester_kind, amount_minor, currency, payee, reason, terms_hash, state, chat_id, request_message_id, request_key, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
+          `INSERT INTO requests (requester, requester_name, requester_kind, amount_minor, currency, payee, reason, terms_hash, state, chat_id, request_message_id, request_key, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
         )
         .run(
           input.requester,
+          input.requesterName ?? input.requester,
           input.requesterKind,
           terms.amountMinor,
           terms.currency,
@@ -869,6 +903,7 @@ export class DecisionStore {
     return {
       id: row.id,
       requester: row.requester,
+      requesterName: row.requester_name ?? row.requester,
       requesterKind: toRequesterKind(row.requester_kind),
       chatId: Number(row.chat_id),
       amountMinor: Number(row.amount_minor),
@@ -886,6 +921,22 @@ export class DecisionStore {
       approveAttemptId: row.approve_attempt_id,
       createdAt: row.created_at,
     }
+  }
+
+  /** Requests the lens draws: `pending` or `approving`, oldest first (§8). */
+  pending(): RequestSnapshot[] {
+    const rows = this.#db
+      .prepare("SELECT id FROM requests WHERE state IN ('pending', 'approving') ORDER BY created_at, id")
+      .all() as { id: number }[]
+    return rows.map((row) => this.get(row.id)).filter((row): row is RequestSnapshot => row !== null)
+  }
+
+  /** Resolves a `/hold` sent as a reply to the bot's card; the latest request for that card wins. */
+  requestIdByCardMessage({ chatId, cardMessageId }: { chatId: number; cardMessageId: number }): number | null {
+    const row = this.#db
+      .prepare('SELECT id FROM requests WHERE chat_id = ? AND card_message_id = ? ORDER BY id DESC LIMIT 1')
+      .get(chatId, cardMessageId) as { id: number } | undefined
+    return row === undefined ? null : row.id
   }
 
   grants(requestId: number): GrantRecord[] {

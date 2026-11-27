@@ -65,6 +65,8 @@ export type OutcomeState =
   | 'unknown'
   | 'bad_request'
   | 'no_live_attempt'
+  /** Intake only: an already-seen `update_id`, so the create wrote nothing (S7-06). */
+  | 'duplicate'
 
 export type Outcome = {
   status: number
