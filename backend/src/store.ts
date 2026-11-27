@@ -331,6 +331,23 @@ export type ConsumeInput = {
   source: RefusalSource
 }
 
+export type PairCodeRecord = {
+  code: string
+  approver: string
+  expiresAt: string
+  usedAt: string | null
+}
+
+export type PairedDevice = {
+  deviceToken: string
+  approver: string
+  pairedAt: string
+}
+
+export type PairDeviceResult =
+  | { paired: true; device: PairedDevice }
+  | { paired: false; code: 'BAD_PAIR_CODE' | 'PAIR_LOCKED' }
+
 export type RequestSnapshot = {
   id: number
   requester: string
@@ -888,6 +905,113 @@ export class DecisionStore {
       actor: row.actor,
       source: row.source as RefusalSource,
     }))
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Pairing (§8, §9): the same writer records the code, the one paired device and the refusal line.
+  // -------------------------------------------------------------------------------------------
+
+  createPairCode({ code, approver, expiresAt }: { code: string; approver: string; expiresAt: string }): void {
+    this.#db
+      .prepare('INSERT INTO pair_codes (code, approver, expires_at, used_at) VALUES (?, ?, ?, NULL)')
+      .run(code, approver, expiresAt)
+  }
+
+  pairCode(code: string): PairCodeRecord | null {
+    const row = this.#db.prepare('SELECT * FROM pair_codes WHERE code = ?').get(code) as
+      | { code: string; approver: string; expires_at: string; used_at: string | null }
+      | undefined
+    if (row === undefined) return null
+    return {
+      code: row.code,
+      approver: row.approver,
+      expiresAt: row.expires_at,
+      usedAt: row.used_at,
+    }
+  }
+
+  pairedDevice(): PairedDevice | null {
+    const row = this.#db.prepare('SELECT * FROM pairing ORDER BY paired_at, rowid LIMIT 1').get() as
+      | { device_token: string; approver: string; paired_at: string }
+      | undefined
+    if (row === undefined) return null
+    return {
+      deviceToken: row.device_token,
+      approver: row.approver,
+      pairedAt: row.paired_at,
+    }
+  }
+
+  deviceByToken(deviceToken: string): PairedDevice | null {
+    const row = this.#db.prepare('SELECT * FROM pairing WHERE device_token = ?').get(deviceToken) as
+      | { device_token: string; approver: string; paired_at: string }
+      | undefined
+    if (row === undefined) return null
+    return {
+      deviceToken: row.device_token,
+      approver: row.approver,
+      pairedAt: row.paired_at,
+    }
+  }
+
+  /**
+   * §8: the first successful pairing locks, so a paired request answers `PAIR_LOCKED` before the
+   * code is even read; a missing, used or expired code answers `BAD_PAIR_CODE`.
+   */
+  pairDevice({
+    code,
+    deviceToken,
+    actor,
+    now,
+  }: {
+    code: string
+    deviceToken: string
+    actor: string
+    now: Date
+  }): PairDeviceResult {
+    return this.#transaction((defer) => {
+      const locked = this.pairedDevice()
+      if (locked !== null) {
+        this.#recordRefusal({ at: now.toISOString(), code: 'PAIR_LOCKED', actor, source: 'pair' }, defer)
+        return { paired: false, code: 'PAIR_LOCKED' } as const
+      }
+
+      const row = this.pairCode(code)
+      if (row === null || row.usedAt !== null || Date.parse(row.expiresAt) <= now.getTime()) {
+        this.#recordRefusal({ at: now.toISOString(), code: 'BAD_PAIR_CODE', actor, source: 'pair' }, defer)
+        return { paired: false, code: 'BAD_PAIR_CODE' } as const
+      }
+
+      const pairedAt = now.toISOString()
+      this.#db.prepare('UPDATE pair_codes SET used_at = ? WHERE code = ?').run(pairedAt, code)
+      this.#db
+        .prepare('INSERT INTO pairing (device_token, approver, paired_at) VALUES (?, ?, ?)')
+        .run(deviceToken, row.approver, pairedAt)
+      return {
+        paired: true,
+        device: { deviceToken, approver: row.approver, pairedAt },
+      } as const
+    })
+  }
+
+  /**
+   * Records a refusal the `/pair` command decided, through the same log. The codes are limited to
+   * the two the command can produce, so this path can never log a decision code by accident.
+   */
+  recordPairRefusal({
+    at,
+    code,
+    actor,
+    source,
+  }: {
+    at: Date
+    code: 'NOT_APPROVER' | 'PAIR_LOCKED'
+    actor: string
+    source: RefusalSource
+  }): void {
+    this.#transaction((defer) => {
+      this.#recordRefusal({ at: at.toISOString(), code, actor, source }, defer)
+    })
   }
 
   /** Read-only access for the lens and the badges, so no other module needs a writable handle. */
