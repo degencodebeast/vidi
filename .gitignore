@@ -1,0 +1,11 @@
+node_modules/
+dist/
+*.ehpk
+.env
+.env.*
+!.env.example
+data/
+*.sqlite
+*.sqlite-*
+evidence/raw/
+.claude/settings.local.json
