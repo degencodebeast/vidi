@@ -18,7 +18,7 @@ const decisionStore = new DecisionStore(config.dbPath, {
 const pairing = createPairing({ store: decisionStore, approver: String(approverUserId) })
 const telegram = new TelegramClient(config.botToken)
 const intake = createIntake({ config, store, telegram, startedAt: new Date(), pairing })
-const server = startHttp({ store, pairing, port: config.port })
+const server = startHttp({ store, decisionStore, pairing, port: config.port })
 
 let running = true
 const stop = (): void => {

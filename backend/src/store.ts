@@ -203,6 +203,8 @@ type RequestRow = {
   approve_attempt_id: string | null
   why_asked: number
   teammate_reply: string | null
+  held_by: string | null
+  held_at: string | null
   created_at: string
 }
 
@@ -369,6 +371,8 @@ export type RequestSnapshot = {
   requestKey: string | null
   whyAsked: boolean
   teammateReply: string | null
+  heldBy: string | null
+  heldAt: string | null
   approveAttemptId: string | null
   createdAt: string
 }
@@ -461,6 +465,8 @@ export class DecisionStore {
     )
     if (!columns.has('why_asked')) this.#db.exec('ALTER TABLE requests ADD COLUMN why_asked INTEGER NOT NULL DEFAULT 0')
     if (!columns.has('teammate_reply')) this.#db.exec('ALTER TABLE requests ADD COLUMN teammate_reply TEXT')
+    if (!columns.has('held_by')) this.#db.exec('ALTER TABLE requests ADD COLUMN held_by TEXT')
+    if (!columns.has('held_at')) this.#db.exec('ALTER TABLE requests ADD COLUMN held_at TEXT')
     const attemptColumns = new Set(
       (this.#db.prepare('PRAGMA table_info(approve_attempts)').all() as { name: string }[]).map((column) => column.name),
     )
@@ -548,6 +554,11 @@ export class DecisionStore {
         requestId,
       )
     if (!after.whyAsked) this.#db.prepare('UPDATE requests SET teammate_reply = NULL WHERE id = ?').run(requestId)
+    if (after.state === 'held' && before.state !== 'held') {
+      this.#db
+        .prepare('UPDATE requests SET held_by = ?, held_at = ? WHERE id = ?')
+        .run(options.by ?? 'unknown', at, requestId)
+    }
 
     if (options.terms !== undefined && after.version !== before.version) {
       const { amountMinor, currency, payee, reason } = options.terms
@@ -883,6 +894,8 @@ export class DecisionStore {
       requestKey: row.request_key,
       whyAsked: Number(row.why_asked) === 1,
       teammateReply: row.teammate_reply,
+      heldBy: row.held_by,
+      heldAt: row.held_at,
       approveAttemptId: row.approve_attempt_id,
       createdAt: row.created_at,
     }

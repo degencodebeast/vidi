@@ -1,26 +1,16 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import { handleGrantRequest } from './grantRoutes.ts'
+import { CORS, json, readBody } from './httpShared.ts'
 import { log } from './log.ts'
 import { lensVersion, lensView } from './lensView.ts'
 import type { Pairing } from './pairing.ts'
-import type { Store } from './store.ts'
-
-const CORS = {
-  'access-control-allow-origin': '*',
-  'access-control-allow-methods': 'GET, POST, OPTIONS',
-  'access-control-allow-headers': 'content-type, x-device-token',
-  'access-control-max-age': '86400',
-} as const
+import type { DecisionStore, Store } from './store.ts'
 
 const MAX_PAIR_BODY = 4_096
 
 /** How long `GET /api/lens?after=<version>` holds an unchanged view before it answers anyway. */
 const HOLD_MS = 20_000
 const CHECK_MS = 250
-
-function json(res: ServerResponse, status: number, body: unknown): void {
-  res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS })
-  res.end(JSON.stringify(body))
-}
 
 /**
  * Long poll for the lens. The Even Hub SDK replaces window timers in the WebView with "shadow
@@ -47,29 +37,6 @@ function serveLens({ store, req, res, after }: { store: Store; req: IncomingMess
   req.on('close', () => clearInterval(check))
 }
 
-/**
- * Reads the request body up to `limit`. An oversize body is drained and answered with an empty
- * string, never a socket reset: the caller still gets to write its refusal and the client reads it.
- */
-function readBody(req: IncomingMessage, limit: number): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = []
-    let size = 0
-    let tooLarge = false
-    req.on('data', (chunk: Buffer) => {
-      size += chunk.length
-      if (size > limit) {
-        tooLarge = true
-        chunks.length = 0
-        return
-      }
-      if (!tooLarge) chunks.push(chunk)
-    })
-    req.on('end', () => resolve(tooLarge ? '' : Buffer.concat(chunks).toString('utf8')))
-    req.on('error', reject)
-  })
-}
-
 function pairCodeFromBody(raw: string): string {
   try {
     const body: unknown = JSON.parse(raw)
@@ -92,7 +59,17 @@ function servePair({ pairing, req, res }: { pairing: Pairing; req: IncomingMessa
     .catch(() => json(res, 401, { state: 'refused', code: 'BAD_PAIR_CODE' }))
 }
 
-export function startHttp({ store, pairing, port }: { store: Store; pairing?: Pairing; port: number }): Server {
+export function startHttp({
+  store,
+  decisionStore,
+  pairing,
+  port,
+}: {
+  store: Store
+  decisionStore?: DecisionStore
+  pairing?: Pairing
+  port: number
+}): Server {
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost')
     if (req.method === 'OPTIONS') {
@@ -102,6 +79,7 @@ export function startHttp({ store, pairing, port }: { store: Store; pairing?: Pa
     }
     if (req.method === 'GET' && url.pathname === '/api/health') return json(res, 200, { ok: true })
     if (req.method === 'GET' && url.pathname === '/api/lens') return serveLens({ store, req, res, after: url.searchParams.get('after') })
+    if (decisionStore !== undefined && handleGrantRequest({ decisionStore, req, res })) return
     if (req.method === 'POST' && url.pathname === '/api/pair') {
       if (pairing === undefined) return json(res, 503, { state: 'unavailable' })
       return servePair({ pairing, req, res })

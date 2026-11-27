@@ -29,6 +29,8 @@ export const SCHEMA_SQL = `
     approve_attempt_id TEXT,
     why_asked INTEGER NOT NULL DEFAULT 0,
     teammate_reply TEXT,
+    held_by TEXT,
+    held_at TEXT,
     created_at TEXT NOT NULL
   );
 
