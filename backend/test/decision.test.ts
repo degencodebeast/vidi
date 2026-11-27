@@ -236,6 +236,23 @@ test('S4-05 a cancel inside the window ends the attempt and writes nothing', () 
   assert.deepEqual(gate.grants, [])
 })
 
+test('S4-05 a cancel with a hash that is not current while approving still ends the live attempt', () => {
+  const amended = amend(pendingGate(), { termsHash: H2 }).gate
+  const approving = runApprove(amended).gate
+  assert.equal(approving.state, 'approving')
+  assert.equal(approving.version, 2)
+  assert.equal(approving.termsHash, H2)
+
+  const result = cancel(approving, { termsHash: H1, version: 1 })
+  assert.equal(result.outcome.status, 200)
+  assert.equal(result.outcome.state, 'pending')
+  assert.equal(result.outcome.code, null)
+  assert.equal(result.outcome.applied, true)
+  assert.equal(result.gate.state, 'pending')
+  assert.equal(result.gate.liveAttempt, null)
+  assert.deepEqual(result.gate.grants, [])
+})
+
 test('S4-06 a timer from an attempt that is not live does not commit', () => {
   const cancelled = cancel(approvingGate()).gate
   const second = runApprove(cancelled, { attemptId: 'attempt-2' }).gate
@@ -250,6 +267,17 @@ test('S4-06 a timer from an attempt that is not live does not commit', () => {
   const liveTimer = runTimer(staleTimer.gate, { attemptId: 'attempt-2', grantId: 'grant-2' })
   assert.equal(liveTimer.outcome.state, 'approved')
   assert.equal(liveTimer.gate.state, 'approved')
+})
+
+test('S4-06 a non-live timer on a consumed or refused request writes nothing and is no refusal', () => {
+  for (const gate of [consumedGate(), refusedGate()]) {
+    const result = runTimer(gate)
+    assert.equal(result.outcome.status, 200)
+    assert.equal(result.outcome.state, 'no_live_attempt')
+    assert.equal(result.outcome.code, null)
+    assert.equal(result.outcome.applied, false)
+    assert.deepEqual(result.gate, gate)
+  }
 })
 
 test('S4-07 a hold during the window ends the attempt and never commits the approve', () => {
@@ -528,13 +556,25 @@ test('S4-32 a cancel outside the window is a no-op', () => {
   }
 })
 
-test('S4-32 a cancel with a stale hash on a pending request is stale terms', () => {
+test('S4-32 a cancel with a hash that is not current outside the window is a no-op', () => {
   const gate = pendingGate({ version: 2, termsHash: H2 })
   const result = cancel(gate, { termsHash: H1, version: 1 })
-  assert.equal(result.outcome.status, 409)
-  assert.equal(result.outcome.code, 'STALE_TERMS')
+  assert.equal(result.outcome.status, 200)
+  assert.equal(result.outcome.state, 'pending')
+  assert.equal(result.outcome.code, null)
   assert.equal(result.outcome.applied, false)
   assert.deepEqual(result.gate, gate)
+})
+
+test('S4-32 a cancel on a consumed or refused request answers 200 and writes nothing', () => {
+  for (const gate of [consumedGate(), refusedGate()]) {
+    const result = cancel(gate)
+    assert.equal(result.outcome.status, 200)
+    assert.equal(result.outcome.state, gate.state)
+    assert.equal(result.outcome.code, null)
+    assert.equal(result.outcome.applied, false)
+    assert.deepEqual(result.gate, gate)
+  }
 })
 
 test('S4-33 approve, amend, over-cap amend or why on a refused request is already decided', () => {
@@ -602,20 +642,6 @@ test('EO (4) a stale hash is checked before the state row', () => {
 
   const currentApprove = runApprove(held, { termsHash: H1 })
   assert.equal(currentApprove.outcome.code, 'ALREADY_DECIDED')
-})
-
-test('EO (4) a cancel with a hash that is not current is stale terms', () => {
-  const amended = amend(pendingGate(), { termsHash: H2 }).gate
-  assert.equal(amended.version, 2)
-  const approving = runApprove(amended).gate
-  assert.equal(approving.state, 'approving')
-
-  const result = cancel(approving, { termsHash: H1, version: 1 })
-  assert.equal(result.outcome.status, 409)
-  assert.equal(result.outcome.code, 'STALE_TERMS')
-  assert.equal(result.outcome.applied, false)
-  assert.equal(result.gate.state, 'approving')
-  assert.equal(result.gate.liveAttempt?.attemptId, 'attempt-1')
 })
 
 // Section 5, grant gate.
@@ -702,6 +728,31 @@ test('S5-10 a missing terms hash answers 400 bad_request', () => {
   assert.equal(result.outcome.state, 'bad_request')
 })
 
+test('S5 (4) an over-cap amend voided grant answers voided_after_edit before refused', () => {
+  const gate = amend(approvedGate(), { termsHash: H2, overCap: true }).gate
+  assert.equal(gate.state, 'refused')
+  const result = checkGrant(gate, H1)
+  assert.equal(result.outcome.status, 409)
+  assert.equal(result.outcome.state, 'voided_after_edit')
+})
+
+test('S5 (4) a held-then-amended grant answers held_after_approval before refused', () => {
+  const revoked = hold(approvedGate()).gate
+  const gate = amend(revoked, { termsHash: H2, overCap: true }).gate
+  assert.equal(gate.state, 'refused')
+  const result = checkGrant(gate, H1)
+  assert.equal(result.outcome.status, 409)
+  assert.equal(result.outcome.state, 'held_after_approval')
+})
+
+test('S5 (7) a non-current hash with no grant answers stale_terms on held and approving', () => {
+  for (const gate of [heldGate(), approvingGate()]) {
+    const result = checkGrant(gate, H2)
+    assert.equal(result.outcome.status, 409)
+    assert.equal(result.outcome.state, 'stale_terms')
+  }
+})
+
 // Section 5a, consume.
 
 test('S5a-01 the first consume of an active grant answers 200 consumed', () => {
@@ -769,4 +820,31 @@ test('S5a-10 consume while pending answers 404 unknown', () => {
   const result = consume(pendingGate(), { grantId: 'grant-unknown', termsHash: H1 })
   assert.equal(result.outcome.status, 404)
   assert.equal(result.outcome.state, 'unknown')
+})
+
+test('S5a (2) a grant voided by an over-cap amend answers voided_after_edit before refused', () => {
+  const gate = amend(approvedGate(), { termsHash: H2, overCap: true }).gate
+  assert.equal(gate.state, 'refused')
+  const result = consume(gate, { grantId: 'grant-1', termsHash: H1 })
+  assert.equal(result.outcome.status, 409)
+  assert.equal(result.outcome.state, 'voided_after_edit')
+})
+
+test('S5a (2) a grant revoked by a hold then amended answers held_after_approval before refused', () => {
+  const revoked = hold(approvedGate()).gate
+  const gate = amend(revoked, { termsHash: H2, overCap: true }).gate
+  assert.equal(gate.state, 'refused')
+  const result = consume(gate, { grantId: 'grant-1', termsHash: H1 })
+  assert.equal(result.outcome.status, 409)
+  assert.equal(result.outcome.state, 'held_after_approval')
+})
+
+test('S5a (3) a non-current hash with no grant answers stale_terms before approving or held', () => {
+  const approving = consume(approvingGate(), { grantId: 'grant-unknown', termsHash: H2 })
+  assert.equal(approving.outcome.status, 409)
+  assert.equal(approving.outcome.state, 'stale_terms')
+
+  const held = consume(heldGate(), { grantId: 'grant-unknown', termsHash: H2 })
+  assert.equal(held.outcome.status, 409)
+  assert.equal(held.outcome.state, 'stale_terms')
 })

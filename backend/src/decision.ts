@@ -361,8 +361,20 @@ function timerRow(gate: Gate, event: TimerEvent): { gate: Gate; outcome: Outcome
 }
 
 function decide(gate: Gate, event: DecisionAction): { gate: Gate; outcome: Outcome } {
-  // Evaluation order, step 1 and 2, before any row.
+  // Evaluation order, step 1, before any row.
   if (!gate.exists) return { gate, outcome: stateOutcome(404, 'unknown') }
+  // Step 2: a timer whose attempt is not live does nothing and writes nothing, in every state.
+  if (event.type === 'timer') {
+    if (gate.state !== 'approving' || gate.liveAttempt?.attemptId !== event.attemptId) {
+      return { gate, outcome: stateOutcome(200, 'no_live_attempt') }
+    }
+    return timerRow(gate, event)
+  }
+  // Step 2: a cancel from the allowlisted approver skips steps 3 to 5 for any hash.
+  if (event.type === 'cancel' && event.approver) {
+    return cancelRow(gate)
+  }
+  // Step 3: the request is final.
   if (gate.state === 'consumed') return { gate, outcome: refusal('ALREADY_CONSUMED') }
   if (gate.state === 'refused') return { gate, outcome: refusal('ALREADY_DECIDED') }
 
@@ -376,10 +388,8 @@ function decide(gate: Gate, event: DecisionAction): { gate: Gate; outcome: Outco
       return approveRow(gate, event)
     }
     case 'cancel': {
-      if (!event.paired) return { gate, outcome: refusal('NOT_PAIRED') }
+      // Step 3: the caller is allowed. A cancel never checks the hash (step 2 skips it).
       if (!event.approver) return { gate, outcome: refusal('NOT_APPROVER') }
-      // Step 4: the hash or button version is current.
-      if (staleHash(gate, event.termsHash, event.version)) return stale(gate)
       return cancelRow(gate)
     }
     case 'hold': {
@@ -396,18 +406,32 @@ function decide(gate: Gate, event: DecisionAction): { gate: Gate; outcome: Outco
       if (!event.originalRequester) return { gate, outcome: refusal('NOT_ORIGINAL_REQUESTER') }
       return amendRow(gate, event)
     }
-    case 'timer':
-      return timerRow(gate, event)
   }
 }
 
 function checkGrant(gate: Gate, event: CheckGrantEvent): Outcome {
+  // Section 5 answer order, first match wins.
   if (!event.termsHash) return stateOutcome(400, 'bad_request')
   if (!gate.exists) return stateOutcome(404, 'unknown')
-  if (gate.state === 'refused') return stateOutcome(409, 'refused')
-  if (gate.state === 'consumed' && event.termsHash === gate.termsHash) {
-    return stateOutcome(409, 'already_consumed')
+
+  // Step 3: the given hash is the hash of a consumed grant.
+  const consumed = gate.grants.some((row) => row.termsHash === event.termsHash && row.consumedAt !== null)
+  if (consumed) return stateOutcome(409, 'already_consumed')
+
+  // Step 4: the given hash is not current and its version had a grant.
+  if (event.termsHash !== gate.termsHash) {
+    const grant = gate.grants.find((row) => row.termsHash === event.termsHash)
+    if (grant !== undefined) {
+      // The first event that ended this grant names the answer.
+      if (grant.revokedAt !== null) return stateOutcome(409, 'held_after_approval')
+      if (grant.voidedAt !== null) return stateOutcome(409, 'voided_after_edit')
+    }
   }
+
+  // Step 5: the request is refused.
+  if (gate.state === 'refused') return stateOutcome(409, 'refused')
+
+  // Step 6: the given hash is current.
   if (event.termsHash === gate.termsHash) {
     if (gate.state === 'pending' || gate.state === 'approving') return stateOutcome(202, 'pending')
     if (gate.state === 'approved') {
@@ -422,16 +446,9 @@ function checkGrant(gate: Gate, event: CheckGrantEvent): Outcome {
       return stateOutcome(200, 'granted', grant?.grantId)
     }
     if (gate.state === 'held') return stateOutcome(403, 'held')
-    return stateOutcome(409, 'already_consumed')
   }
 
-  const grant = gate.grants.find((row) => row.termsHash === event.termsHash)
-  if (grant !== undefined) {
-    // The first event that ended this grant names the answer.
-    if (grant.revokedAt !== null) return stateOutcome(409, 'held_after_approval')
-    if (grant.voidedAt !== null) return stateOutcome(409, 'voided_after_edit')
-    if (grant.consumedAt !== null) return stateOutcome(409, 'already_consumed')
-  }
+  // Step 7: anything else.
   return stateOutcome(409, 'stale_terms')
 }
 
@@ -439,12 +456,12 @@ function consume(gate: Gate, event: ConsumeEvent): { gate: Gate; outcome: Outcom
   if (!event.grantId || !event.termsHash || !event.receiptRef) {
     return { gate, outcome: stateOutcome(400, 'bad_request') }
   }
+  // Section 5a answer order, first match wins.
   if (!gate.exists) return { gate, outcome: stateOutcome(404, 'unknown') }
-  if (gate.state === 'refused') return { gate, outcome: stateOutcome(409, 'refused') }
 
   const grant = gate.grants.find((row) => row.grantId === event.grantId)
   if (grant !== undefined) {
-    // Section 5a, step 3: the grant row's own end and hash decide before the request state.
+    // Step 2: the grant row's own end and hash decide before the request state.
     if (grant.consumedAt !== null) return { gate, outcome: stateOutcome(409, 'already_consumed') }
     if (grant.revokedAt !== null) return { gate, outcome: stateOutcome(409, 'held_after_approval') }
     if (grant.voidedAt !== null) return { gate, outcome: stateOutcome(409, 'voided_after_edit') }
@@ -459,16 +476,15 @@ function consume(gate: Gate, event: ConsumeEvent): { gate: Gate; outcome: Outcom
         outcome: { status: 200, state: 'consumed', code: null, applied: true, grantId: grant.grantId },
       }
     }
-    if (gate.state === 'approving') return { gate, outcome: stateOutcome(409, 'approving') }
-    if (gate.state === 'held') return { gate, outcome: stateOutcome(403, 'held') }
-    if (event.termsHash !== gate.termsHash) return { gate, outcome: stateOutcome(409, 'stale_terms') }
-    return { gate, outcome: stateOutcome(404, 'unknown') }
+    // The invariants make this branch unreachable; it still answers stale_terms, never 404.
+    return { gate, outcome: stateOutcome(409, 'stale_terms') }
   }
 
-  // Section 5a, step 4: no grant row for this grant id.
+  // Step 3: no grant row for this grant id.
+  if (gate.state === 'refused') return { gate, outcome: stateOutcome(409, 'refused') }
+  if (event.termsHash !== gate.termsHash) return { gate, outcome: stateOutcome(409, 'stale_terms') }
   if (gate.state === 'approving') return { gate, outcome: stateOutcome(409, 'approving') }
   if (gate.state === 'held') return { gate, outcome: stateOutcome(403, 'held') }
-  if (event.termsHash !== gate.termsHash) return { gate, outcome: stateOutcome(409, 'stale_terms') }
   return { gate, outcome: stateOutcome(404, 'unknown') }
 }
 
