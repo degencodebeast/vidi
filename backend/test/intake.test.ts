@@ -1,8 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { createIntake } from '../src/intake.ts'
 import { loadConfig } from '../src/config.ts'
 import { lensView } from '../src/lensView.ts'
+import { parseRequestCommand } from '../src/requestCommand.ts'
 import { Store } from '../src/store.ts'
 import type { TelegramPort, TgUpdate } from '../src/telegram.ts'
 
@@ -72,6 +76,66 @@ test('stale messages and other chats are ignored; a migration moves the active c
   assert.deepEqual(await intake.handle(migrate), { kind: 'chat_migrated', newChatId: -1001 })
   assert.equal(intake.activeChatId(), -1001)
   assert.equal(tg.sent.length, 0)
+})
+
+test('§7: a duplicate update_id is dropped and stays dropped across a restart within the stale window', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'aoh-intake-'))
+  const dbPath = join(dir, 'requests.sqlite')
+  const tg = fakeTelegram()
+  const request = update(TEAMMATE, '/request 7,800 USDC to Test Vendor A: Q4 hosting', 42)
+
+  const firstStore = new Store(dbPath)
+  const firstIntake = createIntake({ config, store: firstStore, telegram: tg.port, startedAt })
+  assert.equal((await firstIntake.handle(request)).kind, 'created')
+  assert.equal(tg.sent.length, 1)
+  assert.deepEqual(await firstIntake.handle(request), { kind: 'ignored', why: 'duplicate update' })
+  assert.equal(tg.sent.length, 1)
+  assert.equal(firstStore.pending().length, 1)
+  firstStore.close()
+
+  const secondStore = new Store(dbPath)
+  const secondIntake = createIntake({ config, store: secondStore, telegram: tg.port, startedAt: new Date(startedAt.getTime() + 20_000) })
+  assert.deepEqual(await secondIntake.handle(request), { kind: 'ignored', why: 'duplicate update' })
+  assert.equal(tg.sent.length, 1)
+  assert.equal(secondStore.pending().length, 1)
+  secondStore.close()
+})
+
+test('§7: a whitespace-only payee is refused as BAD_FORMAT with no stored request', async () => {
+  const text = '/request 100 USDC to  : Q4 hosting'
+  assert.deepEqual(parseRequestCommand({ text, botUsername: 'aoh_test_team_bot' }), { kind: 'bad_format' })
+
+  const store = new Store(':memory:')
+  const tg = fakeTelegram()
+  const intake = createIntake({ config, store, telegram: tg.port, startedAt })
+  assert.deepEqual(await intake.handle(update(TEAMMATE, text, 43)), { kind: 'refused', code: 'BAD_FORMAT' })
+  assert.match(tg.sent[0]?.text ?? '', /Refused: bad format\. Use: \/request <amount> <USD\|USDC> to <payee>: <reason>/)
+  assert.equal(store.pending().length, 0)
+})
+
+test('§7: an empty payee with a colon in the reason is refused, while a valid reason colon parses and is stored', async () => {
+  const store = new Store(':memory:')
+  const tg = fakeTelegram()
+  const intake = createIntake({ config, store, telegram: tg.port, startedAt })
+
+  for (const [text, messageId] of [
+    ['/request 100 USDC to  : Q4: hosting', 44],
+    ['/request 100 USDC to : 14:30 invoice', 45],
+  ] as const) {
+    assert.deepEqual(parseRequestCommand({ text, botUsername: 'aoh_test_team_bot' }), { kind: 'bad_format' })
+    assert.deepEqual(await intake.handle(update(TEAMMATE, text, messageId)), { kind: 'refused', code: 'BAD_FORMAT' })
+  }
+  assert.equal(store.pending().length, 0)
+
+  const valid = '/request 100 USDC to Vendor A: 14:30 invoice'
+  assert.deepEqual(parseRequestCommand({ text: valid, botUsername: 'aoh_test_team_bot' }), {
+    kind: 'terms',
+    terms: { amountMinor: 100_000_000, currency: 'USDC', payee: 'Vendor A', reason: '14:30 invoice' },
+  })
+  assert.equal((await intake.handle(update(TEAMMATE, valid, 46))).kind, 'created')
+  assert.equal(store.pending().length, 1)
+  assert.equal(store.get(1).payee, 'Vendor A')
+  assert.equal(store.get(1).reason, '14:30 invoice')
 })
 
 test('the lens version changes when a request arrives and ignores the clock', async () => {

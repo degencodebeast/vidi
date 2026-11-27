@@ -21,3 +21,12 @@ test('reports a bad format for a malformed request', () => {
   assert.equal(parseRequestCommand({ text: '/request 7800 EUR to X: y', botUsername: 'aoh_test_team_bot' }).kind, 'bad_format')
   assert.equal(parseRequestCommand({ text: '/request 7800 USDC Test Vendor A', botUsername: 'aoh_test_team_bot' }).kind, 'bad_format')
 })
+
+test('§7: an empty payee containing a colon in the reason is bad format, but a valid payee keeps a reason colon', () => {
+  assert.deepEqual(parseRequestCommand({ text: '/request 100 USDC to  : Q4: hosting', botUsername: 'aoh_test_team_bot' }), { kind: 'bad_format' })
+  assert.deepEqual(parseRequestCommand({ text: '/request 100 USDC to : 14:30 invoice', botUsername: 'aoh_test_team_bot' }), { kind: 'bad_format' })
+  assert.deepEqual(parseRequestCommand({ text: '/request 100 USDC to Vendor A: 14:30 invoice', botUsername: 'aoh_test_team_bot' }), {
+    kind: 'terms',
+    terms: { amountMinor: 100_000_000, currency: 'USDC', payee: 'Vendor A', reason: '14:30 invoice' },
+  })
+})
