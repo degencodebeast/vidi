@@ -710,6 +710,29 @@ test('S5-07 the first event that ended a grant names the answer after an amend',
   assert.equal(currentHash.outcome.state, 'pending')
 })
 
+test('S5 (4) the latest grant for a hash that came back decides', () => {
+  const H3 = 'c'.repeat(64)
+  const revoked = hold(approvedGate({}, 'grant-1')).gate
+  assert.equal(revoked.grants.find((row) => row.grantId === 'grant-1')?.revokedAt, AT)
+
+  const backToH1 = amend(amend(revoked, { termsHash: H2 }).gate, { termsHash: H1 }).gate
+  assert.equal(backToH1.termsHash, H1)
+
+  const second = runTimer(runApprove(backToH1, { attemptId: 'attempt-2' }).gate, {
+    attemptId: 'attempt-2',
+    grantId: 'grant-2',
+  })
+  assert.equal(second.outcome.state, 'approved')
+
+  const voided = amend(second.gate, { termsHash: H3 }).gate
+  assert.equal(voided.grants.find((row) => row.grantId === 'grant-1')?.revokedAt, AT)
+  assert.equal(voided.grants.find((row) => row.grantId === 'grant-2')?.voidedAt, AT)
+
+  const result = checkGrant(voided, H1)
+  assert.equal(result.outcome.status, 409)
+  assert.equal(result.outcome.state, 'voided_after_edit')
+})
+
 test('S5-08 a refused request answers 409 refused', () => {
   const result = checkGrant(refusedGate(), H1)
   assert.equal(result.outcome.status, 409)
