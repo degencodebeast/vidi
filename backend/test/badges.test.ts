@@ -72,6 +72,35 @@ function addRequest(db: DatabaseSync, input: RequestInput = {}): number {
   return requestId
 }
 
+/** Amends a request: updates its current terms and appends the next version row. */
+function amendRequest(
+  db: DatabaseSync,
+  requestId: number,
+  input: { version: number; payee?: string; amountMinor?: number; currency?: Currency; reason?: string; state?: string },
+): void {
+  const current = db
+    .prepare('SELECT requester, payee, amount_minor, currency, reason FROM requests WHERE id = ?')
+    .get(requestId) as { requester: string; payee: string; amount_minor: number; currency: Currency; reason: string }
+  const payee = input.payee ?? current.payee
+  const amountMinor = input.amountMinor ?? current.amount_minor
+  const currency = input.currency ?? current.currency
+  const reason = input.reason ?? current.reason
+  const hash = termsHash({ amountMinor, currency, payee, reason })
+  db.prepare('UPDATE requests SET payee = ?, amount_minor = ?, currency = ?, reason = ?, terms_hash = ?, state = ? WHERE id = ?').run(
+    payee,
+    amountMinor,
+    currency,
+    reason,
+    hash,
+    input.state ?? 'pending',
+    requestId,
+  )
+  db.prepare(
+    `INSERT INTO request_versions (request_id, version, amount_minor, currency, payee, reason, terms_hash, at, "by")
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(requestId, input.version, amountMinor, currency, payee, reason, hash, AT, current.requester)
+}
+
 function badgesFor(db: DatabaseSync, requestId: number) {
   const row = db
     .prepare('SELECT id, chat_id, payee, amount_minor, currency FROM requests WHERE id = ?')
@@ -188,5 +217,62 @@ test('§10 seed: labelled history makes the next request #12 a known payee with 
   assert.deepEqual(again, { requestId: first.requestId, created: false, requestKey: first.requestKey, labelled: SEED_TEST_LABEL })
   const count = db.prepare('SELECT COUNT(*) AS n FROM requests').get() as { n: number }
   assert.equal(Number(count.n), 2)
+  db.close()
+})
+
+test('§10 payee_status: an approved request amended to a new payee reports the new payee as new and the old one as known', () => {
+  const db = newDb()
+  addRequest(db, { id: 1, payee: 'Test Vendor A', amountMinor: 2_400_000_000, state: 'approved' })
+  amendRequest(db, 1, { version: 2, payee: 'Untrusted Vendor Z', state: 'pending', reason: 'Q4 hosting, vendor moved' })
+
+  const newPayee = addRequest(db, { id: 2, payee: 'Untrusted Vendor Z', amountMinor: 7_800_000_000 })
+  const newBadges = badgesFor(db, newPayee)
+  assert.equal(newBadges.payee_status, 'new', 'the amended, never-approved payee is not known')
+  assert.equal(newBadges.payee_last_amount_display, undefined)
+
+  const oldPayee = addRequest(db, { id: 3, payee: 'Test Vendor A', amountMinor: 7_800_000_000 })
+  const oldBadges = badgesFor(db, oldPayee)
+  assert.equal(oldBadges.payee_status, 'known', 'the approved version still counts for the old payee')
+  assert.equal(oldBadges.payee_last_amount_display, '2,400 USDC')
+  db.close()
+})
+
+test('§10 payee_last_amount_display: an approved amount stays the approved amount after a later amend', () => {
+  const db = newDb()
+  addRequest(db, { id: 1, payee: 'Test Vendor A', amountMinor: 2_400_000_000, state: 'approved' })
+  amendRequest(db, 1, { version: 2, amountMinor: 9_500_000_000, state: 'pending', reason: 'Q4 hosting, more space' })
+
+  const subject = addRequest(db, { id: 2, payee: 'Test Vendor A', amountMinor: 7_800_000_000 })
+  const badges = badgesFor(db, subject)
+  assert.equal(badges.payee_status, 'known')
+  assert.equal(badges.payee_last_amount_display, '2,400 USDC', 'never the unapproved amended amount')
+  db.close()
+})
+
+test('§10 seed: two distinct groups seed independently and both see a known payee', () => {
+  const db = newDb()
+  const common = { payee: 'Test Vendor A', amountMinor: 2_400_000_000, currency: 'USDC' as const, nextRequestId: 12, now: new Date(AT) }
+
+  const groupA = seedKnownPayee(db, { ...common, chatId: -100 })
+  assert.equal(groupA.created, true)
+  assert.ok(groupA.requestId < 12)
+
+  const groupB = seedKnownPayee(db, { ...common, chatId: -200 })
+  assert.equal(groupB.created, true, 'a second group is not treated as an already-seeded request')
+  assert.ok(groupB.requestId < 12)
+  assert.notEqual(groupB.requestId, groupA.requestId)
+  assert.notEqual(groupB.requestKey, groupA.requestKey)
+
+  const subjectB = addRequest(db, { id: 12, chatId: -200, payee: 'Test Vendor A', amountMinor: 7_800_000_000 })
+  const badgesB = badgesFor(db, subjectB)
+  assert.equal(badgesB.payee_status, 'known')
+  assert.equal(badgesB.payee_last_amount_display, '2,400 USDC')
+
+  const subjectA = addRequest(db, { id: 13, chatId: -100, payee: 'Test Vendor A', amountMinor: 7_800_000_000 })
+  assert.equal(badgesFor(db, subjectA).payee_status, 'known')
+
+  const againB = seedKnownPayee(db, { ...common, chatId: -200 })
+  assert.equal(againB.created, false)
+  assert.equal(againB.requestId, groupB.requestId)
   db.close()
 })

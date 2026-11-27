@@ -34,13 +34,14 @@ function freeIdBefore(db: DatabaseSync, nextRequestId: number): number | null {
 
 /**
  * Adds one clearly labelled consumed request to `payee` in `chatId`, so a later request to the same
- * payee shows `KNOWN PAYEE`. Safe to run twice: the labelled request key keeps it idempotent.
+ * payee shows `KNOWN PAYEE`. Safe to run twice per group: the request key includes `chatId`, so each
+ * group is idempotent while distinct groups (or a migrated chat id) seed independently.
  */
 export function seedKnownPayee(db: DatabaseSync, input: SeedKnownPayeeInput): SeedKnownPayeeResult {
   const nextRequestId = input.nextRequestId ?? 12
   const at = (input.now ?? new Date()).toISOString()
   const { chatId, payee, amountMinor, currency } = input
-  const requestKey = `seed-test-data:known-payee:${canonicalPayee(payee)}:${currency}:${amountMinor}`
+  const requestKey = `seed-test-data:known-payee:${chatId}:${canonicalPayee(payee)}:${currency}:${amountMinor}`
 
   const existing = db.prepare('SELECT id FROM requests WHERE request_key = ?').get(requestKey) as { id: number } | undefined
   if (existing) {
