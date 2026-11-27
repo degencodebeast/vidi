@@ -99,6 +99,8 @@ export type ApproveEvent = {
 
 export type CancelEvent = {
   type: 'cancel'
+  termsHash: string
+  version?: number
   paired: boolean
   approver: boolean
 }
@@ -376,6 +378,8 @@ function decide(gate: Gate, event: DecisionAction): { gate: Gate; outcome: Outco
     case 'cancel': {
       if (!event.paired) return { gate, outcome: refusal('NOT_PAIRED') }
       if (!event.approver) return { gate, outcome: refusal('NOT_APPROVER') }
+      // Step 4: the hash or button version is current.
+      if (staleHash(gate, event.termsHash, event.version)) return stale(gate)
       return cancelRow(gate)
     }
     case 'hold': {

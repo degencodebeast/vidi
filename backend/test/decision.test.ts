@@ -53,6 +53,19 @@ function runTimer(gate: Gate, options: { attemptId?: string; grantId?: string; a
   })
 }
 
+function cancel(
+  gate: Gate,
+  options: { termsHash?: string; version?: number; paired?: boolean; approver?: boolean } = {},
+) {
+  return reduce(gate, {
+    type: 'cancel',
+    termsHash: options.termsHash ?? gate.termsHash,
+    version: options.version ?? gate.version,
+    paired: options.paired ?? true,
+    approver: options.approver ?? true,
+  })
+}
+
 function approvingGate(overrides: Partial<Gate> = {}): Gate {
   const result = runApprove(pendingGate(overrides))
   assert.equal(result.outcome.state, 'approving')
@@ -214,7 +227,7 @@ test('S4-04 the live attempt timer commits to approved and issues a grant', () =
 })
 
 test('S4-05 a cancel inside the window ends the attempt and writes nothing', () => {
-  const { gate, outcome } = reduce(approvingGate(), { type: 'cancel', paired: true, approver: true })
+  const { gate, outcome } = cancel(approvingGate())
   assert.equal(outcome.status, 200)
   assert.equal(outcome.state, 'pending')
   assert.equal(outcome.applied, true)
@@ -224,7 +237,7 @@ test('S4-05 a cancel inside the window ends the attempt and writes nothing', () 
 })
 
 test('S4-06 a timer from an attempt that is not live does not commit', () => {
-  const cancelled = reduce(approvingGate(), { type: 'cancel', paired: true, approver: true }).gate
+  const cancelled = cancel(approvingGate()).gate
   const second = runApprove(cancelled, { attemptId: 'attempt-2' }).gate
 
   const staleTimer = runTimer(second, { attemptId: 'attempt-1', grantId: 'grant-1' })
@@ -507,12 +520,21 @@ test('S4-31 why on a consumed request is already consumed', () => {
 
 test('S4-32 a cancel outside the window is a no-op', () => {
   for (const gate of [pendingGate(), approvedGate(), heldGate()]) {
-    const result = reduce(gate, { type: 'cancel', paired: true, approver: true })
+    const result = cancel(gate)
     assert.equal(result.outcome.status, 200)
     assert.equal(result.outcome.state, gate.state)
     assert.equal(result.outcome.applied, false)
     assert.deepEqual(result.gate, gate)
   }
+})
+
+test('S4-32 a cancel with a stale hash on a pending request is stale terms', () => {
+  const gate = pendingGate({ version: 2, termsHash: H2 })
+  const result = cancel(gate, { termsHash: H1, version: 1 })
+  assert.equal(result.outcome.status, 409)
+  assert.equal(result.outcome.code, 'STALE_TERMS')
+  assert.equal(result.outcome.applied, false)
+  assert.deepEqual(result.gate, gate)
 })
 
 test('S4-33 approve, amend, over-cap amend or why on a refused request is already decided', () => {
@@ -532,7 +554,7 @@ test('S4-34 amend, approve, hold, why, cancel, check grant or consume on no requ
     runApprove(emptyGate()),
     hold(emptyGate()),
     why(emptyGate()),
-    reduce(emptyGate(), { type: 'cancel', paired: true, approver: true }),
+    reduce(emptyGate(), { type: 'cancel', termsHash: '', paired: true, approver: true }),
     checkGrant(emptyGate(), H1),
     consume(emptyGate(), { termsHash: H1 }),
   ]
@@ -580,6 +602,20 @@ test('EO (4) a stale hash is checked before the state row', () => {
 
   const currentApprove = runApprove(held, { termsHash: H1 })
   assert.equal(currentApprove.outcome.code, 'ALREADY_DECIDED')
+})
+
+test('EO (4) a cancel with a hash that is not current is stale terms', () => {
+  const amended = amend(pendingGate(), { termsHash: H2 }).gate
+  assert.equal(amended.version, 2)
+  const approving = runApprove(amended).gate
+  assert.equal(approving.state, 'approving')
+
+  const result = cancel(approving, { termsHash: H1, version: 1 })
+  assert.equal(result.outcome.status, 409)
+  assert.equal(result.outcome.code, 'STALE_TERMS')
+  assert.equal(result.outcome.applied, false)
+  assert.equal(result.gate.state, 'approving')
+  assert.equal(result.gate.liveAttempt?.attemptId, 'attempt-1')
 })
 
 // Section 5, grant gate.
