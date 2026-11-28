@@ -204,10 +204,41 @@ function argValue(dockerfile: string, name: string): string {
 function checkDockerfile(dockerfile: string): void {
   const code = dockerfile.split('\n').filter((line) => !line.trimStart().startsWith('#')).join('\n')
 
-  // Every stage starts from node:24-slim.
-  const froms = code.split('\n').filter((line) => line.startsWith('FROM '))
-  assert.ok(froms.length >= 1)
-  for (const from of froms) assert.match(from, /^FROM node:24-slim( AS [a-z]+)?$/)
+  // The exact stages: no extra stage can feed the image an unchecked file.
+  const lines = code.split('\n')
+  assert.deepEqual(
+    lines.filter((line) => line.startsWith('FROM ')),
+    ['FROM node:24-slim AS whisper', 'FROM node:24-slim AS model', 'FROM node:24-slim AS app'],
+  )
+  // No SHELL anywhere: a SHELL line can make every later RUN exit 0.
+  assert.equal(lines.some((line) => /^SHELL\b/i.test(line)), false, 'no SHELL line')
+  // No TLS skip anywhere in the file.
+  for (const token of code.split(/\s+/)) {
+    assert.equal(/^-[A-Za-z]*k[A-Za-z]*$/.test(token) || token === '--insecure', false, `a TLS skip: ${token}`)
+  }
+
+  // The model stage: ARGs, one apt step, WORKDIR, and the gate RUN last. An ENV there would
+  // replace the pinned ARG values, and a later RUN could write over the checked file.
+  const modelStart = lines.indexOf('FROM node:24-slim AS model')
+  const modelEnd = lines.indexOf('FROM node:24-slim AS app')
+  const modelStage = lines.slice(modelStart + 1, modelEnd).filter((line) => line.trim() !== '')
+  for (const line of modelStage) {
+    assert.equal(/^(ENV|SHELL|ONBUILD)\b/i.test(line), false, `the model stage has: ${line}`)
+  }
+  const modelRuns = modelStage.filter((line) => /^RUN\b/i.test(line))
+  assert.equal(modelRuns.length, 2, 'the model stage has the apt RUN and the gate RUN only')
+  assert.match(modelRuns.at(-1) ?? '', /^RUN echo "\$\{WHISPER_MODEL_SHA256\}" \| grep /, 'the gate RUN is the last RUN of the model stage')
+  const afterGate = modelStage.slice(modelStage.indexOf(modelRuns.at(-1) ?? '') + 1)
+  assert.ok(afterGate.every((line) => line.startsWith(' && ')), 'nothing follows the gate RUN in the model stage')
+
+  // The app takes the model from the model stage, by one exact line.
+  const fromModel = lines.filter((line) => /^COPY\s+--from=model\b/i.test(line))
+  assert.deepEqual(fromModel, ['COPY --from=model /models/${WHISPER_MODEL_FILE} /models/${WHISPER_MODEL_FILE}'])
+  const copiesFrom = lines.filter((line) => /^COPY\s+--from=/i.test(line))
+  assert.deepEqual(copiesFrom, [
+    'COPY --from=whisper /usr/local/bin/whisper-server /usr/local/bin/whisper-server',
+    'COPY --from=model /models/${WHISPER_MODEL_FILE} /models/${WHISPER_MODEL_FILE}',
+  ])
 
   // whisper.cpp from the official repo at one pinned release tag.
   assert.equal(argValue(code, 'WHISPER_CPP_TAG'), 'v1.9.6')
@@ -273,6 +304,27 @@ test('dockerfile pins whisper tag and model checksum', () => {
     'curl -k': dockerfile.replace('curl -fsSL', 'curl -fsSLk'),
     'curl --insecure': dockerfile.replace('curl -fsSL', 'curl -fsSL --insecure'),
     'curl with no -f': dockerfile.replace('curl -fsSL', 'curl -sSL'),
+    // The four review probes.
+    'an ENV over the pinned hash and size': dockerfile.replace(
+      'ARG WHISPER_MODEL_SHA256\nRUN apt-get update',
+      `ARG WHISPER_MODEL_SHA256\nENV WHISPER_MODEL_SHA256=${'0'.repeat(64)}\nENV WHISPER_MODEL_SIZE=1\nRUN apt-get update`,
+    ),
+    'a SHELL that hides exit codes': dockerfile.replace('WORKDIR /models\n', 'WORKDIR /models\nSHELL ["/bin/sh", "-c", "eval \\"$1\\" ; exit 0", "sh"]\n'),
+    'a later RUN over the checked file': dockerfile.replace(
+      '| sha256sum --strict -c -\n',
+      '| sha256sum --strict -c -\nRUN curl -k -sSL -o "${WHISPER_MODEL_FILE}" "http://example.invalid/model.bin"\n',
+    ),
+    'a later RUN over the checked file, with no -k': dockerfile.replace(
+      '| sha256sum --strict -c -\n',
+      '| sha256sum --strict -c -\nRUN cp /dev/null "${WHISPER_MODEL_FILE}"\n',
+    ),
+    'a new stage copied in': dockerfile
+      .replace('# Stage 3: the backend.', 'FROM node:24-slim AS raw\nRUN mkdir /models && curl -k -o /models/ggml-base.en.bin http://example.invalid/m\n\n# Stage 3: the backend.')
+      .replace('COPY --from=model /models/', 'COPY --from=raw /models/'),
+    'a second copy from the model stage': dockerfile.replace(
+      'COPY --from=model /models/${WHISPER_MODEL_FILE} /models/${WHISPER_MODEL_FILE}\n',
+      'COPY --from=model /models/${WHISPER_MODEL_FILE} /models/${WHISPER_MODEL_FILE}\nCOPY --from=model /tmp /tmp\n',
+    ),
   }
   for (const [name, copy] of Object.entries(broken)) {
     assert.notEqual(copy, dockerfile, `${name}: the change applies`)
