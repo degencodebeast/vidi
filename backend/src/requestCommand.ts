@@ -1,4 +1,5 @@
 import { isCurrency, parseAmount } from './money.ts'
+import { plainOneLine } from './plainText.ts'
 import type { Terms } from './terms.ts'
 
 export type RequestCommand =
@@ -25,8 +26,8 @@ export function parseRequestCommand({ text, botUsername }: { text: string; botUs
   if (!isCurrency(currency)) return { kind: 'bad_format' }
   const amount = parseAmount({ text: amountText, currency })
   if (!amount.ok) return { kind: 'bad_format' }
-  const payeeText = payee.trim()
-  const reasonText = reason.trim()
-  if (!payeeText || !reasonText) return { kind: 'bad_format' }
+  const payeeText = plainOneLine(payee, 'payee')
+  const reasonText = plainOneLine(reason, 'reason')
+  if (payeeText === null || reasonText === null) return { kind: 'bad_format' }
   return { kind: 'terms', terms: { amountMinor: amount.minor, currency, payee: payeeText, reason: reasonText } }
 }
