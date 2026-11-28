@@ -110,6 +110,17 @@ export function countLit(img) {
   return n
 }
 
+// ---------- cleanup on exit and on kill signals ----------
+
+// Every lock and every child process group registers a cleanup here. Node runs no `finally` on a signal,
+// so SIGINT, SIGTERM and SIGHUP run the cleanups themselves (synchronously) and exit with 128 + the signal number.
+const cleanups = new Set()
+const runCleanups = () => { for (const fn of [...cleanups]) { try { fn() } catch { /* keep going */ } } }
+process.on('exit', runCleanups)
+for (const [sig, num] of [['SIGINT', 2], ['SIGTERM', 15], ['SIGHUP', 1]]) {
+  process.on(sig, () => { runCleanups(); process.exit(128 + num) })
+}
+
 // ---------- SIM.lock ----------
 
 /** The lock sits at the root of the project checkout (shared by all worktrees). AOH_SIM_LOCK overrides. */
@@ -151,9 +162,9 @@ export async function acquireLock({ path, owner, waitMs = 0, pollMs = 500 }) {
       await sleep(pollMs)
     }
   }
-  const release = () => { process.off('exit', release); releaseLock({ path, owner }) }
-  process.once('exit', release)
-  return { path, owner, release }
+  const release = () => { cleanups.delete(release); releaseLock({ path, owner }) }
+  cleanups.add(release)
+  return { path, owner, release, keep: () => cleanups.delete(release) }
 }
 
 export async function withLock(opts, fn) {
@@ -216,10 +227,12 @@ export async function doctor({ env = process.env } = {}) {
 
 // ---------- launch, take, render ----------
 
-function startGroup(cmd, args, opts) {
+export function startGroup(cmd, args, opts) {
   const child = spawn(cmd, args, { stdio: 'ignore', detached: true, ...opts })
   child.on('error', () => {})
   const exited = new Promise(r => child.once('exit', r))
+  const killGroup = () => { try { process.kill(-child.pid, 'SIGKILL') } catch { /* gone */ } }
+  cleanups.add(killGroup)
   return {
     child,
     async stop() {
@@ -227,7 +240,8 @@ function startGroup(cmd, args, opts) {
         try { process.kill(-child.pid, 'SIGTERM') } catch { /* already gone */ }
         await Promise.race([exited, sleep(4000)])
       }
-      try { process.kill(-child.pid, 'SIGKILL') } catch { /* gone */ }
+      killGroup()
+      cleanups.delete(killGroup)
     },
   }
 }
@@ -396,7 +410,7 @@ async function main(argv, env) {
     const path = lockPath(env)
     if (mode === 'lock') {
       const l = await acquireLock({ path, owner, waitMs: Number(flags.wait ?? 600_000) })
-      process.removeAllListeners('exit') // the lock stays after this command ends; `unlock` releases it
+      l.keep() // the lock stays after this command ends; `unlock` releases it
       console.log(`lock taken: ${readFileSync(l.path, 'utf8').trim()}`)
       return 0
     }

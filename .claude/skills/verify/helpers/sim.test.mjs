@@ -7,7 +7,7 @@ import { mkdtempSync, writeFileSync, readFileSync, existsSync, readdirSync, stat
 import { tmpdir } from 'node:os'
 import { join, dirname, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import * as sim from './sim.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -129,6 +129,31 @@ describe('Verification-2: one executable, the lock, the clip flag, black by defa
     await assert.rejects(sim.acquireLock({ path, owner: 'owner-b job-2', waitMs: 50, pollMs: 25 }), /stale/)
     assert.ok(existsSync(path))
   })
+
+  for (const [sig, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]]) {
+    test(`Verification-2: a kill signal releases the lock and stops the simulator (${sig})`, async () => {
+      const path = join(tmp(), 'SIM.lock')
+      const script = `
+        import * as sim from ${JSON.stringify(new URL('./sim.mjs', import.meta.url).href)}
+        await sim.acquireLock({ path: ${JSON.stringify(path)}, owner: 'owner-a job-1' })
+        const g = sim.startGroup('sleep', ['60'], {})
+        console.log('ready ' + g.child.pid)
+        setInterval(() => {}, 1000)`
+      const child = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: ['ignore', 'pipe', 'inherit'] })
+      const pid = await new Promise((res, rej) => {
+        let out = ''
+        child.stdout.on('data', d => { out += d; const m = /ready (\d+)/.exec(out); if (m) res(Number(m[1])) })
+        child.once('exit', () => rej(new Error('child ended early')))
+      })
+      assert.ok(existsSync(path))
+      child.kill(sig)
+      const status = await new Promise(res => child.once('exit', (c, s) => res(c ?? s)))
+      assert.equal(status, code)
+      assert.equal(existsSync(path), false, 'the lock is gone')
+      await new Promise(r => setTimeout(r, 200))
+      assert.throws(() => process.kill(pid, 0), 'the stand-in child group is stopped')
+    })
+  }
 
   test('Verification-2: the clip comes only from the flag or AOH_CLIP, flag first', () => {
     assert.equal(sim.resolveClip({ flag: 'a.mp4', env: { AOH_CLIP: 'b.mp4' } }), 'a.mp4')
