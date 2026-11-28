@@ -43,7 +43,7 @@ node --test 'backend/test/**/*.test.ts'
 node --test 'app/test/**/*.test.ts'
 ```
 
-Each prints one line per test, then a summary. A good run shows `ℹ fail 0`. The backend run shows 580 tests. The app run shows 105 tests.
+Each prints one line per test, then a summary. A good run shows `ℹ fail 0`. The backend run shows 619 tests. The app run shows 105 tests.
 
 Type checks (run `npm install` here and in `app/` first; no output means no errors):
 
@@ -74,7 +74,7 @@ The stand-in spender is `scripts/spender.ts`. `spender grant <id> --terms "..."`
 
 The refusal count reads the `refusals.log` file that the backend writes (the path is `AOH_REFUSALS_LOG`, default `refusals.log`). It prints one line: `refusals: <total> total (<CODE> <n>, ...)`. The replay deletes its own log on a pass, so the count cannot run on a replay. It needs a log from a live backend run, which needs bot settings; no sample log is stored. The count code is tested in `backend/test/refusalCount.test.ts`.
 
-The replay prints a `§9-<CODE>` line for 13 of the 15 refusal codes: `OVER_CAP`, `NOT_APPROVER`, `NOT_REQUESTER`, `NOT_ORIGINAL_REQUESTER`, `ALREADY_DECIDED`, `STALE_TERMS`, `BAD_FORMAT`, `ALREADY_CONSUMED`, `PAIR_LOCKED`, `NOT_PAIRED`, `BAD_PAIR_CODE`, `VOIDED_AFTER_EDIT` and `HELD_AFTER_APPROVAL`. The other two, `BAD_SIGNATURE` and `DUPLICATE_REQUEST_KEY`, need the signed agent hook. The hook is not in this build, so no test produces them.
+The replay prints a `§9-<CODE>` line for 13 of the 15 refusal codes: `OVER_CAP`, `NOT_APPROVER`, `NOT_REQUESTER`, `NOT_ORIGINAL_REQUESTER`, `ALREADY_DECIDED`, `STALE_TERMS`, `BAD_FORMAT`, `ALREADY_CONSUMED`, `PAIR_LOCKED`, `NOT_PAIRED`, `BAD_PAIR_CODE`, `VOIDED_AFTER_EDIT` and `HELD_AFTER_APPROVAL`. The other two, `BAD_SIGNATURE` and `DUPLICATE_REQUEST_KEY`, come from the signed agent hook (`POST /hook/request`). The replay does not drive the hook; `backend/test/agentHook.test.ts` covers both codes.
 
 ## 4. What is not proved
 

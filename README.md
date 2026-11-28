@@ -34,8 +34,12 @@ Each claim, what runs, and the files that show it. `JUDGE.md` has the full path 
 - The lens follows the backend with a long poll (`fetch`), not a window timer. SDK 0.0.16 replaces window timers with shadow timers, which the host must tick, and the simulator does not tick them. Shadow timers exist so timers keep running while the Even app is in the background. How a phone treats a held 20-second `fetch` with the Even app in the background is not tested.
 - The payee and reason text rule still accepts some rare invisible or stacking characters: accent marks stacked on one letter, a few rare joining letters that attach to the next character, hidden variation marks after Chinese or Japanese characters, hidden tag characters, and the object replacement character U+FFFC.
 - NOT CHECKED HERE: strict time order across a Telegram line (no test covers this; see README Known limits)
+- The Claude agent script's budget guard locks on the cost log's real path. Use one path for `AOH_ACTIONS_LOG` and make no hard link to that file: two hard links to one log get two locks, so two runs started at the same moment could each make one paid call.
 
 ## Future work
+
+- Name the agent's budget lock after the cost log's file identity (device and inode), so that hard links to the log share one lock.
+- A rate cap on refusal-log lines from the agent hook. The hook listens on 127.0.0.1 only, so each refusal keeps its one line today.
 
 - Voice approve and a short cancel window after an approve are planned. They are not in this build: an approve on the lens commits at once.
 
