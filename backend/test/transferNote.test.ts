@@ -951,11 +951,22 @@ test('route answer does not wait for the chain read', async (t) => {
   )
 })
 
-test('a note still waiting for its check at a restart gets its one line', async () => {
+/** A file store with one consumed grant whose note committed and whose check did not end. */
+function storeWithPendingNote() {
   const dir = mkdtempSync(join(tmpdir(), 'aoh-note-restart-'))
   const dbPath = join(dir, 'gg.sqlite')
-  const store = new DecisionStore(dbPath, { refusalsPath: join(dir, 'refusals.log') })
-  const cards = createCardService({ store, approvers: [11], botUsername: 'aoh_test_bot', clock: () => NOW })
+  const open = () => {
+    const store = new DecisionStore(dbPath, { refusalsPath: join(dir, 'refusals.log') })
+    const cards = createCardService({ store, approvers: [11], botUsername: 'aoh_test_bot', clock: () => NOW })
+    const replies = () =>
+      store
+        .read((db) => db.prepare("SELECT payload FROM outbox WHERE kind = 'telegram_send'").all() as { payload: string }[])
+        .map((row) => (JSON.parse(row.payload) as { text: string }).text)
+        .filter((text) => text.includes(TX.slice(0, 10)))
+    return { store, cards, replies }
+  }
+  const first = open()
+  const { store } = first
   const requestId = store.runQueued(NOW, () => {
     const { requestId: id } = store.create({
       chatId: GROUP,
@@ -975,10 +986,13 @@ test('a note still waiting for its check at a restart gets its one line', async 
   store.consume({ requestId, grantId: GRANT_A, termsHash: HASH, receiptRef: 'receipt-r', now: NOW, actor: 'spender', source: 'consume' })
   // The process stopped after the note committed and before its check ended.
   assert.equal(store.addTransferNote({ requestId, grantId: GRANT_A, txHash: TX, now: NOW }), 'noted')
-  const replies = () =>
-    store.read((db) => db.prepare("SELECT payload FROM outbox WHERE kind = 'telegram_send'").all() as { payload: string }[])
-      .map((row) => (JSON.parse(row.payload) as { text: string }).text)
-      .filter((text) => text.includes(TX.slice(0, 10)))
+  return { ...first, requestId, open }
+}
+
+const receiptCalls = (rpc: FakeRpc) => rpc.calls.filter((call) => call === 'eth_getTransactionReceipt').length
+
+test('a note still waiting for its check at a restart gets its one line', async () => {
+  const { store, cards, replies } = storeWithPendingNote()
   assert.deepEqual(replies(), [])
   const checks = createTransferChecks({ store, cards, check: await arcCheckWith({ calls: [] }), now: () => NOW })
   checks.resume()
@@ -988,4 +1002,82 @@ test('a note still waiting for its check at a restart gets its one line', async 
   await checks.idle()
   assert.deepEqual(replies(), [checkedLine(TX)], 'one line, once')
   store.close()
+})
+
+test('the start check runs once per start with the same limit and no retry', async () => {
+  // No receipt yet: one receipt read, then the result is recorded and nothing asks again.
+  const first = storeWithPendingNote()
+  const rpc: FakeRpc = { calls: [], receipt: null }
+  const checks = createTransferChecks({ store: first.store, cards: first.cards, check: await arcCheckWith(rpc), now: () => NOW })
+  checks.resume()
+  await checks.idle()
+  checks.resume()
+  await checks.idle()
+  assert.equal(receiptCalls(rpc), 1, 'one read, no retry')
+  assert.deepEqual(first.replies(), [transferNoteLine(TX)])
+  assert.deepEqual(first.store.pendingTransferNotes(), [], 'the not checked result is recorded')
+  first.store.close()
+  // The next start finds no note without a result, so it reads nothing.
+  const again = first.open()
+  const later: FakeRpc = { calls: [] }
+  const next = createTransferChecks({ store: again.store, cards: again.cards, check: await arcCheckWith(later), now: () => NOW })
+  next.resume()
+  await next.idle()
+  assert.deepEqual(later.calls, [])
+  assert.deepEqual(again.replies(), [transferNoteLine(TX)])
+  again.store.close()
+
+  // A hung RPC: the start check gives up at the same limit as a route check, once.
+  const hung = storeWithPendingNote()
+  const slow: FakeRpc = { calls: [], hang: true }
+  const timed = createTransferChecks({ store: hung.store, cards: hung.cards, check: await arcCheckWith(slow, 50), now: () => NOW })
+  const started = Date.now()
+  timed.resume()
+  timed.resume()
+  await timed.idle()
+  assert.ok(Date.now() - started < 1_500, 'the start check keeps the time limit')
+  const callsAfterLimit = slow.calls.length
+  timed.resume()
+  await timed.idle()
+  assert.equal(slow.calls.length, callsAfterLimit, 'no second try in this start')
+  assert.deepEqual(hung.replies(), [transferNoteLine(TX)])
+  hung.store.close()
+})
+
+test('a stop after the line is queued posts no second line at start', async () => {
+  const first = storeWithPendingNote()
+  // The line and the done mark are one transaction: a step that queues the line and then fails
+  // leaves neither the line nor the mark, so the note stays pending and no line is half posted.
+  let pendingInside = -1
+  assert.throws(
+    () =>
+      first.store.finishTransferNote({
+        grantId: GRANT_A,
+        mismatch: false,
+        now: NOW,
+        post: (enqueue) => {
+          first.cards.reply({ requestId: first.requestId, text: checkedLine(TX) }, enqueue)
+          pendingInside = first.store.pendingTransferNotes().length
+          throw new Error('stop inside the step')
+        },
+      }),
+    /stop inside the step/,
+  )
+  assert.equal(pendingInside, 0, 'the mark is set in the same step that queues the line')
+  assert.equal(first.store.pendingTransferNotes().length, 1)
+  assert.deepEqual(first.replies(), [])
+  const checks = createTransferChecks({ store: first.store, cards: first.cards, check: await arcCheckWith({ calls: [] }), now: () => NOW })
+  checks.resume()
+  await checks.idle()
+  assert.deepEqual(first.replies(), [checkedLine(TX)])
+  // The process stops with the line queued and not sent yet.
+  first.store.close()
+  const again = first.open()
+  const rpc: FakeRpc = { calls: [] }
+  const next = createTransferChecks({ store: again.store, cards: again.cards, check: await arcCheckWith(rpc), now: () => NOW })
+  next.resume()
+  await next.idle()
+  assert.deepEqual(rpc.calls, [], 'no check again')
+  assert.deepEqual(again.replies(), [checkedLine(TX)], 'one line per grant, kept for good')
+  again.store.close()
 })

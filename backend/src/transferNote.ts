@@ -64,7 +64,10 @@ export function transferCheckLine(result: TransferCheckResult, note: Pick<Pendin
 export type TransferChecks = {
   /** Checks the note of this grant and posts its one line; never throws. */
   start(grantId: string): void
-  /** Checks every note whose line is not posted yet (a crash came between the note and its line). */
+  /**
+   * Checks every note with no recorded result (a stop came between the note and its line). Runs
+   * once per backend start: a later call does nothing. Each check has the same limit, no retry.
+   */
   resume(): void
   /** Resolves when no check is running. */
   idle(): Promise<void>
@@ -86,6 +89,7 @@ export function createTransferChecks({
   now: () => Date
 }): TransferChecks {
   const running = new Map<string, Promise<void>>()
+  let resumed = false
   const run = async (note: PendingTransferNote): Promise<void> => {
     let result: TransferCheckResult
     try {
@@ -124,6 +128,8 @@ export function createTransferChecks({
       if (note !== undefined) begin(note)
     },
     resume() {
+      if (resumed) return
+      resumed = true
       for (const note of pending()) begin(note)
     },
     async idle() {
