@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { appendFileSync, readFileSync } from 'node:fs'
+import { appendFileSync, closeSync, fstatSync, openSync, readFileSync, statSync, unlinkSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 import {
   AGENT_BUDGET_USD,
@@ -63,6 +63,7 @@ export type AgentStop =
   | 'bad_task'
   | 'bad_budget'
   | 'over_budget'
+  | 'budget_locked'
   | 'timeout'
   | 'call_failed'
   | 'http_status'
@@ -118,6 +119,72 @@ function stop(why: AgentStop, fields: Record<string, string | number> = {}): Age
   return { kind: 'no_request', why }
 }
 
+/** How long a run waits for the budget lock, how often it tries, and when a lock counts as stale. */
+const LOCK_WAIT_MS = 2_000
+const LOCK_RETRY_MS = 50
+const LOCK_STALE_MS = 30_000
+
+type LockResult<T> = { kind: 'done'; value: T } | { kind: 'locked' } | { kind: 'unwritable' }
+
+/** True when the lock at `path` is the same file as the one `fd` holds. */
+function sameFile(path: string, fd: number): boolean {
+  try {
+    const held = fstatSync(fd)
+    const now = statSync(path)
+    return held.ino === now.ino && held.dev === now.dev
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Runs `work` while holding `<log>.lock`, created with the exclusive 'wx' flag, so two runs can
+ * never read the log, check the budget and write their started line at the same time. A held
+ * lock is tried again for at most 2 s, then the run stops. A lock older than 30 s is left by a run
+ * that died: it is removed once, with a log line, and only if it is still the same file that was
+ * found stale. A run removes only its own lock.
+ */
+async function withBudgetLock<T>(logPath: string, work: () => T): Promise<LockResult<T>> {
+  const lockPath = `${logPath}.lock`
+  const deadline = Date.now() + LOCK_WAIT_MS
+  let staleRemoved = false
+  for (;;) {
+    let fd: number
+    try {
+      fd = openSync(lockPath, 'wx')
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') return { kind: 'unwritable' }
+      if (!staleRemoved) {
+        try {
+          const found = statSync(lockPath)
+          if (Date.now() - found.mtimeMs > LOCK_STALE_MS) {
+            staleRemoved = true
+            const again = statSync(lockPath)
+            if (again.ino === found.ino && again.dev === found.dev) {
+              unlinkSync(lockPath)
+              log('warn', 'agent.stale_lock_removed', { age_s: Math.round((Date.now() - found.mtimeMs) / 1000) })
+            }
+            continue
+          }
+        } catch {
+          // The lock went away between the tries: take it on the next one.
+          continue
+        }
+      }
+      if (Date.now() >= deadline) return { kind: 'locked' }
+      await new Promise((resolve) => setTimeout(resolve, LOCK_RETRY_MS))
+      continue
+    }
+    try {
+      return { kind: 'done', value: work() }
+    } finally {
+      const own = sameFile(lockPath, fd)
+      closeSync(fd)
+      if (own) unlinkSync(lockPath)
+    }
+  }
+}
+
 function isTimeout(error: unknown): boolean {
   return error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')
 }
@@ -148,14 +215,20 @@ export async function runClaudeAgent({
   if (task.trim() === '' || task.length > MAX_TASK_LENGTH) return stop('bad_task')
   const budget = budgetUsd(env)
   if (budget === null) return stop('bad_budget')
-  const logged = readLog(actionsLog)
-  if (logged === null) return stop('no_actions_log')
-  if (loggedSpendUsd(logged) + worstCaseRunUsd() > budget) return stop('over_budget')
-
-  // The started line goes in before the paid call: a log that cannot take it means no call. Until
-  // this run's cost line lands, the guard counts the run at its worst case.
+  // The read, the budget check and the started line run under one lock, so runs that start at the
+  // same moment are counted one after another. The lock is released once the started line is in,
+  // before the paid call; from then on the started line counts the run at its worst case.
   const run = randomUUID().replaceAll('-', '').slice(0, 12)
-  if (!appendLine(actionsLog, startedCallLine({ at: now(), run }))) return stop('no_actions_log')
+  const gate = await withBudgetLock(actionsLog, (): 'started' | AgentStop => {
+    const logged = readLog(actionsLog)
+    if (logged === null) return 'no_actions_log'
+    if (loggedSpendUsd(logged) + worstCaseRunUsd() > budget) return 'over_budget'
+    // A log that cannot take the started line means no call.
+    return appendLine(actionsLog, startedCallLine({ at: now(), run })) ? 'started' : 'no_actions_log'
+  })
+  if (gate.kind === 'locked') return stop('budget_locked')
+  if (gate.kind === 'unwritable') return stop('no_actions_log')
+  if (gate.value !== 'started') return stop(gate.value)
 
   // The one paid call of this run. Every attempt gets a cost line: an error or a time-out may be billed.
   let answer: ClaudeAnswer

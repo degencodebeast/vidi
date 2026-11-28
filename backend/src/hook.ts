@@ -13,7 +13,7 @@ export const HOOK_PATH = '/hook/request'
 /** §6: a timestamp more than 5 minutes from server time is refused (freeze Q4). */
 export const HOOK_WINDOW_SECONDS = 300
 
-/** The largest body kept. Six short fields fit many times over; a larger signed body is BAD_FORMAT. */
+/** The largest body read. Six short fields fit many times over; a larger body, signed or not, is BAD_SIGNATURE. */
 const MAX_HOOK_BODY = 4_096
 /** After a refusal at the size limit, a client still sending gets this long before the socket closes. */
 const OVERSIZE_CLOSE_MS = 1_000

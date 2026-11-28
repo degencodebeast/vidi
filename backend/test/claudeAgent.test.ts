@@ -1,7 +1,8 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -445,5 +446,66 @@ test('agent a read-only actions log means no paid call', async (t) => {
     assert.equal(client.calls.length, 0)
     assert.equal(hookCalls.length, 0)
     assert.equal(readFileSync(log, 'utf8'), '', 'nothing was written')
+  })
+})
+
+/** Runs the budget runner in `count` processes that start at the same moment; returns each result. */
+async function parallelRuns(log: string, count: number, budget: string): Promise<{ kind: string; why?: string }[]> {
+  const runner = new URL('./fixtures/budget-runner.ts', import.meta.url).pathname
+  const startAt = Date.now() + 1_500
+  const children = Array.from({ length: count }, () => {
+    const child = spawn(process.execPath, [runner, log, String(startAt), budget], { stdio: ['ignore', 'pipe', 'ignore'] })
+    let out = ''
+    child.stdout.on('data', (chunk: Buffer) => (out += chunk.toString('utf8')))
+    return once(child, 'exit').then(() => JSON.parse(out.trim()) as { kind: string; why?: string })
+  })
+  return Promise.all(children)
+}
+
+test('agent runs started at the same moment never pass the total cap', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'aoh-agent-race-'))
+  const log = join(dir, 'ACTIONS.log')
+  // A budget of exactly one worst-case run: one run may start, never two.
+  const results = await parallelRuns(log, 12, worstCaseRunUsd().toFixed(6))
+  const requested = results.filter((result) => result.kind === 'requested')
+  assert.equal(requested.length, 1, JSON.stringify(results))
+  assert.ok(
+    results.every((result) => result.kind === 'requested' || result.why === 'over_budget' || result.why === 'budget_locked'),
+    JSON.stringify(results),
+  )
+  const started = readFileSync(log, 'utf8').split('\n').filter((line) => line.includes('| paid Claude call started, '))
+  assert.equal(started.length, 1, 'one started line: one paid call')
+  assert.ok(!existsSync(`${log}.lock`), 'the lock is released')
+})
+
+test('agent a held budget lock stops the run with budget_locked after at most 2 s', async (t) => {
+  await withBackend(t, async ({ env, fetchImpl, actionsLog, hookCalls }) => {
+    writeFileSync(`${actionsLog}.lock`, 'held by another run')
+    const client = fakeClaude(toolReply(PLAN))
+    const started = Date.now()
+    const { result, lines } = await captureStderr(() => runClaudeAgent({ env, clientFor: () => client, fetchImpl, now: () => NOW }))
+    const waited = Date.now() - started
+    assert.deepEqual(result, { kind: 'no_request', why: 'budget_locked' })
+    assert.ok(waited >= 1_500 && waited < 3_000, `waited ${waited} ms`)
+    assert.equal(client.calls.length, 0)
+    assert.equal(hookCalls.length, 0)
+    assert.equal(agentLines(lines).length, 1)
+    assert.ok(existsSync(`${actionsLog}.lock`), 'a live lock is never removed')
+  })
+})
+
+test('agent a stale budget lock older than 30 s is removed once, with a log line', async (t) => {
+  await withBackend(t, async ({ env, fetchImpl, actionsLog }) => {
+    const lock = `${actionsLog}.lock`
+    writeFileSync(lock, 'left by a run that died')
+    const old = new Date(Date.now() - 31_000)
+    utimesSync(lock, old, old)
+    const client = fakeClaude(toolReply(PLAN))
+    const { result, lines } = await captureStderr(() => runClaudeAgent({ env, clientFor: () => client, fetchImpl, now: () => NOW }))
+    assert.equal(result.kind, 'requested')
+    assert.equal(client.calls.length, 1)
+    const events = agentLines(lines).map((line) => line.event)
+    assert.deepEqual(events, ['agent.stale_lock_removed', 'agent.requested'])
+    assert.ok(!existsSync(lock), 'the lock is released after the started line')
   })
 })
