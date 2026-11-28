@@ -33,6 +33,12 @@ export type TgMessage = {
   /** Telegram includes a replied message's inline keyboard, so a reply can name the card it answers. */
   reply_markup?: { inline_keyboard?: InlineKeyboardButton[][] }
 }
+/** A message this bot sent, as Telegram quotes it in `reply_to_message`. */
+export function isFromBot(message: TgMessage, botUsername: string): boolean {
+  const from = message.from
+  return from?.is_bot === true && from.username?.toLowerCase() === botUsername.toLowerCase()
+}
+
 export type TgCallbackQuery = {
   id: string
   from: TgUser

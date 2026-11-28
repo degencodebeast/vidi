@@ -17,6 +17,8 @@ const T1 = new Date('2026-11-27T10:00:10.000Z')
 const T2 = new Date('2026-11-27T10:00:12.000Z')
 const T3 = new Date('2026-11-27T10:00:20.000Z')
 const BOT_ID = 999
+/** The intake clock: a card Why button is stamped with it, so replies in these tests use it too. */
+const NOW = new Date(T3.getTime() + 60_000)
 
 const config = loadConfig({
   TELEGRAM_BOT_TOKEN: 'test-token',
@@ -52,7 +54,7 @@ type Harness = {
 }
 
 function open(): Harness {
-  const nowMs = T3.getTime() + 60_000
+  const nowMs = NOW.getTime()
   const store = new DecisionStore(':memory:', { outbox: { clock: () => nowMs } })
   const tg = fakeTelegram()
   const intake = createIntake({ config, store, telegram: tg.port, startedAt: T0, clock: () => new Date(nowMs) })
@@ -74,12 +76,21 @@ function botMessage(messageId: number, at: Date): TgMessage {
   return { message_id: messageId, date: at.getTime() / 1000, chat: { id: GROUP, type: 'group' }, from: { id: BOT_ID, is_bot: true, first_name: 'Approve or hold' } }
 }
 
+/** A copy of the bot's message as Telegram quotes it in `reply_to_message`, with the bot's username. */
+function botCopy(messageId: number, text: string): TgMessage {
+  return {
+    ...botMessage(messageId, NOW),
+    from: { id: BOT_ID, is_bot: true, first_name: 'Approve or hold', username: 'aoh_test_team_bot' },
+    text,
+  }
+}
+
 function say({
   fromId,
   text,
   messageId,
   replyTo,
-  at = T1,
+  at = NOW,
 }: {
   fromId: number
   text: string
@@ -378,4 +389,76 @@ test('§8 a hold and an amend clear why_asked and teammate_reply', async () => {
     assert.equal(lensCard(h.store)?.teammate_reply, undefined)
     h.store.close()
   }
+})
+
+// ---------------------------------------------------------------- §10 "after the Why?"
+
+test('§10 teammate_reply a reply dated before the Why is not kept', async () => {
+  const h = open()
+  const cardId = await createRequest(h)
+  // A lens Why at T2; the requester's reply typed at T1 arrives through the poll after it.
+  assert.equal(h.store.why({ requestId: 1, termsHash: termsHash(terms), approver: true, actor: 'Magic', source: 'lens', now: T2 }).code, null)
+
+  const outcome = await h.deliver(say({ fromId: TEAMMATE, text: 'Typed before the Why', messageId: 20, replyTo: botMessage(cardId, T0), at: T1 }))
+
+  assert.deepEqual(outcome, { kind: 'ignored', why: 'reply before the why' })
+  assert.equal(h.store.get(1)?.teammateReply, null)
+  h.store.close()
+})
+
+test('§10 teammate_reply a reply in the same second as the Why is kept', async () => {
+  const h = open()
+  const cardId = await createRequest(h)
+  const whyAt = new Date(T2.getTime() + 700)
+  h.store.why({ requestId: 1, termsHash: termsHash(terms), approver: true, actor: 'Magic', source: 'lens', now: whyAt })
+
+  // Telegram dates are whole seconds: this reply is dated T2, 0.7 s "before" the Why.
+  await h.deliver(say({ fromId: TEAMMATE, text: 'Same second', messageId: 20, replyTo: botMessage(cardId, T0), at: T2 }))
+
+  assert.equal(h.store.get(1)?.teammateReply, 'Same second')
+  h.store.close()
+})
+
+// ---------------------------------------------------------------- §10 a Why? copy with a lost send result
+
+test('§10 teammate_reply a reply to a Why? copy whose send result was lost is kept', async () => {
+  const h = open()
+  const cardId = await createRequest(h)
+  await askWhy(h, cardId)
+  // The first send of "Why?" reached the chat as 7777, but its result was lost, so only the resend's id is known.
+  for (const text of ['Why? (asked from the card)', 'Why? (asked from the glasses)']) {
+    assert.equal(h.store.requestIdByWhyMessage({ chatId: GROUP, messageId: 7777 }), null)
+    h.store.setTeammateReply({ requestId: 1, reply: null })
+
+    const outcome = await h.deliver(say({ fromId: TEAMMATE, text: 'Answer to the lost copy', messageId: 20, replyTo: botCopy(7777, text) }))
+
+    assert.deepEqual(outcome, { kind: 'teammate_reply', requestId: 1 }, text)
+    assert.equal(h.store.get(1)?.teammateReply, 'Answer to the lost copy')
+  }
+  h.store.close()
+})
+
+test('§10 teammate_reply an unknown Why? copy is ignored unless it is the bot\'s and names one open Why', async () => {
+  const h = open()
+  const cardId = await createRequest(h)
+  await askWhy(h, cardId)
+
+  // Not from this bot, or another text: ignored.
+  const fromOther = { ...botCopy(7777, 'Why? (asked from the card)'), from: { id: 5, is_bot: true, first_name: 'Other bot', username: 'other_bot' } }
+  await h.deliver(say({ fromId: TEAMMATE, text: 'To another bot', messageId: 20, replyTo: fromOther }))
+  await h.deliver(say({ fromId: TEAMMATE, text: 'To another text', messageId: 21, replyTo: botCopy(7777, 'Why?') }))
+  assert.equal(h.store.get(1)?.teammateReply, null)
+
+  // A second request by the same requester with its own open Why: the copy could be either one.
+  await h.deliver(say({ fromId: TEAMMATE, text: '/request 2,150 USDC to Test Vendor C: domains', messageId: 30 }))
+  const secondCard = h.store.get(2)?.cardMessageId ?? 0
+  await h.deliver(whyButton({ requestId: 2, version: 1, cardMessageId: secondCard }))
+  assert.equal(h.store.get(2)?.whyAsked, true)
+
+  const outcome = await h.deliver(say({ fromId: TEAMMATE, text: 'Which one?', messageId: 31, replyTo: botCopy(7777, 'Why? (asked from the card)') }))
+
+  assert.deepEqual(outcome, { kind: 'ignored', why: 'not a request' })
+  assert.equal(h.store.get(1)?.teammateReply, null)
+  assert.equal(h.store.get(2)?.teammateReply, null)
+  h.store.close()
 })

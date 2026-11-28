@@ -83,7 +83,7 @@ export function createIntake({
     botUsername: config.botUsername,
     clock,
   })
-  const whys = createWhyService({ store, cards })
+  const whys = createWhyService({ store, cards, botUsername: config.botUsername })
   // The outbox sends every reply and card edit with this port, and reports each sent card's and
   // "Why?" message's id, so a later reply to it can be matched.
   store.outbox.configure({

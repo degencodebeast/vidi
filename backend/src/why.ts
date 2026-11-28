@@ -1,7 +1,7 @@
 import type { CardService } from './card.ts'
 import type { OutboxSentListener } from './outbox.ts'
 import type { DecisionStore } from './store.ts'
-import type { TgMessage } from './telegram.ts'
+import { isFromBot, type TgMessage } from './telegram.ts'
 
 /**
  * The why flow (§4 S4-30, §10 `teammate_reply`). The approver asks "Why?" from the card button or
@@ -10,8 +10,13 @@ import type { TgMessage } from './telegram.ts'
  */
 export type WhyAskedFrom = 'card' | 'glasses'
 
+const WHY_TEXTS: Record<WhyAskedFrom, string> = {
+  card: 'Why? (asked from the card)',
+  glasses: 'Why? (asked from the glasses)',
+}
+
 export function whyPostText(from: WhyAskedFrom): string {
-  return from === 'card' ? 'Why? (asked from the card)' : 'Why? (asked from the glasses)'
+  return WHY_TEXTS[from]
 }
 
 /**
@@ -36,7 +41,10 @@ export function teammateReplyLine(text: string): string | null {
 
 export type WhyReplyOutcome =
   | { kind: 'teammate_reply'; requestId: number }
-  | { kind: 'ignored'; why: 'not the requester' | 'no why asked' | 'reply already kept' | 'empty reply' }
+  | {
+      kind: 'ignored'
+      why: 'not the requester' | 'no why asked' | 'reply before the why' | 'reply already kept' | 'empty reply'
+    }
 
 export type WhyService = {
   /**
@@ -49,15 +57,42 @@ export type WhyService = {
   whySent: OutboxSentListener
 }
 
-export function createWhyService({ store, cards }: { store: DecisionStore; cards: CardService }): WhyService {
+export function createWhyService({
+  store,
+  cards,
+  botUsername,
+}: {
+  store: DecisionStore
+  cards: CardService
+  botUsername: string
+}): WhyService {
   function repliedRequestId(message: TgMessage): number | null {
     const replyTo = message.reply_to_message
     if (replyTo === undefined) return null
     const chatId = message.chat.id
     return (
       cards.repliedCardRequestId(chatId, replyTo) ??
-      store.requestIdByWhyMessage({ chatId, messageId: replyTo.message_id })
+      store.requestIdByWhyMessage({ chatId, messageId: replyTo.message_id }) ??
+      lostWhyCopyRequestId(message, replyTo)
     )
+  }
+
+  /**
+   * A "Why?" copy whose send result was lost (an unknown result, then a resend) is not known by
+   * id. It still names its request when it is this bot's message with a Why? text and exactly
+   * one request in the chat has an open Why from this requester; anything else is ignored.
+   */
+  function lostWhyCopyRequestId(message: TgMessage, replyTo: TgMessage): number | null {
+    if (!isFromBot(replyTo, botUsername) || message.from === undefined) return null
+    if (!Object.values(WHY_TEXTS).includes(replyTo.text ?? '')) return null
+    const open = store.openWhyRequestIds({ chatId: message.chat.id, requester: String(message.from.id) })
+    return open.length === 1 ? (open[0] ?? null) : null
+  }
+
+  /** Telegram dates are whole seconds, so a reply in the Why's own second counts (§10 "after the Why?"). */
+  function isBeforeWhy(message: TgMessage, whyAskedAt: string | null): boolean {
+    if (whyAskedAt === null) return false
+    return message.date < Math.floor(Date.parse(whyAskedAt) / 1000)
   }
 
   function handleReply(message: TgMessage): WhyReplyOutcome | null {
@@ -70,6 +105,7 @@ export function createWhyService({ store, cards }: { store: DecisionStore; cards
     }
     // §8: a reply counts only after the "Why?"; the first one is kept until a decision or amend.
     if (!request.whyAsked) return { kind: 'ignored', why: 'no why asked' }
+    if (isBeforeWhy(message, request.whyAskedAt)) return { kind: 'ignored', why: 'reply before the why' }
     if (request.teammateReply !== null) return { kind: 'ignored', why: 'reply already kept' }
     const reply = teammateReplyLine(message.text ?? '')
     if (reply === null) return { kind: 'ignored', why: 'empty reply' }

@@ -3,7 +3,7 @@ import { clock } from './copy.ts'
 import { formatAmount, type Currency } from './money.ts'
 import type { OutboxEnqueue, OutboxSentListener } from './outbox.ts'
 import type { DecisionResult, DecisionStore, RequestSnapshot } from './store.ts'
-import type { InlineKeyboardButton, TgCallbackQuery, TgMessage, TgUser } from './telegram.ts'
+import { isFromBot, type InlineKeyboardButton, type TgCallbackQuery, type TgMessage, type TgUser } from './telegram.ts'
 import { canonicalPayee, canonicalReason, termsId } from './terms.ts'
 import { whyPostText, type WhyAskedFrom } from './why.ts'
 
@@ -504,8 +504,7 @@ export function createCardService({
   function repliedCardRequestId(chatId: number, replyTo: TgMessage): number | null {
     const known = store.requestIdByCardMessage({ chatId, cardMessageId: replyTo.message_id })
     if (known !== null) return known
-    const from = replyTo.from
-    if (from?.is_bot !== true || from.username?.toLowerCase() !== botUsername.toLowerCase()) return null
+    if (!isFromBot(replyTo, botUsername)) return null
     for (const button of replyTo.reply_markup?.inline_keyboard?.flat() ?? []) {
       const callback = parseCallbackData(button.callback_data)
       if (callback !== null && store.get(callback.requestId)?.chatId === chatId) return callback.requestId

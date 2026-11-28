@@ -83,6 +83,7 @@ type RequestRow = {
   approve_attempt_id: string | null
   why_asked: number
   teammate_reply: string | null
+  why_asked_at: string | null
   held_by: string | null
   held_at: string | null
   created_at: string
@@ -317,6 +318,8 @@ export type RequestSnapshot = {
   requestMessageId: number | null
   requestKey: string | null
   whyAsked: boolean
+  /** When the open Why was asked (§10: only a reply from then on counts); null when none is open. */
+  whyAskedAt: string | null
   teammateReply: string | null
   /** The approver's Telegram display name and the moment of the hold that put the card here (§10). */
   heldBy: string | null
@@ -433,6 +436,7 @@ export class DecisionStore {
     )
     if (!columns.has('why_asked')) this.#db.exec('ALTER TABLE requests ADD COLUMN why_asked INTEGER NOT NULL DEFAULT 0')
     if (!columns.has('teammate_reply')) this.#db.exec('ALTER TABLE requests ADD COLUMN teammate_reply TEXT')
+    if (!columns.has('why_asked_at')) this.#db.exec('ALTER TABLE requests ADD COLUMN why_asked_at TEXT')
     if (!columns.has('last_decision_state')) this.#db.exec('ALTER TABLE requests ADD COLUMN last_decision_state TEXT')
     if (!columns.has('last_decision_at')) this.#db.exec('ALTER TABLE requests ADD COLUMN last_decision_at TEXT')
     // The card and the lens show the Telegram display name (§10), so keep it with the request.
@@ -588,7 +592,12 @@ export class DecisionStore {
     } else if (after.state !== 'held') {
       this.#db.prepare('UPDATE requests SET held_by = NULL, held_at = NULL WHERE id = ?').run(requestId)
     }
-    if (!after.whyAsked) this.#db.prepare('UPDATE requests SET teammate_reply = NULL WHERE id = ?').run(requestId)
+    if (!after.whyAsked) {
+      this.#db.prepare('UPDATE requests SET teammate_reply = NULL, why_asked_at = NULL WHERE id = ?').run(requestId)
+    } else if (!before.whyAsked) {
+      // The first Why of this round; a second Why keeps the time, as it keeps the first reply.
+      this.#db.prepare('UPDATE requests SET why_asked_at = ? WHERE id = ?').run(at, requestId)
+    }
 
     // §8 `last_decision`: the newest approval, hold or spend. A hold from pending has no grant
     // row, so the store keeps the time and state here, in the same transaction as the decision.
@@ -1194,6 +1203,17 @@ export class DecisionStore {
     })
   }
 
+  /**
+   * The requests in a chat with an open Why from this requester (§10): an unrecorded "Why?" copy
+   * names a request only when exactly one is open.
+   */
+  openWhyRequestIds({ chatId, requester }: { chatId: number; requester: string }): number[] {
+    const rows = this.#db
+      .prepare('SELECT id FROM requests WHERE chat_id = ? AND requester = ? AND why_asked = 1 ORDER BY id')
+      .all(chatId, requester) as { id: number }[]
+    return rows.map((row) => Number(row.id))
+  }
+
   /** The request whose "Why?" message this is, so a reply to it can answer the why (§10). */
   requestIdByWhyMessage({ chatId, messageId }: { chatId: number; messageId: number }): number | null {
     const row = this.#db
@@ -1239,6 +1259,7 @@ export class DecisionStore {
       requestMessageId: row.request_message_id,
       requestKey: row.request_key,
       whyAsked: Number(row.why_asked) === 1,
+      whyAskedAt: row.why_asked_at ?? null,
       teammateReply: row.teammate_reply,
       heldBy: row.held_by,
       heldAt: row.held_at,
