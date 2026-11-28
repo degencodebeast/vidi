@@ -8,6 +8,18 @@ Status: walking skeleton. A `/request` in the test group becomes a request card 
 
 Tested in the simulator only (Even Hub simulator 0.9.5, SDK 0.0.16). Not tested on G2 hardware or with the Even app in the background.
 
+## Proof
+
+Each claim, what runs, and the files that show it. `JUDGE.md` has the full path to check them. `evidence/README.md` says what each file shows. Test data only.
+
+| Claim | What runs | Proof file |
+| --- | --- | --- |
+| Only the paired lens can approve | `bash scripts/replay.sh`, rows S4-03 and §9-NOT_PAIRED | `evidence/lens-tap/l1-before-tap.png`, `evidence/lens-tap/l3-after-tap.png` |
+| Any change voids the approval | `bash scripts/replay.sh`, rows S5-04 and S5a-03 | `evidence/grant-and-consume/spender-voided.txt`, `evidence/grant-and-consume/lens-voided.png` |
+| Hold works until the spend happens | `bash scripts/replay.sh`, rows S5a-06 and S4-24 (`409 held_after_approval`) | `scripts/replay.ts` (no screen file) |
+| One spend per grant | `bash scripts/replay.sh`, rows S5a-01 and S5a-02 | `evidence/grant-and-consume/spender-consume.txt`, `evidence/grant-and-consume/receipts.jsonl` |
+| The refusal count | `node scripts/refusal-count.ts <path to refusals.log>` | `scripts/refusal-count.ts` (no stored count) |
+
 ## Run (simulator)
 
 1. `npm install` here and in `app/`.

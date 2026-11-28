@@ -12,7 +12,7 @@ import * as op from './opening.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const HELPER = join(here, 'opening.mjs')
-const FRAME = join(here, '..', '..', '..', '..', 'evidence', 'k20', 'lens-before-swipe.png')
+const FRAME = join(here, '..', '..', '..', '..', 'evidence', 'input-bridge', 'lens-before-swipe.png')
 const ffmpegOk = spawnSync('ffmpeg', ['-version']).status === 0
 const tmp = () => mkdtempSync(join(tmpdir(), 'aoh-opening-test-'))
 const synthClip = (dir, source = 'testsrc=size=640x360:rate=30:duration=2') => {

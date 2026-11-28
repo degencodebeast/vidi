@@ -31,7 +31,7 @@ export type LensPendingRequest = {
   createdAt: string
 }
 
-/** `GET /api/lens` payload (frozen fields, section 8). The skeleton fills the card fields it can; ticket 3 adds badges. */
+/** `GET /api/lens` payload (frozen fields, section 8). The skeleton fills the card fields it can; badges come later. */
 export type LensView = {
   pending_count: number
   index: number
