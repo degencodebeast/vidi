@@ -2,7 +2,9 @@
   "name": "approve-or-hold",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=24" },
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "backend": "node --env-file-if-exists=.env backend/src/main.ts",
     "test": "node --test 'backend/test/**/*.test.ts'",
@@ -11,5 +13,8 @@
   "devDependencies": {
     "@types/node": "^24.0.0",
     "typescript": "^5.7.0"
+  },
+  "dependencies": {
+    "viem": "2.58.8"
   }
 }
