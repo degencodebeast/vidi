@@ -2,7 +2,7 @@ import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { chmodSync, existsSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdtempSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -451,9 +451,14 @@ test('agent a read-only actions log means no paid call', async (t) => {
 
 /** Runs the budget runner in `count` processes that start at the same moment; returns each result. */
 async function parallelRuns(log: string, count: number, budget: string, delayMs = 1_500): Promise<{ kind: string; why?: string }[]> {
+  return parallelRunsOn(Array.from({ length: count }, () => log), budget, delayMs)
+}
+
+/** One run per path, all starting at the same moment. */
+async function parallelRunsOn(logs: readonly string[], budget: string, delayMs = 1_500): Promise<{ kind: string; why?: string }[]> {
   const runner = new URL('./fixtures/budget-runner.ts', import.meta.url).pathname
   const startAt = Date.now() + delayMs
-  const children = Array.from({ length: count }, () => {
+  const children = logs.map((log) => {
     const child = spawn(process.execPath, [runner, log, String(startAt), budget], { stdio: ['ignore', 'pipe', 'ignore'] })
     let out = ''
     child.stdout.on('data', (chunk: Buffer) => (out += chunk.toString('utf8')))
@@ -519,5 +524,60 @@ test('agent a stale lock from a crashed run is taken over after 30 s', async (t)
     const events = agentLines(lines).map((line) => line.event)
     assert.deepEqual(events, ['agent.stale_lock_removed', 'agent.requested'])
     assert.ok(!existsSync(lock), 'the lock is released after the started line')
+  })
+})
+
+test('agent one log named by two paths shares one lock', async () => {
+  const budget = worstCaseRunUsd().toFixed(6)
+  for (const logExists of [true, false]) {
+    const dir = mkdtempSync(join(tmpdir(), 'aoh-agent-link-'))
+    const real = join(dir, 'real.log')
+    const link = join(dir, 'link.log')
+    if (logExists) writeFileSync(real, '')
+    // A link to the log, made before the log exists in the second case.
+    symlinkSync(real, link)
+    const paths = Array.from({ length: 12 }, (_, i) => (i % 2 === 0 ? real : link))
+    const results = await parallelRunsOn(paths, budget)
+    const called = results.filter((result) => result.kind === 'requested').length
+    assert.equal(called, 1, `log exists: ${logExists}; ${JSON.stringify(results)}`)
+    const started = readFileSync(real, 'utf8').split('\n').filter((line) => line.includes('| paid Claude call started, '))
+    assert.equal(started.length, 1)
+    assert.ok(!existsSync(`${real}.lock`) && !existsSync(`${link}.lock`), 'the lock is released')
+  }
+})
+
+test('agent a broken link at the lock name stops with budget_locked within the wait limit', async (t) => {
+  await withBackend(t, async ({ env, fetchImpl, actionsLog, hookCalls }) => {
+    writeFileSync(actionsLog, '')
+    const lock = `${actionsLog}.lock`
+    symlinkSync(join(tmpdir(), `aoh-no-such-target-${process.pid}`), lock)
+    const client = fakeClaude(toolReply(PLAN))
+    const started = Date.now()
+    const { result } = await captureStderr(() => runClaudeAgent({ env, clientFor: () => client, fetchImpl, now: () => NOW }))
+    const waited = Date.now() - started
+    assert.deepEqual(result, { kind: 'no_request', why: 'budget_locked' })
+    assert.ok(waited < 3_000, `waited ${waited} ms`)
+    assert.equal(client.calls.length, 0)
+    assert.equal(hookCalls.length, 0)
+    assert.ok(lstatSync(lock).isSymbolicLink(), 'a fresh link is left alone')
+  })
+})
+
+test('agent a lock dated in the future is taken over', async (t) => {
+  await withBackend(t, async ({ env, fetchImpl, actionsLog }) => {
+    writeFileSync(actionsLog, '')
+    const lock = `${actionsLog}.lock`
+    writeFileSync(lock, 'dated by a wrong clock')
+    const future = new Date(Date.now() + 60_000)
+    utimesSync(lock, future, future)
+    const client = fakeClaude(toolReply(PLAN))
+    const { result, lines } = await captureStderr(() => runClaudeAgent({ env, clientFor: () => client, fetchImpl, now: () => NOW }))
+    assert.equal(result.kind, 'requested')
+    assert.equal(client.calls.length, 1)
+    assert.deepEqual(
+      agentLines(lines).map((line) => line.event),
+      ['agent.stale_lock_removed', 'agent.requested'],
+    )
+    assert.ok(!existsSync(lock))
   })
 })

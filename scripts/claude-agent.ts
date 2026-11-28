@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { appendFileSync, closeSync, fstatSync, openSync, readFileSync, statSync, unlinkSync } from 'node:fs'
+import { appendFileSync, closeSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync, unlinkSync, type Stats } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 import {
   AGENT_BUDGET_USD,
@@ -130,22 +130,47 @@ type LockResult<T> = { kind: 'done'; value: T } | { kind: 'locked' } | { kind: '
 function sameFile(path: string, fd: number): boolean {
   try {
     const held = fstatSync(fd)
-    const now = statSync(path)
+    const now = lstatSync(path)
     return held.ino === now.ino && held.dev === now.dev
   } catch {
     return false
   }
 }
 
+/** The lock entry itself (a link is not followed), or null when there is none. */
+function lockEntry(path: string): Stats | null {
+  try {
+    return lstatSync(path)
+  } catch {
+    return null
+  }
+}
+
 /**
- * Runs `work` while holding `<log>.lock`, created with the exclusive 'wx' flag, so two runs can
- * never read the log, check the budget and write their started line at the same time. A held
- * lock is tried again for at most 2 s, then the run stops. A lock older than 30 s is left by a run
- * that died: it is removed once, with a log line, and only if it is still the same file that was
- * found stale. A run removes only its own lock.
+ * The lock path for a log: the log's real path plus `.lock`, so every name for one log (a link,
+ * a relative path) shares one lock. The log is created first if it is missing (through a link
+ * too), so the real path always exists; a log that cannot be created gives null.
+ */
+function lockPathFor(logPath: string): string | null {
+  try {
+    appendFileSync(logPath, '', 'utf8')
+    return `${realpathSync(logPath)}.lock`
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Runs `work` while holding the log's lock, created with the exclusive 'wx' flag, so two runs can
+ * never read the log, check the budget and write their started line at the same time. A held lock
+ * is tried again for at most 2 s, then the run stops; every try checks that limit. A lock whose
+ * time is more than 30 s from now, either way, is left by a run that died (or by a wrong clock):
+ * it is removed once, with a log line, and only if it is still the entry that was found. A run
+ * removes only its own lock.
  */
 async function withBudgetLock<T>(logPath: string, work: () => T): Promise<LockResult<T>> {
-  const lockPath = `${logPath}.lock`
+  const lockPath = lockPathFor(logPath)
+  if (lockPath === null) return { kind: 'unwritable' }
   const deadline = Date.now() + LOCK_WAIT_MS
   let staleRemoved = false
   for (;;) {
@@ -154,22 +179,19 @@ async function withBudgetLock<T>(logPath: string, work: () => T): Promise<LockRe
       fd = openSync(lockPath, 'wx')
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') return { kind: 'unwritable' }
-      if (!staleRemoved) {
-        try {
-          const found = statSync(lockPath)
-          if (Date.now() - found.mtimeMs > LOCK_STALE_MS) {
-            staleRemoved = true
-            const again = statSync(lockPath)
-            if (again.ino === found.ino && again.dev === found.dev) {
-              unlinkSync(lockPath)
-              log('warn', 'agent.stale_lock_removed', { age_s: Math.round((Date.now() - found.mtimeMs) / 1000) })
-            }
-            continue
+      const found = staleRemoved ? null : lockEntry(lockPath)
+      if (found !== null && Math.abs(Date.now() - found.mtimeMs) > LOCK_STALE_MS) {
+        staleRemoved = true
+        const again = lockEntry(lockPath)
+        if (again !== null && again.ino === found.ino && again.dev === found.dev) {
+          try {
+            unlinkSync(lockPath)
+            log('warn', 'agent.stale_lock_removed', { age_s: Math.round((Date.now() - found.mtimeMs) / 1000) })
+          } catch {
+            // Another run removed it first; the next try takes the lock or waits.
           }
-        } catch {
-          // The lock went away between the tries: take it on the next one.
-          continue
         }
+        continue
       }
       if (Date.now() >= deadline) return { kind: 'locked' }
       await new Promise((resolve) => setTimeout(resolve, LOCK_RETRY_MS))
