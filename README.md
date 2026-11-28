@@ -53,6 +53,7 @@ The demo names (Northwind Hosting, Quillstack Design, Parkline Domains) are inve
 - The Arc transfer is testnet only (Arc Testnet, chain id 5042002), on one network, with test USDC. The spender holds a test key in its environment. No mainnet, no real money.
 - The Arc demo pays one test address from a setting (`GG_ARC_PAYEE_ADDRESS`). The payee name in the approved terms is not mapped to an address.
 - If the transfer send fails, the thread shows nothing; the approval is used and is not retried.
+- On a nearly full disk, the approval can be used with nothing sent.
 
 ## Future work
 
