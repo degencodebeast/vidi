@@ -64,7 +64,7 @@ The demo names (Northwind Hosting, Quillstack Design, Parkline Domains) are inve
 
 ## Known limits
 
-- The default packed build calls localhost:8787. The hosted build is described in deploy/README.md.
+- The backend is hosted at https://glancegate.169.58.102.224.sslip.io. A packed lens app calls it only when built with `VITE_AOH_BACKEND_URL` set to that address (see deploy/README.md); the default build calls localhost:8787.
 - If the backend stops while a Telegram message is being sent, that card or thread line can be posted twice after the restart. Approvals and spends are not affected.
 - Containers on the same Docker network can reach every backend route. The hook and note routes are signed; grant and consume rely on the terms hash.
 - This repo builds and keeps no .ehpk file. Packing is a manual step: `bash scripts/pack.sh <path outside the repo>`.

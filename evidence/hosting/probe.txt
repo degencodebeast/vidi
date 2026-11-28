@@ -1,0 +1,18 @@
+# probe 2026-11-28T20:31Z from outside, read-only
+GET /api/health 200
+POST /hook/request no available server
+ 503
+POST /api/requests/1/grant no available server
+ 503
+POST /api/requests/1/consume no available server
+ 503
+POST /api/requests/1/transfer-note no available server
+ 503
+POST /api/requests/abc/decision no available server
+ 503
+GET http:// 301 -> https://glancegate.169.58.102.224.sslip.io/api/health
+GET /api/lens (no token) 200
+issuer=C=US, O=Let's Encrypt, CN=YR1
+notAfter=Feb 26 19:33:03 2027 GMT
+# GET /api/lens with no token body: {"paired":false,"version":"..."} (no request data)
+# The five closed paths answer 503 "no available server" from Coolify's catch-all Traefik router (default_redirect_503.yaml, priority -1000), not 404; the body is Traefik text, not backend JSON, so the proxy did not pass them.

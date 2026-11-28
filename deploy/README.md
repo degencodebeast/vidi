@@ -135,7 +135,7 @@ mkdir -p evidence/hosting
 Expected:
 
 - `/api/health`: 200.
-- The five closed paths: 404 with the body `404 page not found`. That body comes from Traefik. A 404 from the backend has a JSON body, so a JSON body means the proxy passed the path.
+- The five closed paths: 404 with the body `404 page not found`, or 503 with the body `no available server` when the proxy has a catch-all router (Coolify adds one). Both bodies come from Traefik and both mean blocked. The backend answers with a JSON body, so a JSON body means the proxy passed the path.
 - `http://`: 301 or 308, with a redirect to `https://`.
 
 ## Takes

@@ -58,7 +58,7 @@ Helper tests for the simulator driver (one test is skipped on purpose):
 node --test .claude/skills/verify/helpers/sim.test.mjs .claude/skills/verify/helpers/opening.test.mjs
 ```
 
-To pack the lens app into an `.ehpk` file, run `bash scripts/pack.sh <path outside this repository>`. The default packed build calls localhost:8787. The hosted build is described in deploy/README.md. This repo builds and keeps no .ehpk file.
+To pack the lens app into an `.ehpk` file, run `bash scripts/pack.sh <path outside this repository>`. The backend is hosted at https://glancegate.169.58.102.224.sslip.io. A packed lens app calls it only when built with `VITE_AOH_BACKEND_URL` set to that address (see deploy/README.md); the default build calls localhost:8787. This repo builds and keeps no .ehpk file.
 
 ## 3. Check each claim
 
