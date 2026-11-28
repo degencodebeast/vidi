@@ -90,8 +90,11 @@ export type PairCode = {
   used_at: string | null
 }
 
-export const REFUSAL_SOURCES = ['telegram', 'lens', 'voice', 'hook', 'grant', 'consume', 'pair'] as const
+export const REFUSAL_SOURCES = ['telegram', 'lens', 'voice', 'hook', 'grant', 'consume', 'pair', 'note'] as const
 export type RefusalSource = (typeof REFUSAL_SOURCES)[number]
+
+/** §9 (TC74): every refusal of `POST /api/requests/:id/transfer-note` names this source, actor `spender`. */
+export const NOTE_REFUSAL_SOURCE = 'note' satisfies RefusalSource
 
 export const REFUSAL_CODES = [
   'OVER_CAP',
@@ -109,6 +112,7 @@ export const REFUSAL_CODES = [
   'BAD_PAIR_CODE',
   'VOIDED_AFTER_EDIT',
   'HELD_AFTER_APPROVAL',
+  'NOTE_NOT_ALLOWED',
 ] as const
 export type RefusalCode = (typeof REFUSAL_CODES)[number]
 
@@ -128,6 +132,7 @@ export const REFUSAL_HTTP_STATUS: Record<RefusalCode, number> = {
   BAD_PAIR_CODE: 401,
   VOIDED_AFTER_EDIT: 409,
   HELD_AFTER_APPROVAL: 409,
+  NOTE_NOT_ALLOWED: 409,
 }
 
 export type RefusalRecord = {

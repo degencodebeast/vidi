@@ -49,7 +49,7 @@ test('§9 refusals.log: the count is grouped per code', () => {
 
 test('§9 refusals.log: each line is one object with at, code, http_status, actor and a source', () => {
   const records = parseRefusalsLog(fixtureLog())
-  const sources = new Set(['telegram', 'lens', 'voice', 'hook', 'grant', 'consume', 'pair'])
+  const sources = new Set(['telegram', 'lens', 'voice', 'hook', 'grant', 'consume', 'pair', 'note'])
   for (const record of records) {
     assert.equal(typeof record.at, 'string')
     assert.equal(typeof record.code, 'string')

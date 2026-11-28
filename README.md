@@ -11,6 +11,7 @@ Tested in the simulator only (Even Hub simulator 0.9.5, SDK 0.0.16). Not tested 
 ## How it works
 
 - With `--arc`, after a `200` consume and only then, the spender sends the granted amount as one test USDC transfer on Arc Testnet: `node scripts/spender.ts consume <id> --arc --terms "<terms>"`.
+- When the send returns a tx hash, the spender reports it to the backend (`POST /api/requests/:id/transfer-note`, signed with its own secret `GG_SPENDER_SECRET`). The backend posts one card-thread line reported by the spender, with the explorer link and no amount. The backend does not check the chain.
 
 ## Proof
 
@@ -51,6 +52,7 @@ The demo names (Northwind Hosting, Quillstack Design, Parkline Domains) are inve
 - The pairing alert counts its quiet times on the server clock. If that clock jumps, or the backend is out of reach for more than 30 seconds, the alert can show for up to 6 seconds or soon after a decision.
 - The Arc transfer is testnet only (Arc Testnet, chain id 5042002), on one network, with test USDC. The spender holds a test key in its environment. No mainnet, no real money.
 - The Arc demo pays one test address from a setting (`GG_ARC_PAYEE_ADDRESS`). The payee name in the approved terms is not mapped to an address.
+- If the transfer send fails, the thread shows nothing; the approval is used and is not retried.
 
 ## Future work
 

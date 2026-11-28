@@ -1,4 +1,23 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { REFUSAL_SOURCES } from './contract.ts'
+
+/** The `refusals.source` CHECK list, from the §9 source list, so the two cannot drift. */
+const SOURCE_CHECK = REFUSAL_SOURCES.map((source) => `'${source}'`).join(', ')
+
+/** The `refusals` table. The store rebuilds an older one under the same columns (TC74). */
+export function refusalsTableSql(name: string): string {
+  return `CREATE TABLE IF NOT EXISTS ${name} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at TEXT NOT NULL,
+    code TEXT NOT NULL,
+    http_status INTEGER NOT NULL,
+    request_id INTEGER,
+    actor TEXT NOT NULL,
+    source TEXT NOT NULL CHECK (source IN (${SOURCE_CHECK})),
+    terms_hash TEXT,
+    grant_id TEXT
+  );`
+}
 
 export const SCHEMA_TABLES = [
   'requests',
@@ -89,17 +108,7 @@ export const SCHEMA_SQL = `
     wrong_attempts INTEGER NOT NULL DEFAULT 0
   );
 
-  CREATE TABLE IF NOT EXISTS refusals (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    at TEXT NOT NULL,
-    code TEXT NOT NULL,
-    http_status INTEGER NOT NULL,
-    request_id INTEGER,
-    actor TEXT NOT NULL,
-    source TEXT NOT NULL CHECK (source IN ('telegram', 'lens', 'voice', 'hook', 'grant', 'consume', 'pair')),
-    terms_hash TEXT,
-    grant_id TEXT
-  );
+  ${refusalsTableSql('refusals')}
 
   CREATE TABLE IF NOT EXISTS processed_updates (
     update_id INTEGER PRIMARY KEY

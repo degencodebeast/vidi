@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { signHook } from '../backend/src/hook.ts'
 import { parseRequestCommand } from '../backend/src/requestCommand.ts'
 import { termsHash, type Terms } from '../backend/src/terms.ts'
 import { payPrepared, prepareArc, type ArcAppend, type ArcClientFactory, type ArcEnv, type ArcResult } from './arcTransfer.ts'
@@ -225,10 +226,52 @@ export type ArcOptions = {
   timeoutMs?: number
   /** The append the transfer makes to its files; tests inject a failing one. */
   append?: ArcAppend
+  /** The signed transfer note (§9 TC72), sent whenever the send returned a hash. Without it, no note. */
+  note?: { secret: string; fetchImpl?: typeof fetch }
 }
 
-/** The consume receipt (null when the spender did not call consume) and what the transfer did. */
-export type ArcConsumeResult = { receipt: Receipt | null; arc: ArcResult | { kind: 'not_sent' } }
+/** The note route's answer: its HTTP status and `code`, or `no_answer`. Never a reason to send again. */
+export type NoteAnswer = { status: number | null; code?: string }
+
+/** The consume receipt (null when the spender did not call consume), what the transfer did, and the note answer. */
+export type ArcConsumeResult = { receipt: Receipt | null; arc: ArcResult | { kind: 'not_sent' }; note?: NoteAnswer }
+
+/**
+ * `POST /api/requests/:id/transfer-note {grant_id, tx_hash}`, signed with the spender's own secret
+ * the way the hook is signed. The backend writes the thread line; the spender sends only the ids.
+ */
+export async function postTransferNote({
+  base,
+  secret,
+  requestId,
+  grantId,
+  txHash,
+  now = new Date(),
+  fetchImpl = fetch,
+}: {
+  base: string
+  secret: string
+  requestId: number
+  grantId: string
+  txHash: string
+  now?: Date
+  fetchImpl?: typeof fetch
+}): Promise<NoteAnswer> {
+  const raw = JSON.stringify({ grant_id: grantId, tx_hash: txHash })
+  const timestamp = String(Math.floor(now.getTime() / 1000))
+  try {
+    const res = await fetchImpl(`${base}/api/requests/${requestId}/transfer-note`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-aoh-timestamp': timestamp, 'x-aoh-signature': signHook({ secret, timestamp, body: raw }) },
+      body: raw,
+      signal: AbortSignal.timeout(10_000),
+    })
+    const answer = await readAnswer(res)
+    return typeof answer.body.code === 'string' ? { status: answer.status, code: answer.body.code } : { status: answer.status }
+  } catch {
+    return { status: null }
+  }
+}
 
 /**
  * `consume --arc`: pay the granted terms on Arc Testnet, after a 200 consume and only then. The
@@ -282,7 +325,19 @@ export async function runConsumeArc(
     postLine: arc.postLine,
     ...(arc.now === undefined ? {} : { now: arc.now }),
   })
-  return { receipt, arc: result }
+  // A hash means the send went out: post the note, whose link shows the real outcome, also after a
+  // receipt time-out or a revert. No hash (the send itself failed): the terminal line only.
+  if (result.kind === 'refused' || result.tx_hash === undefined || arc.note === undefined) return { receipt, arc: result }
+  const note = await postTransferNote({
+    base: resolve(options).base,
+    secret: arc.note.secret,
+    requestId,
+    grantId: receipt.grant_id,
+    txHash: result.tx_hash,
+    ...(arc.now === undefined ? {} : { now: arc.now() }),
+    ...(arc.note.fetchImpl === undefined ? {} : { fetchImpl: arc.note.fetchImpl }),
+  })
+  return { receipt, arc: result, note }
 }
 
 function flag(args: string[], name: string): string | undefined {
@@ -326,7 +381,9 @@ if (isMain()) {
         env: process.env,
         clientFor: createViemArcClient,
         ...(process.env.SPENDER_ARC_TRANSFERS?.trim() ? { transfersPath: process.env.SPENDER_ARC_TRANSFERS.trim() } : {}),
-        // Until the thread route is decided, the line goes to stderr for the operator to see.
+        // The card-thread line comes from the backend's note route; it runs only with its secret.
+        ...(process.env.GG_SPENDER_SECRET?.trim() ? { note: { secret: process.env.GG_SPENDER_SECRET.trim() } } : {}),
+        // The operator's own copy of the result, on stderr.
         postLine: (line) => {
           process.stderr.write(`thread line: ${line}\n`)
         },

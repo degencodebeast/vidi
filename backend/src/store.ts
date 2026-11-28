@@ -4,6 +4,8 @@ import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import {
   CURRENCY_CAPS_MINOR,
+  NOTE_REFUSAL_SOURCE,
+  REFUSAL_SOURCES,
   type ApproveAttempt,
   type GrantRecord,
   type HoldSource,
@@ -29,7 +31,7 @@ import { clock } from './copy.ts'
 import { formatAmount, isCurrency, type Currency } from './money.ts'
 import { Outbox, type OutboxEnqueue, type OutboxOptions } from './outbox.ts'
 import { RefusalLog, refusalRecord, type RefusalLogInput } from './refusals.ts'
-import { createSchema } from './schema.ts'
+import { createSchema, refusalsTableSql } from './schema.ts'
 import { termsHash, type Terms } from './terms.ts'
 
 // ---------------------------------------------------------------------------------------------
@@ -528,6 +530,39 @@ export class DecisionStore {
     this.#outbox = new Outbox(this.#db, outboxOptions)
   }
 
+  /**
+   * SQLite cannot change a CHECK in place. A `refusals` table made before a source was added (the
+   * `note` source, TC74) is rebuilt once with the current list: every row is copied with its id,
+   * and the old id counter is kept, so no id in the log is ever given to a new row. `#migrate` adds any missing column
+   * first, so the copy names the same nine columns on both sides. One transaction.
+   */
+  #upgradeRefusalSources(): void {
+    const row = this.#db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'refusals'").get() as { sql: string } | undefined
+    if (row === undefined || REFUSAL_SOURCES.every((source) => row.sql.includes(`'${source}'`))) return
+    const columns = 'id, at, code, http_status, request_id, actor, source, terms_hash, grant_id'
+    this.#db.exec('BEGIN IMMEDIATE')
+    try {
+      const kept = this.#db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'refusals'").get() as { seq: number } | undefined
+      const sequence = kept === undefined ? null : Number(kept.seq)
+      this.#db.exec('DROP TABLE IF EXISTS refusals_upgrade')
+      this.#db.exec(refusalsTableSql('refusals_upgrade'))
+      this.#db.exec(`INSERT INTO refusals_upgrade (${columns}) SELECT ${columns} FROM refusals`)
+      this.#db.exec('DROP TABLE refusals')
+      this.#db.exec('ALTER TABLE refusals_upgrade RENAME TO refusals')
+      this.#db.exec('CREATE INDEX IF NOT EXISTS refusals_code ON refusals (code)')
+      // The copy sets the counter to the highest kept id. Put the old counter back, so the id of a
+      // deleted row (which the log may still name) is never given again.
+      if (sequence !== null) {
+        this.#db.prepare("UPDATE sqlite_sequence SET seq = max(seq, ?) WHERE name = 'refusals'").run(sequence)
+        this.#db.prepare("INSERT INTO sqlite_sequence (name, seq) SELECT 'refusals', ? WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'refusals')").run(sequence)
+      }
+      this.#db.exec('COMMIT')
+    } catch (error) {
+      this.#db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
   /** Keep a database created by K04's schema usable: add the lens flags and the attempt actor in place. */
   #migrate(): void {
     const columns = new Set(
@@ -571,6 +606,15 @@ export class DecisionStore {
     )
     if (!refusalColumns.has('terms_hash')) this.#db.exec('ALTER TABLE refusals ADD COLUMN terms_hash TEXT')
     if (!refusalColumns.has('grant_id')) this.#db.exec('ALTER TABLE refusals ADD COLUMN grant_id TEXT')
+    // TC74: a table made before the `note` source is rebuilt once with the current source list.
+    this.#upgradeRefusalSources()
+    // §9 TC72: one spender note per consumed grant, kept for good; a tx hash names one grant only.
+    this.#db.exec(`CREATE TABLE IF NOT EXISTS transfer_notes (
+      grant_id TEXT PRIMARY KEY,
+      request_id INTEGER NOT NULL,
+      tx_hash TEXT NOT NULL UNIQUE,
+      noted_at TEXT NOT NULL
+    )`)
     // TC33: a `grant` line written before the grant_id column names its grant by hash only. Give it
     // the latest grant for that request and hash issued at or before the line, the grant the
     // answer was about, so the first poll after the upgrade does not log that grant again. Lines
@@ -1251,6 +1295,56 @@ export class DecisionStore {
   recordBadSignature({ at }: { at: Date }): void {
     this.#transaction(at, (enqueue) => {
       this.#recordRefusal({ at: at.toISOString(), code: 'BAD_SIGNATURE', actor: 'unknown', source: 'hook' }, enqueue)
+    })
+  }
+
+  /**
+   * §9 TC72: a refused spender note (bad signature or bad format), before any note check. One
+   * row and one line per call, source `note`, actor `spender`. The request id is the route's.
+   */
+  recordNoteRefusal({ at, code, requestId }: { at: Date; code: 'BAD_SIGNATURE' | 'BAD_FORMAT'; requestId: number }): void {
+    this.#transaction(at, (enqueue) => {
+      this.#recordRefusal({ at: at.toISOString(), code, request_id: requestId, actor: 'spender', source: NOTE_REFUSAL_SOURCE }, enqueue)
+    })
+  }
+
+  /**
+   * §9 TC72: one spender note for a consumed grant of this request. In one transaction: the grant
+   * must be of `requestId` and consumed, the grant must have no note yet, and the tx hash must not
+   * name another grant. Then the note row and `post`'s thread reply commit together. Anything else
+   * is NOTE_NOT_ALLOWED, with its row and line. Reads grants; never writes one.
+   */
+  addTransferNote({
+    requestId,
+    grantId,
+    txHash,
+    now,
+    post,
+  }: {
+    requestId: number
+    grantId: string
+    txHash: string
+    now: Date
+    post: (enqueue: (item: OutboxEnqueue) => number) => void
+  }): 'noted' | 'not_allowed' {
+    return this.#transaction(now, (enqueue) => {
+      const grant = this.#db.prepare('SELECT request_id, consumed_at FROM grants WHERE grant_id = ?').get(grantId) as
+        | { request_id: number; consumed_at: string | null }
+        | undefined
+      const noted = this.#db.prepare('SELECT 1 FROM transfer_notes WHERE grant_id = ? OR tx_hash = ?').get(grantId, txHash) !== undefined
+      if (grant === undefined || grant.request_id !== requestId || grant.consumed_at === null || noted) {
+        this.#recordRefusal(
+          { at: now.toISOString(), code: 'NOTE_NOT_ALLOWED', request_id: requestId, actor: 'spender', source: NOTE_REFUSAL_SOURCE },
+          enqueue,
+          { grantId },
+        )
+        return 'not_allowed'
+      }
+      this.#db
+        .prepare('INSERT INTO transfer_notes (grant_id, request_id, tx_hash, noted_at) VALUES (?, ?, ?, ?)')
+        .run(grantId, requestId, txHash, now.toISOString())
+      post(enqueue)
+      return 'noted'
     })
   }
 

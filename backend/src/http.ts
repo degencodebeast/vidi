@@ -7,6 +7,7 @@ import { handleLensRequest, LENS_HOLD_MS } from './lensRoutes.ts'
 import { log } from './log.ts'
 import type { Pairing } from './pairing.ts'
 import type { DecisionStore } from './store.ts'
+import { handleTransferNote, type SpenderNoteOptions } from './transferNote.ts'
 import { createSpeechToText, type SpeechOptions } from './stt.ts'
 import { SPEECH_LIMIT_MS } from './speech.ts'
 import { createVoiceEngine, handleVoiceRequest, warmUpVoiceEngine } from './voiceRoute.ts'
@@ -81,6 +82,7 @@ export function startHttp({
   speechLimitMs = SPEECH_LIMIT_MS,
   warmUp = false,
   hook,
+  spender,
 }: {
   /** The decision module: the lens, decision, grant and consume routes all use it (§12 W1). */
   store: DecisionStore
@@ -103,6 +105,8 @@ export function startHttp({
   warmUp?: boolean
   /** §6 `POST /hook/request`. Without it the hook answers 503 (no shared secret configured). */
   hook?: HookOptions
+  /** §9 TC72 `POST /api/requests/:id/transfer-note`. Without it the note route answers 503. */
+  spender?: SpenderNoteOptions
 }): Server {
   const lens = { store, pairing, approvers, approverName, ...(cards === undefined ? {} : { cards }), now, holdMs: lensHoldMs }
   const engine = createVoiceEngine({ speech: createSpeechToText(speech), limitMs: speechLimitMs })
@@ -124,6 +128,8 @@ export function startHttp({
     if (handleLensRequest(lens, req, res)) return
     if (handleVoiceRequest(voice, req, res)) return
     if (handleHookRequest({ store, hook, now }, req, res)) return
+    // Before the grant routes, so its path is never taken for a malformed gate path.
+    if (handleTransferNote({ store, spender, cards, now }, req, res)) return
     if (
       handleGrantRequest({
         decisionStore: store,

@@ -16,7 +16,7 @@ export const HOOK_WINDOW_SECONDS = 300
 /** The largest body read. Six short fields fit many times over; a larger body is BAD_FORMAT before any signature check. */
 const MAX_HOOK_BODY = 4_096
 /** After a refusal at the size limit, a client still sending gets this long before the socket closes. */
-const OVERSIZE_CLOSE_MS = 1_000
+export const OVERSIZE_CLOSE_MS = 1_000
 
 /** The agent picks it; it is kept for good, so it must be a short, plain token. */
 const REQUEST_KEY = /^[A-Za-z0-9._:-]{1,128}$/
@@ -130,7 +130,7 @@ export function parseHookBody(raw: string): HookBody {
  * goes out. The handler closes the socket a second after its answer. A `Connection: close` answer,
  * or a close at once, loses the answer on a client that is still sending.
  */
-function readBounded(req: IncomingMessage): Promise<Buffer | null> {
+export function readBounded(req: IncomingMessage): Promise<Buffer | null> {
   return new Promise((resolve, reject) => {
     const kept: Buffer[] = []
     let size = 0
@@ -154,7 +154,7 @@ function readBounded(req: IncomingMessage): Promise<Buffer | null> {
 }
 
 /** A Content-Length over the limit: refused before any body byte is read. */
-function declaredTooLarge(req: IncomingMessage): boolean {
+export function declaredTooLarge(req: IncomingMessage): boolean {
   const value = header(req, 'content-length')
   return value !== undefined && /^\d+$/.test(value) && Number(value) > MAX_HOOK_BODY
 }
