@@ -16,11 +16,30 @@ export type TgMessage = {
 }
 export type TgUpdate = { update_id: number; message?: TgMessage; edited_message?: TgMessage }
 
+/** Bot API `ResponseParameters`: a 429 carries `retry_after` in seconds. */
+export type TgResponseParameters = { retry_after?: number; migrate_to_chat_id?: number }
+
 export class TelegramApiError extends Error {
   readonly status: number
-  constructor({ method, status, description }: { method: string; status: number; description: string }) {
+  readonly parameters: TgResponseParameters | undefined
+  constructor({
+    method,
+    status,
+    description,
+    parameters,
+  }: { method: string; status: number; description: string; parameters?: TgResponseParameters }) {
     super(`telegram ${method} failed: ${status} ${description}`)
     this.status = status
+    this.parameters = parameters
+  }
+}
+
+function responseParameters(payload: unknown): TgResponseParameters | undefined {
+  if (!isObject(payload) || !isObject(payload.parameters)) return undefined
+  const { retry_after, migrate_to_chat_id } = payload.parameters
+  return {
+    ...(typeof retry_after === 'number' ? { retry_after } : {}),
+    ...(typeof migrate_to_chat_id === 'number' ? { migrate_to_chat_id } : {}),
   }
 }
 
@@ -56,7 +75,13 @@ export class TelegramClient implements TelegramPort {
     const payload: unknown = await response.json().catch(() => null)
     if (!isObject(payload) || payload.ok !== true) {
       const description = isObject(payload) && typeof payload.description === 'string' ? payload.description : 'no description'
-      throw new TelegramApiError({ method, status: response.status, description: description.replaceAll(this.#token, '<token>') })
+      const parameters = responseParameters(payload)
+      throw new TelegramApiError({
+        method,
+        status: response.status,
+        description: description.replaceAll(this.#token, '<token>'),
+        ...(parameters === undefined ? {} : { parameters }),
+      })
     }
     return payload.result
   }
