@@ -150,8 +150,10 @@ export function createLensVoice(input: { bridge: VoiceBridge; backend: string; f
     if (!wanted) capture.reset()
     const call = ++micCalls
     // Only the latest call may undo: a late failure of an old call must not change a newer state.
+    // A close is never undone: the lens already ignores frames, and undoing it would keep the mic
+    // "open" in our flag, so the next card would never ask the host to open it again.
     const undo = () => {
-      if (call === micCalls && open === wanted) open = !wanted
+      if (wanted && call === micCalls && open === wanted) open = !wanted
     }
     bridge.audioControl(wanted, wanted ? AudioInputSource.Glasses : undefined).then(ok => ok || undo(), undo)
   }
