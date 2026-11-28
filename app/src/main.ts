@@ -10,6 +10,7 @@ import {
 import { MENU_ITEMS, actionFor, drawnTarget, gestureOf, menuBlocks, menuChoiceTarget, menuTargetAfter, sendDecision, type Target } from './input.ts'
 import { lensViewFrom, type LensState } from './lensCopy.ts'
 import { CONTAINERS, clampIndex, paneChanges, screenFor, type PaneKey, type Screen } from './screens.ts'
+import { createLensVoice } from './voice.ts'
 import { PAIR_MESSAGES, authedFetch, codeFromSearch, loadToken, pairingPageNeeded, submitCode } from './pairing.ts'
 
 const BACKEND = import.meta.env.VITE_AOH_BACKEND_URL ?? 'http://localhost:8787'
@@ -54,6 +55,9 @@ await bridge.createStartUpPageContainer(
   }),
 )
 
+/** Voice: the mic follows the screen and a clip goes to the backend (hold-only; the lens decides nothing from it). */
+const voice = createLensVoice({ bridge, backend: BACKEND, fetchFn: lensFetch })
+
 let state: LensState | null = null
 /** Which card of the queue the lens shows. Kept here: a swipe moves it with no backend call. */
 let index = 0
@@ -74,6 +78,7 @@ function render(): void {
   }
   shown = next
   drawn = drawnTarget(state, index)
+  voice.sync(state, index)
 }
 
 function show(next: LensState): void {
@@ -187,6 +192,7 @@ const unsubscribe = bridge.onEvenHubEvent(event => {
   const sysType = event.sysEvent?.eventType ?? (event.sysEvent ? OsEventTypeList.CLICK_EVENT : null)
   if (sysType === OsEventTypeList.SYSTEM_EXIT_EVENT || sysType === OsEventTypeList.ABNORMAL_EXIT_EVENT) {
     running = false
+    voice.close()
     unsubscribe()
     return
   }
