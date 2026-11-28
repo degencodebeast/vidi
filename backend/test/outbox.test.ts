@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { Outbox, type OutboxRefusalLine, type OutboxTelegram } from '../src/outbox.ts'
 import { DecisionStore } from '../src/store.ts'
+import { TelegramApiError } from '../src/telegram.ts'
 import type { Terms } from '../src/terms.ts'
 
 const GROUP = -100
@@ -217,6 +218,21 @@ test('§9 a failed log append is written on the next drain with its refusal id',
   store.close()
 })
 
+test('§9 a refusal enqueued with a later now is written after the commit', () => {
+  const lines: OutboxRefusalLine[] = []
+  const store = new DecisionStore(':memory:', { outbox: { appendLog: (line) => lines.push(line) } })
+  const later = new Date(T0.getTime() + 5_000)
+
+  store.runUpdate({ updateId: 1, now: T0 }, () => {
+    store.recordPairRefusal({ at: later, code: 'PAIR_LOCKED', actor: '22', source: 'pair' })
+  })
+
+  assert.equal(lines.length, 1, 'the drain after the commit writes every row the transaction enqueued')
+  assert.equal(lines[0]?.code, 'PAIR_LOCKED')
+  assert.equal(lines[0]?.at, later.toISOString())
+  store.close()
+})
+
 // ---------------------------------------------------------------- TC23
 
 test('TC23 stop after commit before drain, restart, line and reply appear once', async () => {
@@ -268,6 +284,32 @@ test('TC23 429 waits for retry_after', async () => {
   await outbox.drain(new Date(T0.getTime() + 5_000))
   assert.equal(tg.sendAttempts(), 2)
   assert.equal(tg.sent.length, 1)
+  assert.equal(outbox.status(id), 'done')
+  db.close()
+})
+
+test('TC23 a TelegramApiError 429 waits for retry_after', async () => {
+  const db = new DatabaseSync(':memory:')
+  const tg = fakeTelegram()
+  tg.sendErrors.push(
+    new TelegramApiError({
+      method: 'sendMessage',
+      status: 429,
+      description: 'Too Many Requests: retry after 30',
+      parameters: { retry_after: 30 },
+    }),
+  )
+  const outbox = new Outbox(db, { telegram: tg.port })
+  const id = outbox.enqueue({ kind: 'telegram_send', chatId: GROUP, text: 'HELD #1', replyToMessageId: 5 }, T0)
+
+  await outbox.drain(T0)
+  assert.equal(tg.sendAttempts(), 1)
+
+  await outbox.drain(new Date(T0.getTime() + 29_000))
+  assert.equal(tg.sendAttempts(), 1, 'no retry before retry_after')
+
+  await outbox.drain(new Date(T0.getTime() + 30_000))
+  assert.equal(tg.sendAttempts(), 2)
   assert.equal(outbox.status(id), 'done')
   db.close()
 })
@@ -331,6 +373,41 @@ test('TC23 a timeout is retried and the reply is sent once the send succeeds', a
   db.close()
 })
 
+test('TC23 a hung send times out and later items still go out', async () => {
+  const db = new DatabaseSync(':memory:')
+  const sent: string[] = []
+  let hang = true
+  const port: OutboxTelegram = {
+    async sendMessage(input) {
+      if (input.text === 'first' && hang) return new Promise(() => {})
+      sent.push(input.text)
+      return { messageId: sent.length }
+    },
+    async editMessageText() {
+      return {}
+    },
+  }
+  const outbox = new Outbox(db, { telegram: port, sendTimeoutMs: 20 })
+  const first = outbox.enqueue({ kind: 'telegram_send', chatId: GROUP, text: 'first' }, T0)
+  outbox.enqueue({ kind: 'telegram_send', chatId: GROUP, text: 'second' }, T0)
+
+  await outbox.drain(T0)
+  assert.deepEqual(sent, ['second'])
+  assert.equal(outbox.status(first), 'pending')
+  assert.equal(outbox.attempts(first), 1, 'a timeout is an unknown result')
+  assert.match(outbox.lastError(first) ?? '', /timed out/)
+
+  outbox.enqueue({ kind: 'telegram_send', chatId: GROUP, text: 'third' }, T0)
+  await outbox.drain(T0)
+  assert.deepEqual(sent, ['second', 'third'], 'a later drain is not blocked')
+
+  hang = false
+  await outbox.drain(T1)
+  assert.deepEqual(sent, ['second', 'third', 'first'])
+  assert.equal(outbox.status(first), 'done')
+  db.close()
+})
+
 test('TC23 ten unknown results mark the item failed', async () => {
   const db = new DatabaseSync(':memory:')
   const tg = fakeTelegram()
@@ -355,6 +432,31 @@ test('TC23 ten unknown results mark the item failed', async () => {
   await outbox.drain(now)
   assert.equal(tg.sendAttempts(), 10, 'a failed item is never retried')
   assert.equal(outbox.status(id), 'failed')
+  db.close()
+})
+
+test('TC23 a 429 does not use an unknown-result try', async () => {
+  const db = new DatabaseSync(':memory:')
+  const tg = fakeTelegram()
+  for (let tryNumber = 0; tryNumber < 9; tryNumber += 1) {
+    tg.sendErrors.push({ status: 429, description: 'Too Many Requests', retry_after: 1 })
+  }
+  tg.sendErrors.push({ status: 500, description: 'Internal Server Error' })
+  const outbox = new Outbox(db, { telegram: tg.port })
+  const id = outbox.enqueue({ kind: 'telegram_send', chatId: GROUP, text: 'HELD #1', replyToMessageId: 5 }, T0)
+
+  let now = T0
+  for (let tryNumber = 1; tryNumber <= 10; tryNumber += 1) {
+    await outbox.drain(now)
+    now = new Date(now.getTime() + 61_000)
+  }
+
+  assert.equal(tg.sendAttempts(), 10)
+  assert.equal(outbox.status(id), 'pending', 'one unknown result is retried, not the end of the item')
+
+  await outbox.drain(now)
+  assert.equal(tg.sent.length, 1)
+  assert.equal(outbox.status(id), 'done')
   db.close()
 })
 

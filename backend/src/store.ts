@@ -458,6 +458,8 @@ export class DecisionStore {
   readonly #refusals: RefusalLog
   readonly #outbox: Outbox
   #depth = 0
+  /** The outermost transaction's enqueue; nested calls reuse it (see `#transaction`). */
+  #enqueue: ((item: OutboxEnqueue) => number) | null = null
 
   constructor(path: string, options: DecisionStoreOptions = {}) {
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true })
@@ -499,14 +501,17 @@ export class DecisionStore {
    * after the commit leaves the work in the outbox for the next drain.
    *
    * The transaction is reentrant so `runUpdate` can wrap a command and its replies without a
-   * nested BEGIN: only the outermost call commits and drains.
+   * nested BEGIN: only the outermost call commits and drains. A nested call enqueues with the
+   * outermost `now`, so the drain after the commit is due for every row this transaction wrote,
+   * even when an inner decision runs with a later `now` (§9).
    */
   #transaction<T>(now: Date, work: (enqueue: (item: OutboxEnqueue) => number) => T): T {
+    if (this.#depth > 0 && this.#enqueue !== null) return work(this.#enqueue)
     const enqueue = (item: OutboxEnqueue): number => this.#outbox.enqueue(item, now)
-    if (this.#depth > 0) return work(enqueue)
 
     this.#db.exec('BEGIN IMMEDIATE')
     this.#depth = 1
+    this.#enqueue = enqueue
     let result: T
     try {
       result = work(enqueue)
@@ -520,6 +525,7 @@ export class DecisionStore {
       throw error
     } finally {
       this.#depth = 0
+      this.#enqueue = null
     }
     void this.#outbox.drain(now)
     return result

@@ -24,6 +24,27 @@ export type OutboxLogAppender = (record: OutboxRefusalLine) => void
 export type OutboxOptions = {
   telegram?: OutboxTelegram
   appendLog?: OutboxLogAppender
+  /** A send that does not settle in this time is an unknown result (TC23). Default 10 s. */
+  sendTimeoutMs?: number
+}
+
+const DEFAULT_SEND_TIMEOUT_MS = 10_000
+
+/**
+ * Race one send against a timer. A hung send must not block later rows or later drains; the
+ * timeout throws with no status, so it is an unknown result and is retried with backoff. A send
+ * that settles late may still reach Telegram: a duplicate reply is accepted, a lost one is not.
+ */
+async function withTimeout<T>(send: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`telegram send timed out after ${timeoutMs} ms`)), timeoutMs)
+  })
+  try {
+    return await Promise.race([send, timeout])
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 export type OutboxDrainResult = {
@@ -234,6 +255,7 @@ export class Outbox {
   readonly #db: DatabaseSync
   #telegram: OutboxTelegram | undefined
   #appendLog: OutboxLogAppender | undefined
+  #sendTimeoutMs: number
   #draining: Promise<OutboxDrainResult> | null = null
 
   constructor(db: DatabaseSync, options: OutboxOptions = {}) {
@@ -241,12 +263,14 @@ export class Outbox {
     createOutboxTable(db)
     this.#telegram = options.telegram
     this.#appendLog = options.appendLog
+    this.#sendTimeoutMs = options.sendTimeoutMs ?? DEFAULT_SEND_TIMEOUT_MS
   }
 
   /** K10 wires the real port and the log after the store exists; tests use this to install fakes. */
   configure(options: OutboxOptions): void {
     if (options.telegram !== undefined) this.#telegram = options.telegram
     if (options.appendLog !== undefined) this.#appendLog = options.appendLog
+    if (options.sendTimeoutMs !== undefined) this.#sendTimeoutMs = options.sendTimeoutMs
   }
 
   /** Called inside the decision transaction. The row commits or rolls back with the decision. */
@@ -404,13 +428,19 @@ export class Outbox {
       }
       try {
         if (item.kind === 'telegram_send') {
-          await telegram.sendMessage({
-            chatId: item.chatId,
-            text: item.text,
-            ...(item.replyToMessageId === undefined ? {} : { replyToMessageId: item.replyToMessageId }),
-          })
+          await withTimeout(
+            telegram.sendMessage({
+              chatId: item.chatId,
+              text: item.text,
+              ...(item.replyToMessageId === undefined ? {} : { replyToMessageId: item.replyToMessageId }),
+            }),
+            this.#sendTimeoutMs,
+          )
         } else {
-          await telegram.editMessageText({ chatId: item.chatId, messageId: item.messageId, text: item.text })
+          await withTimeout(
+            telegram.editMessageText({ chatId: item.chatId, messageId: item.messageId, text: item.text }),
+            this.#sendTimeoutMs,
+          )
         }
       } catch (error) {
         const failure = classifyTelegramFailure(error)
@@ -430,7 +460,8 @@ export class Outbox {
           })
           continue
         }
-        const nextAttempt = row.attempts + 1
+        // Only an unknown result uses one of the 10 tries; a 429 only waits for `retry_after`.
+        const nextAttempt = failure.backoff ? row.attempts + 1 : row.attempts
         if (failure.backoff && nextAttempt >= MAX_TRIES) {
           this.#markFailed(row.id, now, failure.reason)
           result.failed += 1
@@ -444,7 +475,7 @@ export class Outbox {
           continue
         }
         const delayMs = failure.backoff ? backoffDelayMs(nextAttempt) : (failure.retryAfterMs ?? 0)
-        this.#markRetry(row.id, new Date(now.getTime() + delayMs), failure.reason)
+        this.#markRetry(row.id, new Date(now.getTime() + delayMs), failure.reason, failure.backoff)
         result.retried += 1
         log('warn', 'outbox.retry', {
           id: row.id,
@@ -470,9 +501,10 @@ export class Outbox {
       .run(now.toISOString(), reason, id)
   }
 
-  #markRetry(id: number, dueAt: Date, reason: string): void {
+  /** `countsAsTry` is false for a 429: `attempts` counts only the tries that the limit covers. */
+  #markRetry(id: number, dueAt: Date, reason: string, countsAsTry = true): void {
     this.#db
-      .prepare('UPDATE outbox SET attempts = attempts + 1, due_at = ?, last_error = ? WHERE id = ?')
-      .run(dueAt.toISOString(), reason, id)
+      .prepare('UPDATE outbox SET attempts = attempts + ?, due_at = ?, last_error = ? WHERE id = ?')
+      .run(countsAsTry ? 1 : 0, dueAt.toISOString(), reason, id)
   }
 }
