@@ -337,6 +337,16 @@ export type CardService = {
 export const RUNNER_NAME = 'stand-in runner'
 
 /**
+ * The receipt on the audit line: the first 8 characters of a long hex id or UUID, after any
+ * `receipt-` prefix, like the terms and the grant. Any other id (short, not hex) shows unchanged as plain text.
+ * The full id stays in the store and in the consume answer.
+ */
+function shortReceipt(receiptRef: string): string {
+  const hex = /^(?:receipt-)?([0-9a-f]{8})(?:[0-9a-f]*|-[0-9a-f-]*)$/i.exec(receiptRef)
+  return hex === null ? shownPlain(receiptRef) : (hex[1] ?? shownPlain(receiptRef))
+}
+
+/**
  * §11: `<STATE> by <name> <HH:MM>, terms #<terms_id>[, grant <grant_id short>][, receipt <receipt_ref>]`.
  * The short grant id is its first 4 characters, like `terms_id`. Names and the receipt are free
  * text, so they show as plain text. The line never says "signed" (no signature field exists).
@@ -356,7 +366,7 @@ export function auditLine({
   grantId?: string
   receiptRef?: string
 }): string {
-  const receipt = receiptRef === undefined ? '' : `, receipt ${shownPlain(receiptRef)}`
+  const receipt = receiptRef === undefined ? '' : `, receipt ${shortReceipt(receiptRef)}`
   const grant = grantId === undefined ? '' : `, grant ${grantId.slice(0, 4)}`
   return `${state} by ${shownPlain(name)} ${clock(at)}, terms #${termsId(termsHash)}${grant}${receipt}`
 }
