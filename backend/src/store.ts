@@ -201,9 +201,12 @@ type RequestRow = {
   card_message_id: number | null
   request_message_id: number | null
   request_key: string | null
+  create_update_id: number | null
   approve_attempt_id: string | null
   why_asked: number
   teammate_reply: string | null
+  held_by: string | null
+  held_at: string | null
   created_at: string
 }
 
@@ -298,6 +301,13 @@ export type HoldInput = {
   version?: number
   approver: boolean
   actor: string
+  /** The approver's Telegram display name, stored with the hold (§10). */
+  actorName?: string
+  /**
+   * The Telegram `update_id`. The claim is written in the same transaction as the hold, so a hold
+   * that throws applies when the update is redelivered (S7-06).
+   */
+  updateId?: number
   source: RefusalSource
   now: Date
 }
@@ -379,6 +389,9 @@ export type RequestSnapshot = {
   requestKey: string | null
   whyAsked: boolean
   teammateReply: string | null
+  /** The approver's Telegram display name and the moment of the hold that put the card here (§10). */
+  heldBy: string | null
+  heldAt: string | null
   approveAttemptId: string | null
   createdAt: string
 }
@@ -473,6 +486,11 @@ export class DecisionStore {
     if (!columns.has('teammate_reply')) this.#db.exec('ALTER TABLE requests ADD COLUMN teammate_reply TEXT')
     // K10: the card and the lens show the Telegram display name (§10), so keep it with the request.
     if (!columns.has('requester_name')) this.#db.exec('ALTER TABLE requests ADD COLUMN requester_name TEXT')
+    // K10: a held card keeps the holder's display name and the stored hold time on every refresh.
+    if (!columns.has('held_by')) this.#db.exec('ALTER TABLE requests ADD COLUMN held_by TEXT')
+    if (!columns.has('held_at')) this.#db.exec('ALTER TABLE requests ADD COLUMN held_at TEXT')
+    // K10: a create whose card failed to send can be repaired by a redelivery of the same update.
+    if (!columns.has('create_update_id')) this.#db.exec('ALTER TABLE requests ADD COLUMN create_update_id INTEGER')
     const attemptColumns = new Set(
       (this.#db.prepare('PRAGMA table_info(approve_attempts)').all() as { name: string }[]).map((column) => column.name),
     )
@@ -545,7 +563,7 @@ export class DecisionStore {
   }
 
   /** Writes only the difference between two gates, and never touches a gate the reducer left alone. */
-  #persist(before: Gate, after: Gate, options: { now: Date; terms?: Terms; by?: string }): void {
+  #persist(before: Gate, after: Gate, options: { now: Date; terms?: Terms; by?: string; heldBy?: string }): void {
     if (!before.exists || before === after) return
     const at = options.now.toISOString()
     const requestId = after.requestId
@@ -559,6 +577,15 @@ export class DecisionStore {
         after.liveAttempt?.attemptId ?? null,
         requestId,
       )
+    // K10: a held card quotes the holder's display name and the stored hold time, never the clock
+    // of a later refresh. An amend away from held clears both so the next hold writes its own.
+    if (after.state === 'held' && before.state !== 'held') {
+      this.#db
+        .prepare('UPDATE requests SET held_by = ?, held_at = ? WHERE id = ?')
+        .run(options.heldBy ?? null, at, requestId)
+    } else if (after.state !== 'held') {
+      this.#db.prepare('UPDATE requests SET held_by = NULL, held_at = NULL WHERE id = ?').run(requestId)
+    }
     if (!after.whyAsked) this.#db.prepare('UPDATE requests SET teammate_reply = NULL WHERE id = ?').run(requestId)
 
     if (options.terms !== undefined && after.version !== before.version) {
@@ -666,11 +693,22 @@ export class DecisionStore {
     event: DecisionEvent,
     context: CommandContext,
     terms?: Terms,
+    options: { updateId?: number; heldBy?: string } = {},
   ): DecisionResult {
     return this.#transaction((defer) => {
+      // S7-06: a hold claims its update in the same transaction as the state change. If the hold
+      // throws, the claim rolls back and the redelivered update applies it.
+      if (options.updateId !== undefined && !this.#claim(options.updateId)) {
+        return this.#duplicate(requestId)
+      }
       const before = this.#load(requestId)
       const { gate: after, outcome } = reduce(before, event)
-      this.#persist(before, after, { now: context.now, by: context.actor, ...(terms === undefined ? {} : { terms }) })
+      this.#persist(before, after, {
+        now: context.now,
+        by: context.actor,
+        ...(terms === undefined ? {} : { terms }),
+        ...(options.heldBy === undefined ? {} : { heldBy: options.heldBy }),
+      })
       const code = outcome.code ?? (event.type === 'consume' ? consumeRefusalCode(outcome.state) : null)
       if (code !== null) {
         this.#recordRefusal(
@@ -722,11 +760,15 @@ export class DecisionStore {
     return this.#transaction(() => {
       // S7-06: the claim and the request share one transaction, so a crash cannot keep one without
       // the other, and a restart drops the repeated update instead of posting a second card.
-      if (input.updateId !== undefined && !this.#claim(input.updateId)) return this.#duplicate()
+      if (input.updateId !== undefined && !this.#claim(input.updateId)) {
+        // K10: if the original card never left (the send threw), a redelivery repairs the card.
+        const existingId = this.#requestIdByCreateUpdate(input.updateId)
+        return this.#duplicate(existingId ?? 0)
+      }
       const { lastInsertRowid } = this.#db
         .prepare(
-          `INSERT INTO requests (requester, requester_name, requester_kind, amount_minor, currency, payee, reason, terms_hash, state, chat_id, request_message_id, request_key, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
+          `INSERT INTO requests (requester, requester_name, requester_kind, amount_minor, currency, payee, reason, terms_hash, state, chat_id, request_message_id, request_key, created_at, create_update_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)`,
         )
         .run(
           input.requester,
@@ -741,6 +783,7 @@ export class DecisionStore {
           input.requestMessageId ?? null,
           input.requestKey ?? null,
           input.now.toISOString(),
+          input.updateId ?? null,
         )
       const requestId = Number(lastInsertRowid)
       this.#db
@@ -808,6 +851,11 @@ export class DecisionStore {
         at: input.now.toISOString(),
       },
       { now: input.now, actor: input.actor, source: input.source },
+      undefined,
+      {
+        ...(input.updateId === undefined ? {} : { updateId: input.updateId }),
+        ...(input.actorName === undefined ? {} : { heldBy: input.actorName }),
+      },
     )
   }
 
@@ -918,6 +966,8 @@ export class DecisionStore {
       requestKey: row.request_key,
       whyAsked: Number(row.why_asked) === 1,
       teammateReply: row.teammate_reply,
+      heldBy: row.held_by,
+      heldAt: row.held_at,
       approveAttemptId: row.approve_attempt_id,
       createdAt: row.created_at,
     }
@@ -936,6 +986,14 @@ export class DecisionStore {
     const row = this.#db
       .prepare('SELECT id FROM requests WHERE chat_id = ? AND card_message_id = ? ORDER BY id DESC LIMIT 1')
       .get(chatId, cardMessageId) as { id: number } | undefined
+    return row === undefined ? null : row.id
+  }
+
+  /** The request an update created, so a redelivery can post a card whose first send failed. */
+  #requestIdByCreateUpdate(updateId: number): number | null {
+    const row = this.#db
+      .prepare('SELECT id FROM requests WHERE create_update_id = ? ORDER BY id DESC LIMIT 1')
+      .get(updateId) as { id: number } | undefined
     return row === undefined ? null : row.id
   }
 
@@ -1088,6 +1146,29 @@ export class DecisionStore {
     source: RefusalSource
   }): void {
     this.#transaction((defer) => {
+      this.#recordRefusal({ at: at.toISOString(), code, actor, source }, defer)
+    })
+  }
+
+  /**
+   * Records a refusal a Telegram command decided before a request was reached (for example a
+   * `/hold` with no id). The code is limited so this path can never log a decision code.
+   */
+  recordCommandRefusal({
+    at,
+    code,
+    actor,
+    source,
+    updateId,
+  }: {
+    at: Date
+    code: 'BAD_FORMAT'
+    actor: string
+    source: RefusalSource
+    updateId?: number
+  }): void {
+    this.#transaction((defer) => {
+      if (updateId !== undefined && !this.#claim(updateId)) return
       this.#recordRefusal({ at: at.toISOString(), code, actor, source }, defer)
     })
   }

@@ -5,6 +5,7 @@ import {
   cardKind,
   parseCallbackData,
   parseHoldCommand,
+  parseHoldIdForm,
   renderCard,
 } from '../src/card.ts'
 import { loadConfig } from '../src/config.ts'
@@ -163,42 +164,181 @@ test('S4-13 /hold <id> <reason> from the approver holds the card and replies in 
   assert.equal(edited?.messageId, cardId)
   assert.match(edited?.text ?? '', /^\[HELD\] #1 \| 7,800 USDC -> Test Vendor A \| by Magic \d\d:\d\d$/)
   const reply = tg.sent.at(-1)
-  assert.equal(reply?.text, 'HELD: out of budget')
+  assert.equal(reply?.text, 'HELD #1 Test Vendor A: out of budget')
   assert.equal(reply?.replyToMessageId, cardId)
   assert.deepEqual(store.refusals(), [])
   store.close()
 })
 
-// ---------------------------------------------------------------- S7-05
-
-test('S7-05 /hold [reason] as a reply to the card holds it with the reason, and /hold <id> uses the default', async () => {
+test('S4-13 hold reply names the id and payee', async () => {
   const { store, intake, tg } = open()
-  const cardId = await createRequest(intake)
+  await createRequest(intake)
 
-  const replyForm = await intake.handle(groupMessage({ fromId: APPROVER, text: '/hold not now', messageId: 11, replyToMessageId: cardId }))
-  assert.deepEqual(replyForm, { kind: 'card', action: 'hold', result: 'applied' })
+  await intake.handle(groupMessage({ fromId: APPROVER, text: '/hold 1', messageId: 11, at: T1 }))
+
+  assert.equal(tg.sent.at(-1)?.text, 'HELD #1 Test Vendor A: not now')
   assert.equal(store.get(1)?.state, 'held')
-  assert.equal(tg.sent.at(-1)?.text, 'HELD: not now')
-  assert.equal(tg.sent.at(-1)?.replyToMessageId, cardId)
-
   store.close()
-
-  const second = open()
-  await createRequest(second.intake)
-  await second.intake.handle(groupMessage({ fromId: APPROVER, text: '/hold 1', messageId: 12 }))
-  assert.equal(second.store.get(1)?.state, 'held')
-  assert.equal(second.tg.sent.at(-1)?.text, 'HELD: not now')
-  second.store.close()
 })
 
-test('S7-05 parses /hold <id> [reason] and reply forms, and ignores another bot address', () => {
-  assert.deepEqual(parseHoldCommand({ text: '/hold 12 not now', botUsername: 'aoh_test_team_bot' }), { kind: 'hold', id: 12, reason: 'not now' })
-  assert.deepEqual(parseHoldCommand({ text: '/hold 12', botUsername: 'aoh_test_team_bot' }), { kind: 'hold', id: 12 })
-  assert.deepEqual(parseHoldCommand({ text: '/hold', botUsername: 'aoh_test_team_bot' }), { kind: 'hold' })
-  assert.deepEqual(parseHoldCommand({ text: '/hold budget moved', botUsername: 'aoh_test_team_bot' }), { kind: 'hold', reason: 'budget moved' })
-  assert.deepEqual(parseHoldCommand({ text: '/hold@aoh_test_team_bot 12', botUsername: 'aoh_test_team_bot' }), { kind: 'hold', id: 12 })
+test('S4-13 a failed card edit still sends the HELD reply', async () => {
+  const store = new DecisionStore(':memory:')
+  const tg = fakeTelegram()
+  const intake = createIntake({
+    config,
+    store,
+    telegram: { ...tg.port, async editMessageText() { throw new Error('boom') } },
+    startedAt: T0,
+  })
+  await createRequest(intake)
+
+  const outcome = await intake.handle(groupMessage({ fromId: APPROVER, text: '/hold 1 no', messageId: 11, at: T1 }))
+
+  assert.deepEqual(outcome, { kind: 'card', action: 'hold', result: 'applied' })
+  assert.equal(store.get(1)?.state, 'held')
+  assert.equal(tg.sent.at(-1)?.text, 'HELD #1 Test Vendor A: no')
+  store.close()
+})
+
+// ---------------------------------------------------------------- S7-05
+
+test('S7-05 reply to card 1 with "/hold 2 vendors disagree" holds 1', async () => {
+  const { store, intake, tg } = open()
+  const card1 = await createRequest(intake, 10)
+  await createRequest(intake, 11)
+  assert.equal(store.get(2)?.state, 'pending')
+
+  const outcome = await intake.handle(
+    groupMessage({ fromId: APPROVER, text: '/hold 2 vendors disagree', messageId: 12, replyToMessageId: card1, at: T1 }),
+  )
+
+  assert.deepEqual(outcome, { kind: 'card', action: 'hold', result: 'applied' })
+  assert.equal(store.get(1)?.state, 'held')
+  assert.equal(store.get(2)?.state, 'pending')
+  assert.equal(tg.sent.at(-1)?.text, 'HELD #1 Test Vendor A: 2 vendors disagree')
+  store.close()
+})
+
+test('S7-05 reply to card 2 with "/hold 1 week too early" holds 2', async () => {
+  const { store, intake, tg } = open()
+  await createRequest(intake, 10)
+  const card2 = await createRequest(intake, 11)
+
+  const outcome = await intake.handle(
+    groupMessage({ fromId: APPROVER, text: '/hold 1 week too early', messageId: 12, replyToMessageId: card2, at: T1 }),
+  )
+
+  assert.deepEqual(outcome, { kind: 'card', action: 'hold', result: 'applied' })
+  assert.equal(store.get(2)?.state, 'held')
+  assert.equal(store.get(1)?.state, 'pending')
+  assert.equal(tg.sent.at(-1)?.text, 'HELD #2 Test Vendor A: 1 week too early')
+  store.close()
+})
+
+test('S7-05 reply to a non-card with "/hold 2" holds 2', async () => {
+  const { store, intake } = open()
+  await createRequest(intake, 10)
+  await createRequest(intake, 11)
+
+  const outcome = await intake.handle(
+    groupMessage({ fromId: APPROVER, text: '/hold 2', messageId: 12, replyToMessageId: 11, at: T1 }),
+  )
+
+  assert.deepEqual(outcome, { kind: 'card', action: 'hold', result: 'applied' })
+  assert.equal(store.get(2)?.state, 'held')
+  assert.equal(store.get(1)?.state, 'pending')
+  store.close()
+})
+
+test('S7-05 reply to a non-card with "/hold" is BAD_FORMAT', async () => {
+  const { store, intake, tg } = open()
+  await createRequest(intake, 10)
+
+  const outcome = await intake.handle(
+    groupMessage({ fromId: APPROVER, text: '/hold', messageId: 12, replyToMessageId: 10, at: T1 }),
+  )
+
+  assert.deepEqual(outcome, { kind: 'card', action: 'hold', result: 'refused' })
+  assert.equal(store.get(1)?.state, 'pending')
+  assert.match(tg.sent.at(-1)?.text ?? '', /BAD_FORMAT/)
+  assert.equal(store.refusals().at(-1)?.code, 'BAD_FORMAT')
+  store.close()
+})
+
+test('S7-05 /hold@botname works', async () => {
+  const { store, intake } = open()
+  await createRequest(intake)
+
+  const outcome = await intake.handle(
+    groupMessage({ fromId: APPROVER, text: '/hold@aoh_test_team_bot 1 stale', messageId: 11, at: T1 }),
+  )
+
+  assert.deepEqual(outcome, { kind: 'card', action: 'hold', result: 'applied' })
+  assert.equal(store.get(1)?.state, 'held')
+  store.close()
+})
+
+test('S7-05 parses /hold and the id form, and ignores another bot address', () => {
+  assert.deepEqual(parseHoldCommand({ text: '/hold 12 not now', botUsername: 'aoh_test_team_bot' }), { kind: 'hold', body: '12 not now' })
+  assert.deepEqual(parseHoldCommand({ text: '/hold', botUsername: 'aoh_test_team_bot' }), { kind: 'hold', body: '' })
+  assert.deepEqual(parseHoldCommand({ text: '/hold@aoh_test_team_bot 12', botUsername: 'aoh_test_team_bot' }), { kind: 'hold', body: '12' })
   assert.deepEqual(parseHoldCommand({ text: '/hold@other_bot 12', botUsername: 'aoh_test_team_bot' }), { kind: 'not_hold' })
   assert.deepEqual(parseHoldCommand({ text: '/approve 12', botUsername: 'aoh_test_team_bot' }), { kind: 'not_hold' })
+  assert.deepEqual(parseHoldIdForm('12 not now'), { id: 12, reason: 'not now' })
+  assert.deepEqual(parseHoldIdForm('12'), { id: 12 })
+  assert.equal(parseHoldIdForm(''), null)
+  assert.equal(parseHoldIdForm('budget moved'), null)
+})
+
+test('S7-06 a hold that throws is applied on redelivery', async () => {
+  const { store, intake } = open()
+  await createRequest(intake)
+  const originalHold = store.hold.bind(store)
+  let crash = true
+  store.hold = (input) => {
+    if (crash) {
+      crash = false
+      throw new Error('crash')
+    }
+    return originalHold(input)
+  }
+
+  const update = groupMessage({ fromId: APPROVER, text: '/hold 1 no', messageId: 11, at: T1 })
+  await assert.rejects(intake.handle(update))
+  const again = await intake.handle(update)
+
+  assert.deepEqual(again, { kind: 'card', action: 'hold', result: 'applied' })
+  assert.equal(store.get(1)?.state, 'held')
+  store.close()
+})
+
+test('S7-06 a request with no card gets one on redelivery', async () => {
+  const store = new DecisionStore(':memory:')
+  const tg = fakeTelegram()
+  let fail = true
+  const intake = createIntake({
+    config,
+    store,
+    telegram: {
+      ...tg.port,
+      async sendMessage(input) {
+        if (fail) throw new Error('network')
+        return tg.port.sendMessage(input)
+      },
+    },
+    startedAt: T0,
+  })
+  const update = groupMessage({ fromId: TEAMMATE, text: '/request 7,800 USDC to Test Vendor A: Q4 hosting', messageId: 10 })
+  await assert.rejects(intake.handle(update))
+  assert.equal(store.get(1)?.cardMessageId, null)
+
+  fail = false
+  const again = await intake.handle(update)
+
+  assert.equal(again.kind, 'created')
+  assert.equal(tg.sent.length, 1)
+  assert.equal(store.get(1)?.cardMessageId, 1001)
+  store.close()
 })
 
 // ---------------------------------------------------------------- S4-20
@@ -217,8 +357,8 @@ test('S4-20 a Telegram Hold after approval revokes the grant and shows held befo
   assert.notEqual(grants[0]?.revoked_at, null)
   const edited = tg.edited.at(-1)
   assert.equal(edited?.messageId, cardId)
-  assert.match(edited?.text ?? '', /^\[HELD BEFORE SPEND\] #1 \| 7,800 USDC -> Test Vendor A \| approval withdrawn \d\d:\d\d$/)
-  assert.equal(tg.sent.at(-1)?.text, 'HELD: not now')
+  assert.match(edited?.text ?? '', /^\[HELD BEFORE SPEND\] #1 \| 7,800 USDC \| approval withdrawn \d\d:\d\d$/)
+  assert.equal(tg.sent.at(-1)?.text, 'HELD #1 Test Vendor A: not now')
 
   const consume = store.consume({
     requestId: 1,
@@ -230,6 +370,43 @@ test('S4-20 a Telegram Hold after approval revokes the grant and shows held befo
     source: 'consume',
   })
   assert.equal(consume.state, 'held_after_approval')
+  store.close()
+})
+
+test('design held before spend card has no payee', () => {
+  const store = new DecisionStore(':memory:')
+  const vendorTerms: Terms = { amountMinor: 7_800_000_000, currency: 'USDC', payee: 'Test Vendor A', reason: 'Q4 hosting' }
+  store.create({ chatId: GROUP, requester: '22', requesterKind: 'human', terms: vendorTerms, now: T0, valid: true, actor: '22', source: 'telegram' })
+  store.approve({ requestId: 1, attemptId: 'a1', termsHash: termsHash(vendorTerms), version: 1, paired: true, approver: true, actor: 'Magic', source: 'lens', now: T0 })
+  store.timer({ requestId: 1, attemptId: 'a1', grantId: 'g1', now: T1 })
+  store.hold({ requestId: 1, approver: true, actor: '11', source: 'telegram', now: T1 })
+
+  const text = renderCard({ request: store.get(1)!, grants: store.grants(1) })
+
+  assert.match(text, /^\[HELD BEFORE SPEND\] #1 \| 7,800 USDC \| approval withdrawn \d\d:\d\d$/)
+  assert.equal(text.includes('->'), false)
+  store.close()
+})
+
+// ---------------------------------------------------------------- S4-29
+
+test('S4-29 a stale button on a held card keeps the holder and hold time', async () => {
+  const { store, intake, tg } = open()
+  const card = await createRequest(intake)
+  const newTerms: Terms = { amountMinor: 8_100_000_000, currency: 'USDC', payee: 'Test Vendor A', reason: 'Q4 hosting' }
+  assert.equal(
+    store.amend({ requestId: 1, terms: newTerms, overCap: false, originalRequester: true, actor: String(TEAMMATE), source: 'telegram', now: T1 }).state,
+    'pending',
+  )
+
+  await intake.handle(groupMessage({ fromId: APPROVER, text: '/hold 1 not now', messageId: 12, at: T1 }))
+  const heldCard = tg.edited.at(-1)?.text
+  assert.match(heldCard ?? '', /^\[HELD\] #1 \| 8,100 USDC -> Test Vendor A \| by Magic \d\d:\d\d$/)
+
+  await intake.handle(callbackUpdate({ action: 'w', requestId: 1, version: 1, cardMessageId: card }))
+  const afterStale = tg.edited.at(-1)?.text
+
+  assert.equal(afterStale, heldCard)
   store.close()
 })
 

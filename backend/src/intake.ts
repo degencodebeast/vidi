@@ -85,14 +85,16 @@ export function createIntake({
   }
 
   async function handleHold(message: TgMessage, updateId: number): Promise<IntakeOutcome> {
-    if (!(await claim(updateId))) return DUPLICATE
-    const outcome = await cards.handleHoldCommand(message)
+    // S7-06: the card service claims the update inside the store transaction that holds, so a
+    // failed hold is not marked done and a redelivery applies it.
+    const outcome = await cards.handleHoldCommand(message, updateId)
+    if (outcome.kind === 'duplicate') return DUPLICATE
     return { kind: 'card', action: 'hold', result: outcome.kind }
   }
 
   async function handleCallback(query: TgCallbackQuery, updateId: number): Promise<IntakeOutcome> {
-    if (!(await claim(updateId))) return DUPLICATE
-    const outcome = await cards.handleCallback(query)
+    const outcome = await cards.handleCallback(query, updateId)
+    if (outcome.kind === 'duplicate') return DUPLICATE
     return { kind: 'card', action: outcome.action, result: outcome.kind }
   }
 
@@ -176,7 +178,16 @@ export function createIntake({
           source: 'telegram',
           updateId,
         })
-        if (result.state === 'duplicate') return DUPLICATE
+        if (result.state === 'duplicate') {
+          // K10: if the first card send threw, the request exists with no card id; the redelivered
+          // update posts the missing card instead of dropping the request.
+          const existing = result.requestId === 0 ? null : store.get(result.requestId)
+          if (existing !== null && existing.cardMessageId === null) {
+            const cardMessageId = await cards.postCard({ requestId: existing.id, replyToMessageId: message.message_id })
+            return { kind: 'created', requestId: existing.id, cardMessageId }
+          }
+          return DUPLICATE
+        }
         const cardMessageId = await cards.postCard({ requestId: result.requestId, replyToMessageId: message.message_id })
         log('info', 'intake.created', { request_id: result.requestId, card_message_id: cardMessageId })
         return { kind: 'created', requestId: result.requestId, cardMessageId }
