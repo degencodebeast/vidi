@@ -353,10 +353,16 @@ export function createCardService({
       cardMessageId,
       text,
       requestId,
-      whyRequestId,
-    }: { chatId: number; cardMessageId: number | null; text: string; requestId?: number; whyRequestId?: number },
+      whyTag,
+    }: {
+      chatId: number
+      cardMessageId: number | null
+      text: string
+      requestId?: number
+      whyTag?: { whyRequestId: number; whyRound: number }
+    },
   ): void {
-    const tag = whyRequestId === undefined ? {} : { whyRequestId }
+    const tag = whyTag ?? {}
     if (cardMessageId !== null) {
       enqueue({ kind: 'telegram_send', chatId, text, replyToMessageId: cardMessageId, ...tag })
       return
@@ -376,7 +382,7 @@ export function createCardService({
       cardMessageId: cardMessageId ?? request.cardMessageId,
       text: whyPostText(from),
       requestId,
-      whyRequestId: requestId,
+      whyTag: { whyRequestId: requestId, whyRound: request.whyRound },
     })
   }
 

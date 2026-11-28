@@ -19,8 +19,12 @@ export type OutboxEnqueue =
       buttons?: InlineKeyboardButton[][]
       /** Set on a request card, so `onSent` can keep the card's message id with the request. */
       cardRequestId?: number
-      /** Set on the bot's "Why?" message, so `onSent` can keep its message id for the reply match (§10). */
+      /**
+       * Set on the bot's "Why?" message with the request's Why round, so `onSent` can keep its
+       * message id and Telegram date for the reply match (§10).
+       */
       whyRequestId?: number
+      whyRound?: number
       /**
        * Set on a reply queued before the request's card is sent (§4 S4-13). It waits while a card
        * row for that request is pending; then it goes as a thread reply to the latest sent card,
@@ -39,12 +43,12 @@ export type OutboxTelegram = {
     text: string
     replyToMessageId?: number
     buttons?: InlineKeyboardButton[][]
-  }): Promise<{ messageId: number }>
+  }): Promise<{ messageId: number; date?: number }>
   editMessageText(input: { chatId: number; messageId: number; text: string; buttons?: InlineKeyboardButton[][] }): Promise<unknown>
 }
 
-/** Runs after a send is marked done, with the message id Telegram gave it. A throw is logged only. */
-export type OutboxSentListener = (item: OutboxTelegramSend, sent: { messageId: number }) => void
+/** Runs after a send is marked done, with the message id (and date) Telegram gave it. A throw is logged only. */
+export type OutboxSentListener = (item: OutboxTelegramSend, sent: { messageId: number; date?: number }) => void
 
 export type OutboxLogAppender = (record: OutboxRefusalLine) => void
 
@@ -231,6 +235,7 @@ function payloadOf(item: OutboxEnqueue): Record<string, unknown> {
         ...(item.buttons === undefined ? {} : { buttons: item.buttons }),
         ...(item.cardRequestId === undefined ? {} : { cardRequestId: item.cardRequestId }),
         ...(item.whyRequestId === undefined ? {} : { whyRequestId: item.whyRequestId }),
+        ...(item.whyRound === undefined ? {} : { whyRound: item.whyRound }),
         ...(item.afterCardOf === undefined ? {} : { afterCardOf: item.afterCardOf }),
       }
     case 'telegram_edit':
@@ -291,6 +296,7 @@ function parsePayload(row: OutboxRow): OutboxEnqueue | null {
     const replyToMessageId = numberField(record, 'replyToMessageId')
     const cardRequestId = numberField(record, 'cardRequestId')
     const whyRequestId = numberField(record, 'whyRequestId')
+    const whyRound = numberField(record, 'whyRound')
     const afterCardOf = numberField(record, 'afterCardOf')
     return {
       kind: 'telegram_send',
@@ -300,6 +306,7 @@ function parsePayload(row: OutboxRow): OutboxEnqueue | null {
       ...(buttons === undefined ? {} : { buttons }),
       ...(cardRequestId === null ? {} : { cardRequestId }),
       ...(whyRequestId === null ? {} : { whyRequestId }),
+      ...(whyRound === null ? {} : { whyRound }),
       ...(afterCardOf === null ? {} : { afterCardOf }),
     }
   }
@@ -521,7 +528,7 @@ export class Outbox {
         const { replyToMessageId: _unthreaded, ...plain } = item
         item = target === 'plain' ? plain : { ...plain, replyToMessageId: target.messageId }
       }
-      let sent: { messageId: number } | null = null
+      let sent: { messageId: number; date?: number } | null = null
       try {
         if (item.kind === 'telegram_send') {
           sent = await withTimeout(
@@ -596,7 +603,7 @@ export class Outbox {
   }
 
   /** The message is out and marked done; a listener error must not send it again. */
-  #notifySent(id: number, item: OutboxTelegramSend, sent: { messageId: number }): void {
+  #notifySent(id: number, item: OutboxTelegramSend, sent: { messageId: number; date?: number }): void {
     if (this.#onSent === undefined) return
     try {
       this.#onSent(item, sent)
@@ -609,6 +616,24 @@ export class Outbox {
     this.#db
       .prepare("UPDATE outbox SET status = 'done', done_at = ?, last_error = NULL, sent_message_id = ? WHERE id = ?")
       .run(now.toISOString(), sentMessageId, id)
+  }
+
+  /**
+   * §10: did a "Why?" post of this request's Why round have a send with an unknown result? Then a
+   * copy of it may be in the chat with an id nobody knows. Read only. `attempts` counts only the
+   * tries with an unknown result, plus one for the final failure of a failed row (see `#markFailed`
+   * and `#markRetry`), so a failed row needs two.
+   */
+  whyPostHadUnknownResult({ requestId, round }: { requestId: number; round: number }): boolean {
+    const row = this.#db
+      .prepare(
+        `SELECT 1 FROM outbox WHERE kind = 'telegram_send'
+           AND json_extract(payload, '$.whyRequestId') = ? AND json_extract(payload, '$.whyRound') = ?
+           AND attempts >= CASE status WHEN 'failed' THEN 2 ELSE 1 END
+         LIMIT 1`,
+      )
+      .get(requestId, round)
+    return row !== undefined
   }
 
   /**

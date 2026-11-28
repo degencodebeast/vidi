@@ -531,7 +531,7 @@ test('S4-30 a lens why posts Why? asked from the glasses', async () => {
     ])
     assert.equal(fixture.telegram.edited.length, 0)
     // The post's message id is kept, so the requester's reply to it reaches the lens (§10).
-    assert.equal(fixture.store.requestIdByWhyMessage({ chatId: CHAT, messageId: 1002 }), id)
+    assert.equal(fixture.store.whyMessage({ chatId: CHAT, messageId: 1002 })?.requestId, id)
 
     // A refused lens why (stale terms) posts nothing.
     await decide(fixture, id, { action: 'why', terms_hash: termsHash(VENDOR_A_MORE) })

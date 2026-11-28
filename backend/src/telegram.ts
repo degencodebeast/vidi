@@ -1,5 +1,8 @@
 import { log } from './log.ts'
 
+/** A sent message: its id, and Telegram's own `date` for it (Unix seconds) when the answer has one. */
+export type TgSent = { messageId: number; date?: number }
+
 /** The only Telegram calls the backend makes. Tests swap in a fake with the same shape. */
 export type InlineKeyboardButton = { text: string; callback_data: string }
 
@@ -9,7 +12,7 @@ export type TelegramPort = {
     text: string
     replyToMessageId?: number
     buttons?: InlineKeyboardButton[][]
-  }): Promise<{ messageId: number }>
+  }): Promise<TgSent>
   editMessageText(input: {
     chatId: number
     messageId: number
@@ -136,7 +139,7 @@ export class TelegramClient implements TelegramPort {
     text: string
     replyToMessageId?: number
     buttons?: InlineKeyboardButton[][]
-  }): Promise<{ messageId: number }> {
+  }): Promise<TgSent> {
     const result = await this.#call('sendMessage', {
       chat_id: chatId,
       text,
@@ -146,7 +149,7 @@ export class TelegramClient implements TelegramPort {
     })
     if (!isObject(result) || typeof result.message_id !== 'number') throw new Error('sendMessage returned no message_id')
     log('info', 'telegram.sent', { chat_id: chatId, message_id: result.message_id })
-    return { messageId: result.message_id }
+    return { messageId: result.message_id, ...(typeof result.date === 'number' ? { date: result.date } : {}) }
   }
 
   /** Edits the bot's card in place (§11 card states). An empty keyboard removes the buttons. */

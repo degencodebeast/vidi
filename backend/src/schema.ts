@@ -29,7 +29,7 @@ export const SCHEMA_SQL = `
     approve_attempt_id TEXT,
     why_asked INTEGER NOT NULL DEFAULT 0,
     teammate_reply TEXT,
-    why_asked_at TEXT,
+    why_round INTEGER NOT NULL DEFAULT 0,
     held_by TEXT,
     held_at TEXT,
     last_decision_state TEXT,

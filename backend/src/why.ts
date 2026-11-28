@@ -43,7 +43,13 @@ export type WhyReplyOutcome =
   | { kind: 'teammate_reply'; requestId: number }
   | {
       kind: 'ignored'
-      why: 'not the requester' | 'no why asked' | 'reply before the why' | 'reply already kept' | 'empty reply'
+      why:
+        | 'not the requester'
+        | 'no why asked'
+        | 'reply to a closed why'
+        | 'reply before the why'
+        | 'reply already kept'
+        | 'empty reply'
     }
 
 export type WhyService = {
@@ -53,9 +59,18 @@ export type WhyService = {
    * update's one `runUpdate` transaction, so a redelivered update never reaches it (§7 S7-06).
    */
   handleReply(message: TgMessage): WhyReplyOutcome | null
-  /** The outbox listener: keeps a sent "Why?" message's id, the way `cardSent` keeps a card's. */
+  /** The outbox listener: keeps a sent "Why?" message's id and Telegram date, the way `cardSent` keeps a card's id. */
   whySent: OutboxSentListener
 }
+
+/**
+ * What the reply answers. A reply to a card must be dated from the open Why's first sent "Why?"
+ * post on. A reply to a "Why?" post is after it by nature; `round` names the Why it belongs to
+ * (null for a lost copy, which only ever names an open Why).
+ */
+type ReplyTarget =
+  | { via: 'card'; requestId: number }
+  | { via: 'why'; requestId: number; round: number | null }
 
 export function createWhyService({
   store,
@@ -66,56 +81,76 @@ export function createWhyService({
   cards: CardService
   botUsername: string
 }): WhyService {
-  function repliedRequestId(message: TgMessage): number | null {
-    const replyTo = message.reply_to_message
-    if (replyTo === undefined) return null
+  function replyTarget(message: TgMessage, replyTo: TgMessage): ReplyTarget | null {
     const chatId = message.chat.id
-    return (
-      cards.repliedCardRequestId(chatId, replyTo) ??
-      store.requestIdByWhyMessage({ chatId, messageId: replyTo.message_id }) ??
-      lostWhyCopyRequestId(message, replyTo)
-    )
+    const card = cards.repliedCardRequestId(chatId, replyTo)
+    if (card !== null) return { via: 'card', requestId: card }
+    const why = store.whyMessage({ chatId, messageId: replyTo.message_id })
+    if (why !== null) return { via: 'why', ...why }
+    const lost = lostWhyCopyRequestId(message, replyTo)
+    return lost === null ? null : { via: 'why', requestId: lost, round: null }
   }
 
   /**
    * A "Why?" copy whose send result was lost (an unknown result, then a resend) is not known by
-   * id. It still names its request when it is this bot's message with a Why? text and exactly
-   * one request in the chat has an open Why from this requester; anything else is ignored.
+   * id. It names a request only when it is this bot's message with a Why? text and exactly one
+   * request in the chat has an open Why from this requester whose own "Why?" post had a send with
+   * an unknown result. Anything else is ignored. No clock is read.
    */
   function lostWhyCopyRequestId(message: TgMessage, replyTo: TgMessage): number | null {
     if (!isFromBot(replyTo, botUsername) || message.from === undefined) return null
     if (!Object.values(WHY_TEXTS).includes(replyTo.text ?? '')) return null
-    const open = store.openWhyRequestIds({ chatId: message.chat.id, requester: String(message.from.id) })
-    return open.length === 1 ? (open[0] ?? null) : null
+    const candidates = store
+      .openWhyRequestIds({ chatId: message.chat.id, requester: String(message.from.id) })
+      .filter((requestId) => {
+        const round = store.get(requestId)?.whyRound
+        return round !== undefined && store.outbox.whyPostHadUnknownResult({ requestId, round })
+      })
+    return candidates.length === 1 ? (candidates[0] ?? null) : null
   }
 
-  /** Telegram dates are whole seconds, so a reply in the Why's own second counts (§10 "after the Why?"). */
-  function isBeforeWhy(message: TgMessage, whyAskedAt: string | null): boolean {
-    if (whyAskedAt === null) return false
-    return message.date < Math.floor(Date.parse(whyAskedAt) / 1000)
+  /**
+   * §10 "after the Why?", in Telegram time only (whole seconds, so the same second counts). A card
+   * reply needs a sent "Why?" post of the open Why: with none recorded yet (not sent, or a Why
+   * opened before posts were recorded) it is ignored.
+   */
+  function isBeforeWhy(message: TgMessage, replyTo: TgMessage, target: ReplyTarget, round: number): boolean {
+    if (target.via === 'why') return message.date < replyTo.date
+    const posted = store.firstWhyPostDate({ requestId: target.requestId, round })
+    return posted === null || message.date < posted
   }
 
   function handleReply(message: TgMessage): WhyReplyOutcome | null {
-    const requestId = repliedRequestId(message)
-    if (requestId === null) return null
-    const request = store.get(requestId)
+    const replyTo = message.reply_to_message
+    if (replyTo === undefined) return null
+    const target = replyTarget(message, replyTo)
+    if (target === null) return null
+    const request = store.get(target.requestId)
     if (request === null) return null
     if (message.from === undefined || request.requester !== String(message.from.id)) {
       return { kind: 'ignored', why: 'not the requester' }
     }
-    // §8: a reply counts only after the "Why?"; the first one is kept until a decision or amend.
+    // §8: a reply counts only for the open Why; the first one is kept until a decision or amend.
     if (!request.whyAsked) return { kind: 'ignored', why: 'no why asked' }
-    if (isBeforeWhy(message, request.whyAskedAt)) return { kind: 'ignored', why: 'reply before the why' }
+    if (target.via === 'why' && target.round !== null && target.round !== request.whyRound) {
+      return { kind: 'ignored', why: 'reply to a closed why' }
+    }
+    if (isBeforeWhy(message, replyTo, target, request.whyRound)) return { kind: 'ignored', why: 'reply before the why' }
     if (request.teammateReply !== null) return { kind: 'ignored', why: 'reply already kept' }
     const reply = teammateReplyLine(message.text ?? '')
     if (reply === null) return { kind: 'ignored', why: 'empty reply' }
-    store.setTeammateReply({ requestId, reply })
-    return { kind: 'teammate_reply', requestId }
+    store.setTeammateReply({ requestId: request.id, reply })
+    return { kind: 'teammate_reply', requestId: request.id }
   }
 
-  const whySent: OutboxSentListener = (item, { messageId }) => {
+  const whySent: OutboxSentListener = (item, { messageId, date }) => {
     if (item.whyRequestId === undefined) return
-    store.setWhyMessageId({ requestId: item.whyRequestId, messageId })
+    store.setWhyMessageId({
+      requestId: item.whyRequestId,
+      messageId,
+      round: item.whyRound ?? 0,
+      sentDate: date ?? null,
+    })
   }
 
   return { handleReply, whySent }
