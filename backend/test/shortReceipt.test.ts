@@ -112,7 +112,7 @@ async function open() {
 }
 
 
-const FULL = 'receipt-cc572f5b9a1d4e6f8a0b'
+const FULL = 'receipt-cc572f5b-4863-4ad2-b29d-ba6d0442c3d6'
 
 test('§11 the SPENT line shows an 8-character receipt', async () => {
   const f = await open()
@@ -135,6 +135,9 @@ test('§11 the receipt short form: bare hex shortens; anything else shows unchan
   assert.equal(tail('receipt-CC572F5B9A'), 'CC572F5B')
   assert.equal(tail('receipt-cc572f5b'), 'cc572f5b')
   assert.equal(tail('cc572f5b'), 'cc572f5b')
+  assert.equal(tail('receipt-cc572f5b-4863-4ad2-b29d-ba6d0442c3d6'), 'cc572f5b')
+  assert.equal(tail('CC572F5B-4863-4AD2-B29D-BA6D0442C3D6'), 'CC572F5B')
+  assert.equal(tail('receipt-cc572f5b-xyz'), 'receipt-cc572f5b-xyz')
   assert.equal(tail('r-0012'), 'r-0012')
   assert.equal(tail('receipt-abc'), 'receipt-abc')
   assert.equal(tail('receipt-cc572f5bzz99'), 'receipt-cc572f5bzz99')
