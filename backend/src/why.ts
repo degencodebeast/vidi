@@ -26,10 +26,10 @@ export function whyPostText(from: WhyAskedFrom): string {
 }
 
 /**
- * L7 draws the reply as `Reply: "<text>"` on one body line. The design pack aligns its lens lines
- * to about 44 characters, so the reply text keeps at most 34 (8 for `Reply: "`, 1 for the quote).
+ * L7 draws the reply as `Reply: "<text>"` over up to 3 lens lines of 44 characters, so the stored
+ * reply keeps at most 120 (the app wraps it and cuts a longer one itself).
  */
-export const TEAMMATE_REPLY_MAX = 34
+export const TEAMMATE_REPLY_MAX = 120
 
 const CUT_MARK = '...'
 /** Line breaks, tabs and every other control character become one space, so the reply stays one line. */

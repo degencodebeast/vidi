@@ -35,9 +35,10 @@ const TRANSCRIPTS = [
   { text: ' Approve.', sentences: [{ text: 'Approve.', confidence: 0.91 }] },
   { text: ' Approve now.', sentences: [{ text: 'Approve now.', confidence: 0.88 }] },
   { text: ' Hold payment.', sentences: [{ text: 'Hold payment.', confidence: 0.9 }] },
+  { text: '  ', sentences: [] },
 ] as const
-type Clip = 'hold' | 'approve' | 'approve now' | 'hold payment'
-const CLIP_INDEX: Record<Clip, number> = { hold: 0, approve: 1, 'approve now': 2, 'hold payment': 3 }
+type Clip = 'hold' | 'approve' | 'approve now' | 'hold payment' | 'room noise'
+const CLIP_INDEX: Record<Clip, number> = { hold: 0, approve: 1, 'approve now': 2, 'hold payment': 3, 'room noise': 4 }
 
 /** A 0.1 s s16le clip whose first byte names its transcript. */
 function clip(word: Clip, bytes = 3_200): Uint8Array {
@@ -322,6 +323,83 @@ test('TC50 a voice "hold payment" holds like "hold"', async () => {
     assert.equal(view.heard?.action, 'hold')
     if (view.last_event?.kind === 'held') assert.equal(view.last_event.source, 'voice')
     else assert.fail(`last_event ${view.last_event?.kind}`)
+  } finally {
+    await fixture.close()
+  }
+})
+
+/** The `voice.heard` log lines written while `run` works (the log goes to stderr). */
+async function heardLogs(run: () => Promise<unknown>): Promise<Array<Record<string, unknown>>> {
+  const lines: string[] = []
+  const original = process.stderr.write
+  process.stderr.write = ((chunk: string | Uint8Array): boolean => {
+    lines.push(String(chunk))
+    return true
+  }) as typeof process.stderr.write
+  try {
+    await run()
+  } finally {
+    process.stderr.write = original
+  }
+  return lines
+    .flatMap((chunk) => chunk.split('\n'))
+    .filter((line) => line.includes('"voice.heard"'))
+    .map((line) => JSON.parse(line) as Record<string, unknown>)
+}
+
+// ---------------------------------------------------------------- quiet mic and logging
+
+test('empty speech sets no heard slot', async () => {
+  const fixture = await open()
+  try {
+    const id = createRequest(fixture)
+    const before = await pairedLens(fixture)
+    const logs = await heardLogs(async () => {
+      const answer = await voice(fixture, { requestId: id, pcm: clip('room noise') })
+      assert.equal(answer.status, 200)
+      assert.equal(answer.body.text, '')
+      assert.equal(answer.body.action, 'none')
+      assert.equal(answer.body.decision, null)
+    })
+    assert.equal((await pairedLens(fixture)).heard, null)
+    assert.equal(fixture.store.get(id)?.state, 'pending')
+    assert.equal((await pairedLens(fixture)).version, before.version)
+    assert.deepEqual(logs.map((line) => [line.level, line.chars, line.action]), [['info', 0, 'none']])
+    assert.equal(typeof logs[0]?.delay_ms, 'number')
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('unmatched speech still shows heard', async () => {
+  const fixture = await open()
+  try {
+    const id = createRequest(fixture)
+    const logs = await heardLogs(async () => {
+      await voice(fixture, { requestId: id, pcm: clip('approve now') })
+    })
+    const heard = (await pairedLens(fixture)).heard
+    assert.equal(heard?.text, 'Approve now.')
+    assert.equal(heard?.action, 'none')
+    assert.equal(fixture.store.get(id)?.state, 'pending')
+    assert.deepEqual(logs.map((line) => [line.chars, line.action]), [[12, 'none']])
+    assert.equal(JSON.stringify(logs).includes('Approve now'), false)
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('spoken hold still holds', async () => {
+  const fixture = await open()
+  try {
+    const id = createRequest(fixture)
+    const logs = await heardLogs(async () => {
+      const answer = await voice(fixture, { requestId: id, pcm: clip('hold') })
+      assert.equal(answer.body.action, 'hold')
+    })
+    assert.equal(fixture.store.get(id)?.state, 'held')
+    assert.equal((await pairedLens(fixture)).heard?.action, 'hold')
+    assert.deepEqual(logs.map((line) => [line.chars, line.action, line.delay_ms]), [[5, 'hold', 412]])
   } finally {
     await fixture.close()
   }

@@ -8,7 +8,7 @@ Tap Ask why? on the group card, or open the lens menu (long press) and choose As
 
 ## Screen
 
-Before a reply: `#<id> Why? asked in the thread.` and `Waiting for <requester>.` After: `Reply: "<text>"`. The request state does not change.
+Before a reply: `#<id> Why? asked in the thread.` and `Waiting for <requester>.` After: `Reply: "<text>"` over up to 3 lens lines of 44 characters; the stored reply keeps 120 characters at most, and a longer one ends in `..."`. The request state does not change.
 
 ## Evidence
 

@@ -290,7 +290,24 @@ export function voidedBodyText(card: LensCard, voided: LensVoided): string {
 
 /** L7 body: the teammate's reply, or who the lens waits for. */
 export function whyBodyText(card: LensCard): string {
-  return card.teammate_reply === undefined ? `Waiting for ${card.requester}.` : `Reply: "${card.teammate_reply}"`
+  return card.teammate_reply === undefined ? `Waiting for ${card.requester}.` : replyLines(card.teammate_reply).join('\n')
+}
+
+const REPLY_LINE = 44
+const REPLY_TEXT_MAX = 120
+const graphemes = new Intl.Segmenter('en', { granularity: 'grapheme' })
+
+/** `Reply: "<text>"` over at most 3 lines of 44 characters, split at whole characters; a longer reply ends in `..."`. */
+function replyLines(reply: string): string[] {
+  const parts = Array.from(graphemes.segment(oneLine(reply)), part => part.segment)
+  const cut = parts.length > REPLY_TEXT_MAX
+  const shown = cut ? parts.slice(0, REPLY_TEXT_MAX - 3) : parts
+  const tail = cut ? '..."' : '"'
+  const all = [...Array.from(graphemes.segment('Reply: "'), part => part.segment), ...shown, ...Array.from(tail)]
+  // 8 + 120 + 1 characters at most, so three lines of 44 always hold it.
+  const rows: string[] = []
+  for (let at = 0; at < all.length; at += REPLY_LINE) rows.push(all.slice(at, at + REPLY_LINE).join(''))
+  return rows
 }
 
 export const whyBannerText = (card: LensCard): string => `#${card.id} Why? asked in the thread.`

@@ -259,3 +259,27 @@ test('lens shows spend blocked for 5 s after a refused consume', () => {
     assert.equal(s.body.text, text)
   }
 })
+
+test('ask why reply shows up to three lines', () => {
+  const reply = 'New agency, first job. Quote at 7,800 attached, ask Dana for the signed copy before Friday please.'
+  const s = screenFor(stateOf(body([card({ why_asked: true, teammate_reply: reply })])), 0)
+  const rows = lines(s.body.text)
+  assert.equal(rows.length, 3)
+  assert.ok(rows.every(row => [...row].length <= 44))
+  assert.ok(rows[0]!.startsWith('Reply: "New agency, first job.'))
+  assert.equal(rows.join('').replace('Reply: "', '').replace(/"$/, ''), reply)
+  assert.equal(s.help.text, 'tap approve . say "hold"')
+  assert.equal(s.banner.text, '#12 Why? asked in the thread.')
+})
+
+test('long reply ends with an ellipsis on line three', () => {
+  const emoji = '\u{1F469}\u{200D}\u{1F4BB}'
+  const reply = `${'word '.repeat(30)}${emoji.repeat(10)}`
+  const rows = lines(screenFor(stateOf(body([card({ why_asked: true, teammate_reply: reply })])), 0).body.text)
+  assert.equal(rows.length, 3)
+  assert.ok(rows[2]!.endsWith('..."'))
+  assert.ok(rows.every(row => [...new Intl.Segmenter('en', { granularity: 'grapheme' }).segment(row)].length <= 44))
+  const kept = rows.join('').replace('Reply: "', '').replace(/\.\.\."$/, '')
+  assert.ok(kept.length > 100)
+  assert.ok(!kept.includes('\u{FFFD}'))
+})

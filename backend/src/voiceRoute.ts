@@ -79,6 +79,7 @@ export type VoiceAnswer = {
 /**
  * The voice command (§8), after speech-to-text: sets `heard` and, on an exact "hold", makes the
  * same decision module call as the lens decision route, with source `voice`, in one transaction.
+ * Empty or whitespace-only text sets no `heard` slot (room noise).
  * Voice is hold-only (TC29): an exact "approve" sets `heard` with `action: none` and decides
  * nothing, because the approve window is cut. The replay calls this with recognised text only.
  */
@@ -101,7 +102,8 @@ export function applyVoiceCommand({
 }): VoiceAnswer {
   const action: LensHeardAction = matchCommand(speech.text) === 'hold' ? 'hold' : 'none'
   const decision = store.runQueued(now, () => {
-    store.setHeard({ heard: { text: speech.text, delay_ms: speech.delay_ms, action }, now })
+    // Room noise gives an empty result: no slot, so the lens draws nothing new.
+    if (speech.text.trim() !== '') store.setHeard({ heard: { text: speech.text, delay_ms: speech.delay_ms, action }, now })
     if (action !== 'hold') return null
     // S4-34: an all-digit id too long to be a stored request is unknown, like the decision route.
     if (requestId === 'unknown') return { state: 'unknown' }
@@ -194,6 +196,8 @@ async function serveVoice(context: VoiceRouteContext, req: IncomingMessage, res:
       speech: heard,
       now: now(),
     })
+    // Counts only: the speech itself never reaches the log.
+    log('info', 'voice.heard', { chars: [...answer.text].length, action: answer.action, delay_ms: answer.delay_ms })
     return json(res, 200, answer)
   } catch (error) {
     log('warn', 'voice.unavailable', { message: error instanceof Error ? error.message : 'unknown' })

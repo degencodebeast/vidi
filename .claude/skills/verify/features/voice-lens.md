@@ -9,6 +9,7 @@ A machine-voice clip played into the built-in microphone while a card screen (L1
 ## Screen
 
 - A heard "hold" or "hold payment": the held result screen with `Heard: Hold payment. (<ms> ms)` on the status line.
+- Empty or whitespace-only speech (room noise): no `heard` slot, so the lens shows nothing new. The backend writes one `voice.heard` log line (`chars`, `action`, `delay_ms`, no text) for each result.
 - Any other words, or "approve": the card stays. L8 is the heard-none state: the status line reads `Heard: "<words>" ?` and the help line reads `Say it again, or tap.`; unit test on the lens copy: `app/test/resultScreens.test.ts`: `L8 heard approve draws: the word, a question mark, and "Say it again, or tap." and the card stays`.
 
 ## Evidence
