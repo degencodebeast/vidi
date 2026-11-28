@@ -1,0 +1,82 @@
+# Judge guide
+
+GlanceGate is a spend gate. A Telegram request becomes a card. One approver clears it on the Even Realities G2 lens. This page shows how to check each claim in about five minutes. You need Node 24 and this repository. You need no keys, no network and no `.env` file. All data is made-up test data. No real payments happen.
+
+Tested in the simulator only. Not tested on G2 hardware.
+
+## 1. Run the replay
+
+```
+bash scripts/replay.sh
+```
+
+The replay starts the real backend with a fake Telegram port and a stand-in spender. It runs with no keys. It prints one line per check: `PASS <row> <what was checked>` or `FAIL <row> <what failed>`. It exits non-zero on any FAIL.
+
+A good run ends with these two lines:
+
+```
+NOT CHECKED HERE: strict time order across a Telegram line (no test covers this; see README Known limits)
+PASS (1 not checked by replay)
+```
+
+The "not checked" line is on purpose. The replay says what it does not prove.
+
+The row names come from the contract: `S4-..` is a state change, `S5-..` is a grant gate answer, `S5a-..` is a consume answer, `§9-<CODE>` is a refusal code.
+
+Rows to read first:
+
+| Row | What it proves |
+| --- | --- |
+| `S4-03` | The card has Hold and Why only. A Telegram approve does nothing. Only the lens approve commits. |
+| `§9-NOT_PAIRED` | A lens decision with no device token is refused. |
+| `S5-04`, `S5a-03` | After an amend, the old hash answers `409 voided_after_edit`, and the old grant spends nothing. |
+| `S5a-06` | Approve, then hold, then consume with the issued grant answers `409 held_after_approval`. |
+| `S5a-01`, `S5a-02` | The first consume answers `200 consumed`. A repeat answers `409 already_consumed`. |
+| `§8-voice` | `voice: recognised text only`. The recognised words go straight into the decision code. "hold" holds. "approve" decides nothing. No speech model runs in the replay. |
+
+On a pass, the replay deletes its temp folder. On a fail, it keeps the folder and names it on stderr.
+
+## 2. Run the tests
+
+```
+node --test 'backend/test/**/*.test.ts'
+node --test 'app/test/**/*.test.ts'
+```
+
+Each prints one line per test, then a summary. A good run shows `ℹ fail 0`. The backend run shows 578 tests. The app run shows 105 tests.
+
+Type checks (run `npm install` here and in `app/` first; no output means no errors):
+
+```
+node_modules/.bin/tsc -p backend/tsconfig.json --noEmit
+app/node_modules/.bin/tsc -p app --noEmit
+```
+
+Helper tests for the simulator driver (one test is skipped on purpose):
+
+```
+node --test .claude/skills/verify/helpers/sim.test.mjs .claude/skills/verify/helpers/opening.test.mjs
+```
+
+## 3. Check each claim
+
+The README proof table has one row per claim. Each row names the command and the proof files. The proof files are in `evidence/`. `evidence/README.md` has one row per file with what it shows and the exact test data.
+
+| Claim | Command | Proof files |
+| --- | --- | --- |
+| Only the paired lens can approve | `bash scripts/replay.sh` (rows `S4-03`, `§9-NOT_PAIRED`) | `evidence/lens-tap/l1-before-tap.png`, `evidence/lens-tap/l3-after-tap.png` |
+| Any change voids the approval | `bash scripts/replay.sh` (rows `S5-04`, `S5a-03`) | `evidence/b3/spender-voided.txt`, `evidence/b3/lens-voided.png` |
+| Hold works until the spend happens | `bash scripts/replay.sh` (rows `S5a-06`, `S4-24`): the gate answers `held_after_approval` | no screen file; the replay line is the proof |
+| One spend per grant | `bash scripts/replay.sh` (rows `S5a-01`, `S5a-02`) | `evidence/b3/spender-consume.txt`, `evidence/b3/receipts.jsonl` |
+| The refusal count | `node scripts/refusal-count.ts <path to refusals.log>` | none stored; the replay prints one `§9-<CODE>` line per refusal code |
+
+The stand-in spender is `scripts/spender.ts`. `spender grant <id> --terms "..."` polls the gate until it answers `granted`. `spender consume <id>` spends once. `spender consume <id> --again` tries a second spend and must fail.
+
+The refusal count reads the `refusals.log` file that the backend writes (the path is `AOH_REFUSALS_LOG`, default `refusals.log`). It prints one line: `refusals: <total> total (<CODE> <n>, ...)`. The replay deletes its own log on a pass, so run the count on the log of a normal backend run.
+
+## 4. What is not proved
+
+- No G2 hardware test.
+- No test of the Even app in the background.
+- The text rule for payee and reason still accepts some rare invisible characters. `README.md` lists them under Known limits.
+- A real speech model decides nothing in the replay. See the `§8-voice` row.
