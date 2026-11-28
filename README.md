@@ -65,6 +65,7 @@ The demo names (Northwind Hosting, Quillstack Design, Parkline Domains) are inve
 ## Known limits
 
 - The default packed build calls localhost:8787. The hosted build is described in deploy/README.md.
+- If the backend stops while a Telegram message is being sent, that card or thread line can be posted twice after the restart. Approvals and spends are not affected.
 - Containers on the same Docker network can reach every backend route. The hook and note routes are signed; grant and consume rely on the terms hash.
 - This repo builds and keeps no .ehpk file. Packing is a manual step: `bash scripts/pack.sh <path outside the repo>`.
 - The lens follows the backend with a long poll (`fetch`), not a window timer. SDK 0.0.16 replaces window timers with shadow timers, which the host must tick, and the simulator does not tick them. Shadow timers exist so timers keep running while the Even app is in the background. How a phone treats a held 20-second `fetch` with the Even app in the background is not tested.
