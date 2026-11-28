@@ -13,7 +13,7 @@ export const HOOK_PATH = '/hook/request'
 /** §6: a timestamp more than 5 minutes from server time is refused (freeze Q4). */
 export const HOOK_WINDOW_SECONDS = 300
 
-/** The largest body read. Six short fields fit many times over; a larger body, signed or not, is BAD_SIGNATURE. */
+/** The largest body read. Six short fields fit many times over; a larger body is BAD_FORMAT before any signature check. */
 const MAX_HOOK_BODY = 4_096
 /** After a refusal at the size limit, a client still sending gets this long before the socket closes. */
 const OVERSIZE_CLOSE_MS = 1_000
@@ -233,10 +233,27 @@ export function handleHookRequest(context: HookContext, req: IncomingMessage, re
   readBounded(req)
     .then((raw) => {
       const now = context.now()
-      // A body over the limit is never checked: it cannot be shown to be signed, so it is refused as
-      // BAD_SIGNATURE (§9: 401 and one row), signed or not.
+      // A body over the limit is BAD_FORMAT at the first byte past it, before any signature check:
+      // one refusal row, no request, and the socket closes a second after the answer.
+      if (raw === null) {
+        store.create({
+          chatId: hook.chatId(),
+          requester: 'unknown',
+          requesterKind: 'agent',
+          terms: null,
+          now,
+          valid: false,
+          refusal: 'BAD_FORMAT',
+          actor: 'unknown',
+          source: 'hook',
+        })
+        log('info', 'hook.refused', { code: 'BAD_FORMAT', why: 'too_large' })
+        const answer = refused(422, 'BAD_FORMAT')
+        json(res, answer.status, answer.body)
+        setTimeout(() => req.destroy(), OVERSIZE_CLOSE_MS).unref()
+        return
+      }
       const signed =
-        raw !== null &&
         verifyHookSignature({
           secret: hook.secret,
           timestamp: header(req, 'x-aoh-timestamp'),
@@ -248,9 +265,7 @@ export function handleHookRequest(context: HookContext, req: IncomingMessage, re
         store.recordBadSignature({ at: now })
         log('info', 'hook.refused', { code: 'BAD_SIGNATURE' })
         const answer = refused(401, 'BAD_SIGNATURE')
-        json(res, answer.status, answer.body)
-        if (raw === null) setTimeout(() => req.destroy(), OVERSIZE_CLOSE_MS).unref()
-        return
+        return json(res, answer.status, answer.body)
       }
       const answer = decide({ store, hook, now }, raw.toString('utf8'))
       json(res, answer.status, answer.body)

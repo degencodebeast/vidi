@@ -394,26 +394,36 @@ test('§6 an oversized unsigned body is never held in memory', async (t) => {
       }
       pump()
     })
-    assert.equal(status, 401)
+    assert.equal(status, 422)
     // The hook stops at 4 KB and answers while the body is still being sent.
     assert.ok(answeredAfter >= 0 && answeredAfter < TOTAL, `answered after ${answeredAfter} of ${TOTAL} MB`)
     assert.ok(held < 8 * MB, `the server held ${Math.round(held / MB)} MB of an unsigned ${TOTAL} MB body`)
-    // The §9 rule is unchanged: one BAD_SIGNATURE row for the refused call.
-    assert.deepEqual(refusals().map((line) => line.code), ['BAD_SIGNATURE'])
-    void store
+    // One BAD_FORMAT row for the refused call, and no request.
+    assert.deepEqual(refusals().map((line) => [line.code, line.http_status, line.source]), [['BAD_FORMAT', 422, 'hook']])
+    assert.equal(requestCount(store), 0)
   })
 })
 
-test('§6 a body over 4 KB is refused at 4 KB with 401 BAD_SIGNATURE, signed or not', async (t) => {
+test('§6 a body over 4 KB answers 422 BAD_FORMAT before the signature check', async (t) => {
   await withHook(t, async ({ store, post, refusals }) => {
-    const answer = await post(valid({ reason: 'r'.repeat(5_000) }))
-    assert.deepEqual(answer, { status: 401, body: { state: 'refused', code: 'BAD_SIGNATURE' } })
+    // Signed with the right secret, unsigned, or signed with a wrong one: no signature is checked.
+    const big = valid({ reason: 'r'.repeat(5_000) })
+    for (const options of [{}, { secret: 'wrong-secret' }, { headers: { 'x-aoh-signature': '' } }]) {
+      assert.deepEqual(await post(big, options), { status: 422, body: { state: 'refused', code: 'BAD_FORMAT' } })
+    }
     assert.equal(requestCount(store), 0)
-    assert.deepEqual(refusals().map((line) => [line.code, line.source]), [['BAD_SIGNATURE', 'hook']])
-    // A body just under the limit is still read and checked.
-    const near = JSON.stringify(valid({ request_key: 'near' })).length
-    assert.ok(near < 4_096)
+    assert.deepEqual(
+      refusals().map((line) => [line.code, line.http_status, line.source, line.actor]),
+      [
+        ['BAD_FORMAT', 422, 'hook', 'unknown'],
+        ['BAD_FORMAT', 422, 'hook', 'unknown'],
+        ['BAD_FORMAT', 422, 'hook', 'unknown'],
+      ],
+    )
+    // A body under the limit is still read and checked.
+    assert.ok(JSON.stringify(valid({ request_key: 'near' })).length < 4_096)
     assert.equal((await post(valid({ request_key: 'near' }))).status, 201)
+    assert.equal((await post(valid({ request_key: 'near-bad' }), { secret: 'wrong-secret' })).status, 401)
   })
 })
 

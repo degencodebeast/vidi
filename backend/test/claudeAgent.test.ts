@@ -450,9 +450,9 @@ test('agent a read-only actions log means no paid call', async (t) => {
 })
 
 /** Runs the budget runner in `count` processes that start at the same moment; returns each result. */
-async function parallelRuns(log: string, count: number, budget: string): Promise<{ kind: string; why?: string }[]> {
+async function parallelRuns(log: string, count: number, budget: string, delayMs = 1_500): Promise<{ kind: string; why?: string }[]> {
   const runner = new URL('./fixtures/budget-runner.ts', import.meta.url).pathname
-  const startAt = Date.now() + 1_500
+  const startAt = Date.now() + delayMs
   const children = Array.from({ length: count }, () => {
     const child = spawn(process.execPath, [runner, log, String(startAt), budget], { stdio: ['ignore', 'pipe', 'ignore'] })
     let out = ''
@@ -476,6 +476,18 @@ test('agent runs started at the same moment never pass the total cap', async () 
   const started = readFileSync(log, 'utf8').split('\n').filter((line) => line.includes('| paid Claude call started, '))
   assert.equal(started.length, 1, 'one started line: one paid call')
   assert.ok(!existsSync(`${log}.lock`), 'the lock is released')
+
+  // A budget for more than one run: runs at the same moment never pass more than runs one after another.
+  const budget = '0.001000'
+  const sequentialLog = join(dir, 'SEQUENTIAL.log')
+  let sequential = 0
+  for (let i = 0; i < 4; i++) {
+    const [result] = await parallelRuns(sequentialLog, 1, budget, 0)
+    if (result?.kind === 'requested') sequential += 1
+  }
+  const parallel = (await parallelRuns(join(dir, 'PARALLEL.log'), 12, budget)).filter((result) => result.kind === 'requested').length
+  assert.equal(sequential, 1, 'USD 0.0010 holds one worst-case run of USD 0.0007')
+  assert.ok(parallel <= sequential, `parallel ${parallel} passed more than sequential ${sequential}`)
 })
 
 test('agent a held budget lock stops the run with budget_locked after at most 2 s', async (t) => {
@@ -494,7 +506,7 @@ test('agent a held budget lock stops the run with budget_locked after at most 2 
   })
 })
 
-test('agent a stale budget lock older than 30 s is removed once, with a log line', async (t) => {
+test('agent a stale lock from a crashed run is taken over after 30 s', async (t) => {
   await withBackend(t, async ({ env, fetchImpl, actionsLog }) => {
     const lock = `${actionsLog}.lock`
     writeFileSync(lock, 'left by a run that died')
