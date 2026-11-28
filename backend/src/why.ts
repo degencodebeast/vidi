@@ -15,6 +15,9 @@ const WHY_TEXTS: Record<WhyAskedFrom, string> = {
   glasses: 'Why is this needed? Reply to this message. (asked from the glasses)',
 }
 
+/** Post texts of earlier builds. A reply to one with no recorded id still gets the unmatched answer. Never sent. */
+const OLD_WHY_TEXTS = ['Why?', 'Why? (asked from the card)', 'Why? (asked from the glasses)']
+
 /** §10: the one answer to a requester's reply that the bot could not match to the open Why. */
 export const WHY_UNMATCHED_TEXT = 'I could not match this reply. Reply to the newest Why? post.'
 
@@ -94,7 +97,8 @@ export function createWhyService({
   /** A requester with an open Why who replies to this bot's Why? text that has no recorded id. */
   function answersUnrecordedWhy(message: TgMessage, replyTo: TgMessage): boolean {
     if (message.from === undefined || !isFromBot(replyTo, botUsername)) return false
-    if (!Object.values(WHY_TEXTS).includes(replyTo.text ?? '')) return false
+    const text = replyTo.text ?? ''
+    if (!Object.values(WHY_TEXTS).includes(text) && !OLD_WHY_TEXTS.includes(text)) return false
     return store.openWhyRequestIds({ chatId: message.chat.id, requester: String(message.from.id) }).length > 0
   }
 

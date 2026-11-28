@@ -636,3 +636,18 @@ test('§10 teammate_reply a lost Why? copy of a closed Why is not kept on anothe
   assert.equal(h.store.get(2)?.teammateReply, null)
   h.store.close()
 })
+
+test('TC39 a reply to an old-text Why post after an upgrade gets the one could-not-match answer', async () => {
+  for (const oldText of ['Why? (asked from the card)', 'Why? (asked from the glasses)', 'Why?']) {
+    const h = open()
+    const cardId = await createRequest(h)
+    await askWhy(h, cardId)
+    const sends = h.tg.sent.length
+
+    await h.deliver(say({ fromId: TEAMMATE, text: 'To an old post', messageId: 40, replyTo: botCopy(7777, oldText), at: h.telegramNow() }))
+
+    assert.deepEqual(h.tg.sent.slice(sends).map((row) => row.text), [WHY_UNMATCHED_TEXT], oldText)
+    assert.equal(h.store.get(1)?.teammateReply, null)
+    h.store.close()
+  }
+})
