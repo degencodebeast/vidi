@@ -8,7 +8,7 @@ import { loadConfig } from '../src/config.ts'
 import { startHttp } from '../src/http.ts'
 import { createIntake } from '../src/intake.ts'
 import { createPairing } from '../src/pairing.ts'
-import { DecisionStore } from '../src/store.ts'
+import { DecisionStore, type SpendRefusalFollowUp } from '../src/store.ts'
 import type { TelegramPort } from '../src/telegram.ts'
 import { termsHash, type Terms } from '../src/terms.ts'
 
@@ -296,8 +296,12 @@ function clockedStore() {
   }).requestId
   const decide = (action: 'approve' | 'hold', ms: number) =>
     store.lensDecision({ requestId: id, action, termsHash: HASH_A, approver: true, actor: APPROVER, now: at(ms) })
-  const consume = (grantId: string, ms: number) =>
-    store.consume({ requestId: id, grantId, termsHash: HASH_A, receiptRef: 'receipt-01234567', now: at(ms), actor: 'spender', source: 'consume' })
+  const consume = (grantId: string, ms: number, afterSpendRefusal?: SpendRefusalFollowUp) =>
+    store.consume(
+      { requestId: id, grantId, termsHash: HASH_A, receiptRef: 'receipt-01234567', now: at(ms), actor: 'spender', source: 'consume' },
+      undefined,
+      afterSpendRefusal,
+    )
   const event = (ms: number) => store.lensSignals(at(ms)).lastEvent
   return { store, id, at, decide, consume, event }
 }
@@ -327,5 +331,83 @@ test('spend blocked never replaces a live decision result', () => {
     assert.equal(h.event(6_000)?.kind, 'held_before_spend')
   } finally {
     h.store.close()
+  }
+})
+
+test('spend blocked after a backward clock step shows at most 5 s', () => {
+  const c = clockedStore()
+  try {
+    const grantId = String(c.decide('approve', 1_000).grantId)
+    assert.equal(c.consume(grantId, 10_000).state, 'consumed')
+    const refusedAt = 3_600_000
+    assert.equal(c.consume(grantId, refusedAt).state, 'already_consumed')
+    // The server clock steps back one hour; read the lens every second until it passes the alert again.
+    const back = refusedAt - 3_600_000 + 20_000
+    let shownMs = 0
+    for (let t = 0; t < 3_700_000; t += 1_000) {
+      if (c.event(back + t)?.kind === 'spend_refused') shownMs += 1_000
+    }
+    assert.ok(shownMs <= 5_000, `SPEND BLOCKED showed for ${shownMs} ms after the clock step`)
+  } finally {
+    c.store.close()
+  }
+})
+
+test('a spend refusal does not hold back the pairing alert', () => {
+  const pair = (c: ReturnType<typeof clockedStore>, ms: number) =>
+    c.store.recordPairRefusal({ at: c.at(ms), code: 'PAIR_LOCKED', actor: 'unknown', source: 'pair' })
+
+  // The quiet time runs from the approve at 1 s, not from the refused spend at 31 s.
+  const c = clockedStore()
+  try {
+    const grantId = String(c.decide('approve', 1_000).grantId)
+    assert.equal(c.consume(grantId, 2_000).state, 'consumed')
+    assert.equal(c.consume(grantId, 31_000).state, 'already_consumed')
+    assert.equal(c.event(31_000)?.kind, 'spend_refused')
+    pair(c, 41_000)
+    assert.equal(c.event(41_000)?.kind, 'pair_locked')
+  } finally {
+    c.store.close()
+  }
+
+  // A spend refusal that replaced an expired decision result keeps that decision's quiet time.
+  const d = clockedStore()
+  try {
+    const grantId = String(d.decide('approve', 1_000).grantId)
+    assert.equal(d.consume(grantId, 2_000).state, 'consumed')
+    assert.equal(d.consume(grantId, 10_000).state, 'already_consumed')
+    assert.equal(d.event(10_000)?.kind, 'spend_refused')
+    pair(d, 15_000)
+    assert.notEqual(d.event(15_000)?.kind, 'pair_locked')
+    pair(d, 41_000)
+    assert.equal(d.event(41_000)?.kind, 'pair_locked')
+  } finally {
+    d.store.close()
+  }
+})
+
+test('spend refusal does not replace a live pairing alert', () => {
+  const c = clockedStore()
+  try {
+    const lines: string[] = []
+    const thread: SpendRefusalFollowUp = ({ code }) => {
+      lines.push(code)
+    }
+    const grantId = String(c.decide('approve', 1_000).grantId)
+    assert.equal(c.consume(grantId, 2_000).state, 'consumed')
+    c.store.recordPairRefusal({ at: c.at(40_000), code: 'PAIR_LOCKED', actor: 'unknown', source: 'pair' })
+    assert.equal(c.event(40_000)?.kind, 'pair_locked')
+
+    // The refused spend meets the live pairing alert: L9 stays, and the thread still gets its line.
+    assert.equal(c.consume(grantId, 40_500, thread).state, 'already_consumed')
+    assert.equal(c.event(40_500)?.kind, 'pair_locked')
+    assert.deepEqual(lines, ['ALREADY_CONSUMED'])
+
+    // The lens mark for this grant and code is used: a later refusal sets no alert and posts no line.
+    assert.equal(c.consume(grantId, 50_000, thread).state, 'already_consumed')
+    assert.equal(c.event(50_000), null)
+    assert.deepEqual(lines, ['ALREADY_CONSUMED'])
+  } finally {
+    c.store.close()
   }
 })

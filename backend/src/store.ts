@@ -289,6 +289,14 @@ export type SpendRefusalFollowUp = (
   enqueue: (item: OutboxEnqueue) => number,
 ) => void
 
+/**
+ * §8: the lens alerts. They are not decision results: they never replace a live one, and the
+ * pair_locked quiet time (TC75b) runs from the last decision result, never from an alert.
+ */
+function isLensAlert(kind: LensEvent['kind']): boolean {
+  return kind === 'pair_locked' || kind === 'spend_refused'
+}
+
 function isSpendRefusalCode(code: RefusalCode | null): code is SpendRefusalCode {
   return code === 'ALREADY_CONSUMED' || code === 'VOIDED_AFTER_EDIT' || code === 'HELD_AFTER_APPROVAL'
 }
@@ -627,6 +635,12 @@ export class DecisionStore {
       payload TEXT NOT NULL,
       expires_at TEXT NOT NULL
     )`)
+    // TC75b: when the last decision result was set, kept across an alert that replaced it, so the
+    // pair_locked quiet time still runs from that decision. NULL: no decision result yet.
+    const signalColumns = new Set(
+      (this.#db.prepare('PRAGMA table_info(lens_signals)').all() as { name: string }[]).map((column) => column.name),
+    )
+    if (!signalColumns.has('decision_at')) this.#db.exec('ALTER TABLE lens_signals ADD COLUMN decision_at TEXT')
     const refusalColumns = new Set(
       (this.#db.prepare('PRAGMA table_info(refusals)').all() as { name: string }[]).map((column) => column.name),
     )
@@ -1219,6 +1233,8 @@ export class DecisionStore {
    * - the lens `last_event` spend_refused is set at most once per grant and code, never over a
    *   live decision result. A refusal that found one sets nothing, so a later refusal of the same
    *   kind may still set it. It needs no quiet time: a spend refused after an approve is true.
+   * - TC77b: over a live pair_locked alert it sets nothing either, so L9 stays, and the lens mark
+   *   counts as used: that grant and code get no later lens alert.
    */
   #noteSpendRefusal(
     { requestId, grantId, code, now }: { requestId: number; grantId: string; code: SpendRefusalCode; now: Date },
@@ -1233,22 +1249,28 @@ export class DecisionStore {
     const row = this.#db
       .prepare('SELECT lens_at FROM spend_refusals WHERE request_id = ? AND grant_id = ? AND code = ?')
       .get(requestId, grantId, code) as { lens_at: string | null }
-    if (row.lens_at !== null || this.#liveDecisionResult(now)) return
+    if (row.lens_at !== null) return
+    const live = this.#liveLastEventKind(now)
+    if (live !== null && !isLensAlert(live)) return
     const setAt = this.#writtenAt ?? now
     this.#db
       .prepare('UPDATE spend_refusals SET lens_at = ? WHERE request_id = ? AND grant_id = ? AND code = ?')
       .run(setAt.toISOString(), requestId, grantId, code)
+    if (live === 'pair_locked') return
     this.#setSignal('last_event', { kind: 'spend_refused', request_id: requestId, code }, now)
   }
 
-  /** A decision result (approved, held, refused, ...) still shown; an alert (pair_locked, spend_refused) is not one. */
-  #liveDecisionResult(now: Date): boolean {
+  /** The kind of the `last_event` still shown at the write time, or null. */
+  #liveLastEventKind(now: Date): LensEvent['kind'] | null {
     const slot = this.#db.prepare("SELECT payload, expires_at FROM lens_signals WHERE slot = 'last_event'").get() as
       | { payload: string; expires_at: string }
       | undefined
-    if (slot === undefined || !signalLive(slot.expires_at, this.#writtenAt ?? now)) return false
+    const at = this.#writtenAt ?? now
+    if (slot === undefined || !signalLive(slot.expires_at, at)) return null
     const { kind } = JSON.parse(slot.payload) as LensEvent
-    return kind !== 'pair_locked' && kind !== 'spend_refused'
+    // The same read as `lensSignals`: an alert dated more than 3 s ahead reads as expired.
+    if (isLensAlert(kind) && Date.parse(slot.expires_at) - at.getTime() > LENS_SIGNAL_MS) return null
+    return kind
   }
 
   // -------------------------------------------------------------------------------------------
@@ -1458,7 +1480,8 @@ export class DecisionStore {
       if (!signalLive(row.expires_at, now)) continue
       // §8 L9: after a backward clock step a pair_locked slot would stay live until the clock catches up.
       // It is read as expired once its end is more than 3 s ahead, so it never shows longer than 3 s.
-      if (row.slot === 'last_event' && Date.parse(row.expires_at) - now.getTime() > LENS_SIGNAL_MS && (JSON.parse(row.payload) as LensEvent).kind === 'pair_locked') continue
+      // The same holds for spend_refused (TC77a: at most 5 s).
+      if (row.slot === 'last_event' && Date.parse(row.expires_at) - now.getTime() > LENS_SIGNAL_MS && isLensAlert((JSON.parse(row.payload) as LensEvent).kind)) continue
       if (row.slot === 'last_event') lastEvent = JSON.parse(row.payload) as LensEvent
       if (row.slot === 'heard') heard = JSON.parse(row.payload) as LensHeard
       if (nextExpiry === null || Date.parse(row.expires_at) < Date.parse(nextExpiry)) nextExpiry = row.expires_at
@@ -1469,9 +1492,28 @@ export class DecisionStore {
   #setSignal(slot: 'last_event' | 'heard', payload: LensEvent | LensHeard, now: Date): void {
     const setAt = this.#writtenAt ?? now
     const expiresAt = slot === 'heard' ? (payload as LensHeard).expires_at : new Date(setAt.getTime() + LENS_SIGNAL_MS).toISOString()
+    let decisionAt: string | null = null
+    if (slot === 'last_event') {
+      const carried = this.#lastDecisionSetAt()
+      decisionAt = isLensAlert((payload as LensEvent).kind) ? (carried === null ? null : new Date(carried).toISOString()) : setAt.toISOString()
+    }
     this.#db
-      .prepare('INSERT OR REPLACE INTO lens_signals (slot, payload, expires_at) VALUES (?, ?, ?)')
-      .run(slot, JSON.stringify(payload), expiresAt)
+      .prepare('INSERT OR REPLACE INTO lens_signals (slot, payload, expires_at, decision_at) VALUES (?, ?, ?, ?)')
+      .run(slot, JSON.stringify(payload), expiresAt, decisionAt)
+  }
+
+  /**
+   * When the last decision result on the lens was set, live or expired, or null. A result row is
+   * only ever replaced, so its set time is its `expires_at` less LENS_SIGNAL_MS; an alert row
+   * carries the time of the result it replaced.
+   */
+  #lastDecisionSetAt(): number | null {
+    const slot = this.#db.prepare("SELECT payload, expires_at, decision_at FROM lens_signals WHERE slot = 'last_event'").get() as
+      | { payload: string; expires_at: string; decision_at: string | null }
+      | undefined
+    if (slot === undefined) return null
+    if (!isLensAlert((JSON.parse(slot.payload) as LensEvent).kind)) return Date.parse(slot.expires_at) - LENS_SIGNAL_MS
+    return slot.decision_at === null ? null : Date.parse(slot.decision_at)
   }
 
   #requestFace(requestId: number): { amount_display: string; payee: string } | null {
@@ -1877,21 +1919,16 @@ export class DecisionStore {
    * §8 L9: a pair attempt after the lock shows the alert on the paired lens, in the refusal's own
    * transaction. It carries only the time: never the code tried, the device token or the actor.
    * Two limits keep an attempt from hiding the lens (the pair route needs no login):
-   * - no alert within PAIR_ALERT_GAP_MS after a result of another kind (approved, held, refused, ...)
-   *   was set, live or expired, so L9 never shows right after a decision;
-   *   the slot row is only ever replaced, so its set time is its `expires_at` less LENS_SIGNAL_MS;
+   * - no alert within PAIR_ALERT_GAP_MS after a decision result (approved, held, refused, ...)
+   *   was set, live or expired, so L9 never shows right after a decision; an alert (pair_locked,
+   *   spend_refused) starts no quiet time, and one that replaced a result keeps that result's time;
    * - at most one alert per PAIR_ALERT_GAP_MS, from the stored time of the last one shown.
    * A limited attempt keeps its 403 and its refusal line.
    */
   #setPairLockedEvent(now: Date): void {
     const setAt = this.#writtenAt ?? now
-    const slot = this.#db.prepare("SELECT payload, expires_at FROM lens_signals WHERE slot = 'last_event'").get() as
-      | { payload: string; expires_at: string }
-      | undefined
-    if (slot !== undefined && (JSON.parse(slot.payload) as LensEvent).kind !== 'pair_locked') {
-      const resultSetAt = Date.parse(slot.expires_at) - LENS_SIGNAL_MS
-      if (setAt.getTime() - resultSetAt < PAIR_ALERT_GAP_MS) return
-    }
+    const decisionAt = this.#lastDecisionSetAt()
+    if (decisionAt !== null && setAt.getTime() - decisionAt < PAIR_ALERT_GAP_MS) return
     const last = this.#db.prepare('SELECT pair_alert_at FROM pairing LIMIT 1').get() as { pair_alert_at: string | null } | undefined
     if (last?.pair_alert_at != null && setAt.getTime() - Date.parse(last.pair_alert_at) < PAIR_ALERT_GAP_MS) return
     this.#db.prepare('UPDATE pairing SET pair_alert_at = ?').run(setAt.toISOString())

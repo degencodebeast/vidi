@@ -19,6 +19,7 @@ The spender prints `200 consumed`, then `409 already_consumed`. The card in the 
 - Backend test: `backend/test/spendRefusalThread.test.ts`: `second consume posts one already used line in the thread`
 - Backend test: `backend/test/spendRefusalThread.test.ts`: `repeated refusals of one grant post only one line per code`
 - App test: `app/test/screens.test.ts`: `lens shows spend blocked for 5 s after a refused consume`
+- Backend test: `backend/test/spendRefusalThread.test.ts`: `spend blocked after a backward clock step shows at most 5 s`
 - Replay line: `S5a-02` in `scripts/replay.ts`.
 
 ## How to check

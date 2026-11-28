@@ -22,7 +22,7 @@ The alert shows no time (`at_display` is carried, not drawn), no pairing code an
 
 Two rules stop a pair attempt from hiding the lens (the pairing page needs no login):
 
-- For 30 seconds after a result of another kind (approved, held, refused, approve failed) is set, an attempt shows no alert, even after that result leaves the lens at 3 seconds. After a real approve the lens keeps L3, also when the lens lost the approve answer and reads the view again. These two rules apply to the pairing alert only.
+- For 30 seconds after a result of another kind (approved, held, refused, approve failed) is set, an attempt shows no alert, even after that result leaves the lens at 3 seconds. A SPEND BLOCKED alert is not a decision result and starts no quiet time; when it replaced a result, the quiet time still runs from that result. A refused spend that meets a live pairing alert leaves L9 on the lens; its thread line still posts, and that grant and code get no later SPEND BLOCKED. After a real approve the lens keeps L3, also when the lens lost the approve answer and reads the view again. These two rules apply to the pairing alert only.
 - The lens shows at most one alert in 30 seconds, counted from the stored time of the last alert. A later attempt in that time shows no alert, so the card comes back after 3 seconds. Wrong codes every 2.5 seconds hide a pending card for at most 5 seconds in 30.
 
 An attempt that shows no alert still gets `403 PAIR_LOCKED` and its `refusals.log` line.
@@ -51,6 +51,8 @@ Known limit (README Known limits): these quiet times run on the server clock. If
 - Backend test: `backend/test/pairing.test.ts`: `§8 a /pair code lives ten minutes from server receipt`
 - Backend test: `backend/test/pairing.test.ts`: `§8 pair_locked after an approve whose answer was lost shows no L9 (TC58)`
 - Backend test: `backend/test/pairing.test.ts`: `§8 pair_locked repeated attempts show at most one alert per 30 s and the card returns`
+- Backend test: `backend/test/spendRefusalThread.test.ts`: `a spend refusal does not hold back the pairing alert`
+- Backend test: `backend/test/spendRefusalThread.test.ts`: `spend refusal does not replace a live pairing alert`
 - Backend test: `backend/test/pairing.test.ts`: `§8 pair_locked: a wrong code before pairing and a /pair from a non-approver set no lens alert`
 - Lens test: `app/test/resultScreens.test.ts`: `L9 pair_locked: the lens draws the pairing alert with the design pack copy and no time`
 - Lens test: `app/test/resultScreens.test.ts`: `L9 pair_locked: an alert with a wrong field is a malformed answer`
