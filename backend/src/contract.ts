@@ -184,6 +184,9 @@ export type LensHeard = {
   expires_at: string
 }
 
+/** §8 Hold result (TC49): the source a held `last_event` stores. */
+export type HoldSource = 'lens' | 'voice' | 'telegram'
+
 export type LensEvent =
   | {
       /** L6 variant "Not approved. Try again." (TC25, TC29): the one-transaction approve rolled back. */
@@ -204,6 +207,8 @@ export type LensEvent =
       amount_display: string
       payee: string
       decided_at_display: string
+      /** TC49: where the hold came from; a Telegram hold (card button or `/hold`) is `telegram`. */
+      source: HoldSource
     }
   | {
       kind: 'held_before_spend'
@@ -211,6 +216,8 @@ export type LensEvent =
       amount_display: string
       payee: string
       decided_at_display: string
+      /** TC49: where the hold came from; a Telegram hold (card button or `/hold`) is `telegram`. */
+      source: HoldSource
     }
   | {
       kind: 'refused'

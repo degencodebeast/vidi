@@ -5,6 +5,7 @@ import { dirname } from 'node:path'
 import {
   type ApproveAttempt,
   type GrantRecord,
+  type HoldSource,
   type LensEvent,
   type LensHeard,
   type RefusalCode,
@@ -366,7 +367,7 @@ type CommandContext = {
  * The reducer names the channel that produced an action for its own bookkeeping; only lens,
  * voice and Telegram can hold, why or amend today. The refusal log keeps the exact source.
  */
-function toDecisionSource(source: RefusalSource): DecisionSource {
+function toDecisionSource(source: RefusalSource): DecisionSource & HoldSource {
   return source === 'lens' || source === 'voice' ? source : 'telegram'
 }
 
@@ -496,6 +497,12 @@ export class DecisionStore {
   #depth = 0
   /** The outermost transaction's enqueue; nested calls reuse it (see `#transaction`). */
   #enqueue: ((item: OutboxEnqueue) => number) | null = null
+  /**
+   * The outermost transaction's `now`: when the backend writes. A lens slot expires 3 s after this,
+   * not after a decision's own time, so a `/hold` (dated by Telegram, in whole seconds) handled
+   * late still shows its result for the full 3 s (§8).
+   */
+  #writtenAt: Date | null = null
 
   constructor(path: string, options: DecisionStoreOptions = {}) {
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true })
@@ -615,6 +622,7 @@ export class DecisionStore {
     this.#db.exec('BEGIN IMMEDIATE')
     this.#depth = 1
     this.#enqueue = enqueue
+    this.#writtenAt = now
     let result: T
     try {
       result = work(enqueue)
@@ -629,6 +637,7 @@ export class DecisionStore {
     } finally {
       this.#depth = 0
       this.#enqueue = null
+      this.#writtenAt = null
     }
     void this.#outbox.drain(now)
     return result
@@ -999,7 +1008,21 @@ export class DecisionStore {
     )
   }
 
+  /**
+   * §8 Hold result (TC49): an accepted hold sets the lens `last_event` in its own transaction,
+   * whatever the source (lens, card Hold button, `/hold`). A refusal (`NOT_APPROVER`,
+   * `ALREADY_DECIDED` for a repeat hold) sets nothing here.
+   */
   hold(input: HoldInput): DecisionResult {
+    return this.#transaction(input.now, () => {
+      const before = this.#load(input.requestId)
+      const result = this.#holdDecision(input)
+      if (result.code === null && result.applied) this.#setHeldEvent(before, input.now, toDecisionSource(input.source))
+      return result
+    })
+  }
+
+  #holdDecision(input: HoldInput): DecisionResult {
     return this.#decide(
       input.requestId,
       {
@@ -1114,8 +1137,8 @@ export class DecisionStore {
             : this.cancel({ ...common, paired: true })
       // S4-32: a cancel the reducer left alone writes nothing, not even a lens slot; a why is
       // shown on the card (L7), not as a result screen.
+      // An accepted hold sets its own result screen inside `hold` (TC49).
       if (result.code !== null) this.#setRefusedEvent(before, result.code, input.now)
-      else if (input.action === 'hold' && result.applied) this.#setHeldEvent(before, input.now)
       after?.(result, enqueue)
       return result
     })
@@ -1210,7 +1233,8 @@ export class DecisionStore {
   }
 
   #setSignal(slot: 'last_event' | 'heard', payload: LensEvent | LensHeard, now: Date): void {
-    const expiresAt = slot === 'heard' ? (payload as LensHeard).expires_at : new Date(now.getTime() + LENS_SIGNAL_MS).toISOString()
+    const setAt = this.#writtenAt ?? now
+    const expiresAt = slot === 'heard' ? (payload as LensHeard).expires_at : new Date(setAt.getTime() + LENS_SIGNAL_MS).toISOString()
     this.#db
       .prepare('INSERT OR REPLACE INTO lens_signals (slot, payload, expires_at) VALUES (?, ?, ?)')
       .run(slot, JSON.stringify(payload), expiresAt)
@@ -1236,11 +1260,11 @@ export class DecisionStore {
   }
 
   /** L4 for a hold before any grant, L4a for a hold that revoked a grant before the spend. */
-  #setHeldEvent(before: Gate, now: Date): void {
+  #setHeldEvent(before: Gate, now: Date, source: HoldSource): void {
     const face = this.#requestFace(before.requestId)
     if (face === null) return
     const kind = before.state === 'approved' ? 'held_before_spend' : 'held'
-    this.#setSignal('last_event', { kind, request_id: before.requestId, ...face, decided_at_display: clock(now.toISOString()) }, now)
+    this.#setSignal('last_event', { kind, request_id: before.requestId, ...face, decided_at_display: clock(now.toISOString()), source }, now)
   }
 
   /** L6. The already-decided variant names the state and, when known, who decided and when. */
