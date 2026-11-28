@@ -216,7 +216,7 @@ describe('F15: no private path in a public file', () => {
   test('F15: the helper folder holds no private path, ticket id or workspace name', () => {
     const root = join(here, '..')
     for (const file of walk(root)) {
-      if (!/\.(mjs|js|md|json|txt)$/.test(file)) continue
+      if (/\.(png|jpe?g|gif|webp|ico|mp4|mov|webm|mp3|wav|sqlite|db|zip|gz|woff2?|ttf|pdf)$/i.test(file)) continue
       const text = readFileSync(file, 'utf8')
       for (const b of bad) {
         assert.ok(!text.includes(b), `${relative(root, file)} contains "${b}"`)
