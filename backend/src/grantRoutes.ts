@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { GrantRecord } from './contract.ts'
 import type { OutcomeState } from './decision.ts'
+import type { OutboxEnqueue } from './outbox.ts'
 import type { DecisionResult, DecisionStore, RequestSnapshot } from './store.ts'
 import { hasUnsafePathSegment, json, rawPath, readBody, requestIdOf } from './httpShared.ts'
 
@@ -184,11 +185,13 @@ async function serveConsume({
   req,
   res,
   requestId,
+  afterConsume,
 }: {
   decisionStore: DecisionStore
   req: IncomingMessage
   res: ServerResponse
   requestId: number | 'unknown'
+  afterConsume?: ConsumeFollowUp
 }): Promise<void> {
   const raw = await readBody(req, MAX_CONSUME_BODY)
   const body = parseConsumeBody(raw)
@@ -206,7 +209,7 @@ async function serveConsume({
       now: new Date(),
       actor: 'spender',
       source: 'consume',
-    })
+    }, afterConsume)
   } catch {
     // §5a TC21: `503` only when the consume transaction rolled back. Nothing was consumed.
     return json(res, 503, { state: 'unavailable' })
@@ -251,14 +254,19 @@ async function serveConsume({
 }
 
 /** Handles both grant-gate routes; returns false for anything else so the server answers 404. */
+/** Work queued in the consume's own transaction, such as the SPENT audit line (§11). */
+export type ConsumeFollowUp = (result: DecisionResult, enqueue: (item: OutboxEnqueue) => number) => void
+
 export function handleGrantRequest({
   decisionStore,
   req,
   res,
+  afterConsume,
 }: {
   decisionStore: DecisionStore
   req: IncomingMessage
   res: ServerResponse
+  afterConsume?: ConsumeFollowUp
 }): boolean {
   const path = rawPath(req)
   // §12 W5: a dot segment anywhere under /api/ is a bad request, never a normalised match.
@@ -301,7 +309,7 @@ export function handleGrantRequest({
         json(res, 400, { state: 'bad_request' })
         return true
       }
-      void serveConsume({ decisionStore, req, res, requestId }).catch(() => {
+      void serveConsume({ decisionStore, req, res, requestId, ...(afterConsume === undefined ? {} : { afterConsume }) }).catch(() => {
         // A body-stream error is not a store error, but the route still never crashes the process.
         if (!res.writableEnded) json(res, 503, { state: 'unavailable' })
       })

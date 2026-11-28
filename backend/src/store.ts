@@ -1040,18 +1040,26 @@ export class DecisionStore {
     return reduce(gate, { type: 'check_grant', termsHash: input.termsHash }).outcome
   }
 
-  consume(input: ConsumeInput): DecisionResult {
-    return this.#decide(
-      input.requestId,
-      {
-        type: 'consume',
-        grantId: input.grantId,
-        termsHash: input.termsHash,
-        receiptRef: input.receiptRef,
-        at: input.now.toISOString(),
-      },
-      { now: input.now, actor: input.actor, source: input.source },
-    )
+  /**
+   * `after` queues work in the consume's own transaction, such as the SPENT audit line (§11); it
+   * must be synchronous and only enqueue, and a throw rolls the consume back.
+   */
+  consume(input: ConsumeInput, after?: (result: DecisionResult, enqueue: (item: OutboxEnqueue) => number) => void): DecisionResult {
+    return this.#transaction(input.now, (enqueue) => {
+      const result = this.#decide(
+        input.requestId,
+        {
+          type: 'consume',
+          grantId: input.grantId,
+          termsHash: input.termsHash,
+          receiptRef: input.receiptRef,
+          at: input.now.toISOString(),
+        },
+        { now: input.now, actor: input.actor, source: input.source },
+      )
+      after?.(result, enqueue)
+      return result
+    })
   }
 
   // -------------------------------------------------------------------------------------------
