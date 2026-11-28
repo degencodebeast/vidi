@@ -39,6 +39,8 @@ const ROWS = [
   '§5-ALREADY_CONSUMED',
   '§5a-STALE_TERMS',
   '§5-TC21',
+  // §8 voice: recognised text into the decision module, in process (no speech engine).
+  '§8-voice',
   '§9-at',
 ]
 

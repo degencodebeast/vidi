@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   type Clock,
+  type SpeechCallOptions,
   type SpeechToText,
   type Transcript,
   SpeechError,
@@ -21,7 +22,7 @@ export type ParakeetConfig = {
 
 export type ParakeetConfigInput = Partial<ParakeetConfig>
 
-export type ParakeetRunner = (wav: Uint8Array) => Promise<Transcript>
+export type ParakeetRunner = (wav: Uint8Array, signal?: AbortSignal) => Promise<Transcript>
 
 export type ParakeetOptions = {
   config?: ParakeetConfigInput
@@ -76,9 +77,38 @@ export function parseParakeetTranscript(payload: unknown): Transcript {
 
 type ProcessResult = { code: number; stdout: string; stderr: string }
 
-function runProcess(command: string, args: string[]): Promise<ProcessResult> {
+/** After SIGTERM to the engine's process group, how long it has before SIGKILL (TC18). */
+const KILL_GRACE_MS = 1_000
+
+/**
+ * Runs the engine in its own process group, so a time-out can stop it and every child it started.
+ * On abort: SIGTERM to the group, SIGKILL after `KILL_GRACE_MS`, and the call rejects only once the
+ * engine process has exited, so no engine process is left when the caller answers.
+ */
+function runProcess(command: string, args: string[], signal?: AbortSignal): Promise<ProcessResult> {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'] })
+    if (signal?.aborted) return reject(new SpeechError('parakeet-mlx timed out'))
+    const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'], detached: true })
+    let aborted = false
+    let killTimer: ReturnType<typeof setTimeout> | undefined
+    const killGroup = (killSignal: NodeJS.Signals): void => {
+      if (child.pid === undefined) return
+      try {
+        process.kill(-child.pid, killSignal)
+      } catch {
+        // The group is already gone.
+      }
+    }
+    const onAbort = (): void => {
+      aborted = true
+      killGroup('SIGTERM')
+      killTimer = setTimeout(() => killGroup('SIGKILL'), KILL_GRACE_MS)
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+    const settle = (): void => {
+      signal?.removeEventListener('abort', onAbort)
+      clearTimeout(killTimer)
+    }
     let stdout = ''
     let stderr = ''
     child.stdout?.setEncoding('utf8')
@@ -89,20 +119,29 @@ function runProcess(command: string, args: string[]): Promise<ProcessResult> {
     child.stderr?.on('data', (chunk: string) => {
       stderr += chunk
     })
-    child.on('error', reject)
-    child.on('close', (code) => resolve({ code: code ?? -1, stdout, stderr }))
+    child.on('error', (error) => {
+      settle()
+      reject(error)
+    })
+    child.on('close', (code) => {
+      settle()
+      if (!aborted) return resolve({ code: code ?? -1, stdout, stderr })
+      // A child that left the group's stdio early may still run; this reaches it too.
+      killGroup('SIGKILL')
+      reject(new SpeechError('parakeet-mlx timed out'))
+    })
   })
 }
 
 export function createParakeetProcessRunner(config: ParakeetConfigInput = {}): ParakeetRunner {
   const resolved = resolveConfig(config)
-  return async (wav: Uint8Array): Promise<Transcript> => {
+  return async (wav: Uint8Array, signal?: AbortSignal): Promise<Transcript> => {
     const dir = mkdtempSync(join(tmpdir(), 'aoh-parakeet-'))
     try {
       const audioPath = join(dir, 'clip.wav')
       writeFileSync(audioPath, wav)
       const args = parakeetArgs({ audioPath, outputDir: dir, config: resolved })
-      const result = await runProcess(resolved.binary, args)
+      const result = await runProcess(resolved.binary, args, signal)
       if (result.code !== 0) {
         throw new SpeechError(`parakeet-mlx failed with code ${result.code}: ${result.stderr.trim()}`)
       }
@@ -120,11 +159,11 @@ export function createParakeetSpeechToText(options: ParakeetOptions = {}): Speec
   const run = options.run ?? createParakeetProcessRunner(config)
   const clock = options.clock ?? monotonicClock
 
-  return (pcm: Uint8Array) =>
+  return (pcm: Uint8Array, options: SpeechCallOptions = {}) =>
     measuredSpeech({
       clock,
       transcribe: async () => {
-        const transcript = await run(pcmToWav(pcm))
+        const transcript = await run(pcmToWav(pcm), options.signal)
         return { text: transcript.text.trim(), confidence: clamp01(transcript.confidence) }
       },
     })

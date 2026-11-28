@@ -16,7 +16,7 @@ const CHECK_MS = 250
 const MAX_DECISION_BODY = 4_096
 
 const DECISION_PATH = /^\/api\/requests\/([^/]*)\/decision$/
-const FULL_HASH = /^[0-9a-f]{64}$/
+export const FULL_HASH = /^[0-9a-f]{64}$/
 const ACTIONS: readonly LensDecisionInput['action'][] = ['approve', 'hold', 'why', 'cancel']
 
 export type LensRoutesContext = {
@@ -117,7 +117,7 @@ function parseDecisionBody(raw: string): DecisionBody | null {
   return { action: action as DecisionBody['action'], termsHash: hash }
 }
 
-function decisionAnswer(result: DecisionResult, action: DecisionBody['action']): unknown {
+export function decisionAnswer(result: DecisionResult, action: DecisionBody['action']): unknown {
   if (result.code !== null) return { state: 'refused', code: result.code }
   if (result.status === 404) return { state: 'unknown' }
   // S4-32: a cancel answers `200 {state}` and nothing else.

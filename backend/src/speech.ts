@@ -12,7 +12,18 @@ export type SpeechResult = Transcript & {
   delay_ms: number
 }
 
-export type SpeechToText = (pcm: Uint8Array) => Promise<SpeechResult>
+/**
+ * The longest one speech-to-text call may run: max(10 s, 2 x the measured cold call). A cold
+ * Parakeet call on the backend laptop measured 2,151 ms (a 2 s clip, offline), so the limit is 10 s.
+ */
+export const SPEECH_LIMIT_MS = 10_000
+
+export type SpeechCallOptions = {
+  /** Aborted at the time limit: the engine stops its work and the call rejects. */
+  signal?: AbortSignal
+}
+
+export type SpeechToText = (pcm: Uint8Array, options?: SpeechCallOptions) => Promise<SpeechResult>
 
 export type VoiceAction = 'approve' | 'hold' | 'none'
 
@@ -77,6 +88,13 @@ export function pcmToWav(pcm: Uint8Array): Uint8Array {
   return wav
 }
 
+/** The exact phrases a voice command may be, after the normalising in `matchCommand` (TC50). */
+const VOICE_WORDS: ReadonlyMap<string, Exclude<VoiceAction, 'none'>> = new Map([
+  ['approve', 'approve'],
+  ['hold', 'hold'],
+  ['hold payment', 'hold'],
+])
+
 export function matchCommand(text: string): VoiceAction {
   const normalized = text
     .normalize('NFKC')
@@ -85,9 +103,7 @@ export function matchCommand(text: string): VoiceAction {
     .replace(/^[^\p{L}\p{N}]+/u, '')
     .replace(/[^\p{L}\p{N}]+$/u, '')
     .replace(/\s+/g, ' ')
-  if (normalized === 'approve') return 'approve'
-  if (normalized === 'hold') return 'hold'
-  return 'none'
+  return VOICE_WORDS.get(normalized) ?? 'none'
 }
 
 export async function measuredSpeech({

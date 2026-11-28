@@ -6,6 +6,9 @@ import { handleLensRequest, LENS_HOLD_MS } from './lensRoutes.ts'
 import { log } from './log.ts'
 import type { Pairing } from './pairing.ts'
 import type { DecisionStore } from './store.ts'
+import { createSpeechToText, type SpeechOptions } from './stt.ts'
+import { SPEECH_LIMIT_MS } from './speech.ts'
+import { createVoiceEngine, handleVoiceRequest, warmUpVoiceEngine } from './voiceRoute.ts'
 
 const MAX_PAIR_BODY = 4_096
 
@@ -73,6 +76,9 @@ export function startHttp({
   port,
   now = () => new Date(),
   lensHoldMs = LENS_HOLD_MS,
+  speech = {},
+  speechLimitMs = SPEECH_LIMIT_MS,
+  warmUp = false,
 }: {
   /** The decision module: the lens, decision, grant and consume routes all use it (§12 W1). */
   store: DecisionStore
@@ -87,8 +93,16 @@ export function startHttp({
   port: number
   now?: () => Date
   lensHoldMs?: number
+  /** The speech-to-text engine for `POST /api/voice`: Parakeet unless `engine` says otherwise (TC36). */
+  speech?: SpeechOptions
+  /** The time limit for one speech-to-text call; tests inject a short one (TC18). */
+  speechLimitMs?: number
+  /** Runs one silent speech call at start, without waiting for it (TC18). The backend sets it. */
+  warmUp?: boolean
 }): Server {
   const lens = { store, pairing, approvers, approverName, ...(cards === undefined ? {} : { cards }), now, holdMs: lensHoldMs }
+  const engine = createVoiceEngine({ speech: createSpeechToText(speech), limitMs: speechLimitMs })
+  const voice = { ...lens, engine }
   const server = createServer(guarded((req, res) => {
     const url = parseTarget(req.url)
     // §12 W5: a target `new URL` cannot parse (`//`, `http://[`) is a bad request, not a crash.
@@ -104,6 +118,7 @@ export function startHttp({
     if (hasUnsafePathSegment(rawPath(req))) return json(res, 400, { state: 'bad_request' })
     if (req.method === 'GET' && url.pathname === '/api/health') return json(res, 200, { ok: true })
     if (handleLensRequest(lens, req, res)) return
+    if (handleVoiceRequest(voice, req, res)) return
     if (
       handleGrantRequest({
         decisionStore: store,
@@ -120,5 +135,6 @@ export function startHttp({
     json(res, 404, { state: 'unknown' })
   }))
   server.listen(port, '127.0.0.1', () => log('info', 'http.listening', { port }))
+  if (warmUp) warmUpVoiceEngine(engine)
   return server
 }
