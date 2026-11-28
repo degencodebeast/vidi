@@ -115,7 +115,7 @@ export function lensViewFrom(body: unknown): LensAnswer | null {
   return { kind: 'view', view: { queue_count: body.queue_count, cards, last_decision: last, heard, last_event: event, version: body.version } }
 }
 
-export const L0_BANNER = 'APPROVE OR HOLD        test data'
+export const L0_BANNER = 'GLANCEGATE             test data'
 export const L10_TEXT = 'Not paired.\nSend /pair to the bot, then\nenter the code on the phone page.'
 export const L11_TEXT = 'Cannot reach the backend.\nNothing was decided.'
 export const CARD_HELP = 'tap approve . swipe next . say "hold"'
