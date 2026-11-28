@@ -114,7 +114,11 @@ function changedFields({ request, versions }: { request: RequestSnapshot; versio
   if (before === undefined) return []
   const parts: string[] = []
   if (before.amount_minor !== request.amountMinor || before.currency !== request.currency) {
-    parts.push(bareAmount(before.amount_minor, before.currency))
+    parts.push(
+      before.currency === request.currency
+        ? bareAmount(before.amount_minor, before.currency)
+        : formatAmount({ minor: before.amount_minor, currency: before.currency }),
+    )
   }
   if (canonicalPayee(before.payee) !== canonicalPayee(request.payee)) parts.push(`payee ${before.payee}`)
   if (canonicalReason(before.reason) !== canonicalReason(request.reason)) parts.push(`reason ${before.reason}`)
@@ -144,9 +148,11 @@ function voidedText({
   const before = previousVersion(request, versions)
   const grant = grants.findLast((row) => row.version === request.version - 1 && row.voided_at !== null)
   if (before === undefined || grant === undefined) return null
-  const header =
-    before.amount_minor !== request.amountMinor
-      ? request.currency === 'USD'
+  const moneyChanged = before.amount_minor !== request.amountMinor || before.currency !== request.currency
+  const header = moneyChanged
+      ? before.currency !== request.currency
+        ? `${formatAmount({ minor: before.amount_minor, currency: before.currency })} -> ${formatAmount({ minor: request.amountMinor, currency: request.currency })}`
+        : request.currency === 'USD'
         ? `${formatAmount({ minor: before.amount_minor, currency: before.currency })} -> ${bareAmount(request.amountMinor, request.currency)}`
         : `${bareAmount(before.amount_minor, before.currency)} -> ${formatAmount({ minor: request.amountMinor, currency: request.currency })}`
       : changedFields({ request, versions })

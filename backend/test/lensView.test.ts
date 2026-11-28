@@ -240,7 +240,7 @@ test('§8 cards voided: the void goes back to its place by created_at', () => {
   store.close()
 })
 
-test('§8 cards voided: a why after the amend shows L7, not the void', () => {
+test('S4-17 a why after a void keeps the voided lens card', () => {
   const store = new DecisionStore(':memory:')
   const oldTerms: Terms = { amountMinor: 4_200_000_000, currency: 'USDC', payee: 'Test Vendor D', reason: 'Conference booth' }
   const id = create(store, { terms: oldTerms })
@@ -253,7 +253,7 @@ test('§8 cards voided: a why after the amend shows L7, not the void', () => {
   assert.equal(view.paired, true)
   if (!view.paired) return
   assert.equal(view.cards[0]?.why_asked, true)
-  assert.equal(view.cards[0]?.voided, undefined)
+  assert.equal(view.cards[0]?.voided?.amount_new_display, '4,950 USDC')
   store.close()
 })
 

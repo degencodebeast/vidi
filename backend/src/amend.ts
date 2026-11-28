@@ -36,7 +36,8 @@ export function parseAmendCommand({ text, botUsername }: { text: string; botUser
   const named = NAMED.exec(rest)
   if (named) {
     const value = (named[2] ?? '').trim()
-    if (!value) return { kind: 'bad_format' }
+    // One field per amend: a second `payee=` or `reason=` inside the value is a bad form.
+    if (!value || /\s(?:payee|reason)\s*=/i.test(value)) return { kind: 'bad_format' }
     return { kind: 'amend', requestId, change: { field: named[1]?.toLowerCase() === 'payee' ? 'payee' : 'reason', text: value } }
   }
   if (rest.includes('=') || /\s/.test(rest)) return { kind: 'bad_format' }
@@ -109,7 +110,8 @@ export function createAmendService({
     const open = request.state !== 'consumed' && request.state !== 'refused'
     // Same terms change nothing, so nothing is written: a new version would void an approval for
     // terms that did not change. A refusal still takes precedence for a stranger or a final request.
-    if (isRequester && open && termsHash(next) === request.termsHash) {
+    // Only an amend reopens a held request (§4 S4-21), so held is never a no-op.
+    if (isRequester && open && request.state !== 'held' && termsHash(next) === request.termsHash) {
       if (source === 'command') replyToMessage(message, amendText.unchanged(requestId), enqueue)
       return { kind: 'amend', source, result: 'unchanged' }
     }

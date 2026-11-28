@@ -503,3 +503,61 @@ test('S4-33 a refused request answers ALREADY_DECIDED to an amend and to an amen
   assert.equal(h.store.why({ requestId: 1, approver: true, actor: 'Magic', source: 'telegram', now: T3 }).code, 'ALREADY_DECIDED')
   h.store.close()
 })
+
+// ---------------------------------------------------------------- review fixes
+
+test('S4-17 a currency change shows both amounts with their currencies on the voided card', async () => {
+  const h = open()
+  await createRequest(h)
+  approveAndGrant(h.store)
+  await h.deliver(edit(TEAMMATE, '/request 0.50 USD to Test Vendor A: Q4 hosting', 10))
+  assert.match(lastEdit(h).text, /^\[VOIDED: 7,800 USDC -> USD 0\.50\] #1 \|/)
+  h.store.close()
+
+  const g = open()
+  await g.deliver(say(TEAMMATE, '/request 0.0001 USDC to Test Vendor A: Q4 hosting', 10))
+  g.store.approve({ requestId: 1, attemptId: 'a', termsHash: g.store.get(1)?.termsHash ?? '', version: 1, paired: true, approver: true, actor: 'Magic', source: 'lens', now: T1 })
+  g.store.timer({ requestId: 1, attemptId: 'a', grantId: 'g', now: T2 })
+  await g.deliver(edit(TEAMMATE, '/request 1.00 USD to Test Vendor A: Q4 hosting', 10))
+  assert.match(lastEdit(g).text, /^\[VOIDED: 0\.0001 USDC -> USD 1\] #1 \|/)
+  g.store.close()
+})
+
+test('S4-16 a currency change shows the old currency in was', async () => {
+  const h = open()
+  await createRequest(h)
+  await h.deliver(edit(TEAMMATE, '/request 0.50 USD to Test Vendor A: Q4 hosting', 10))
+  assert.match(lastEdit(h).text, /\| USD 0\.50 -> Test Vendor A \|.*\(was 7,800 USDC\)/)
+  h.store.close()
+})
+
+test('S7-04 an amend with two fields answers BAD_FORMAT', async () => {
+  const botUsername = 'aoh_test_team_bot'
+  assert.deepEqual(parseAmendCommand({ text: '/amend 1 payee=Test Vendor B reason=Q1 hosting', botUsername }), { kind: 'bad_format' })
+  assert.deepEqual(parseAmendCommand({ text: '/amend 1 reason=Q1 hosting payee=Test Vendor B', botUsername }), { kind: 'bad_format' })
+  const h = open()
+  await createRequest(h)
+  const outcome = await h.deliver(say(TEAMMATE, '/amend 1 payee=Test Vendor B reason=Q1 hosting', 11))
+  assert.deepEqual(outcome, { kind: 'amend', source: 'command', result: 'bad_format' })
+  assert.equal(h.store.get(1)?.version, 1)
+  h.store.close()
+})
+
+test('S4-19 a same-terms amend reopens a held request', async () => {
+  const h = open()
+  await createRequest(h)
+  approveAndGrant(h.store)
+  h.store.hold({ requestId: 1, approver: true, actor: String(APPROVER), actorName: 'Magic', source: 'telegram', now: T3 })
+  assert.equal(h.store.get(1)?.state, 'held')
+
+  const outcome = await h.deliver(say(TEAMMATE, '/amend 1 7800', 11))
+
+  assert.deepEqual(outcome, { kind: 'amend', source: 'command', result: 'applied' })
+  assert.equal(h.store.get(1)?.state, 'pending')
+  assert.equal(h.store.get(1)?.version, 2)
+  assert.equal(h.store.checkGrant({ requestId: 1, termsHash: termsHash(terms) }).state, 'pending')
+  const spend = h.store.consume({ requestId: 1, grantId: 'grant-1', termsHash: termsHash(terms), receiptRef: 'r', now: T3, actor: 'runner', source: 'consume' })
+  assert.equal(spend.state, 'held_after_approval')
+  assert.equal(h.store.get(1)?.state, 'pending')
+  h.store.close()
+})
