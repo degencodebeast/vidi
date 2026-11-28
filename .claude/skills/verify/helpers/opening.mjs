@@ -189,7 +189,7 @@ function headOf(file) {
 
 /**
  * Video files in the repo, by name or by content: tracked by git, or anywhere in the worktree (symlinks included),
- * outside node_modules and .git. A file with a video header is flagged whatever its name, and so is any
+ * outside node_modules, .git and the top-level .worktrees folder (other checkouts). A file with a video header is flagged whatever its name, and so is any
  * untracked file over 1 MB.
  */
 export function scanForClips({ root = ROOT } = {}) {
@@ -199,7 +199,7 @@ export function scanForClips({ root = ROOT } = {}) {
   for (const f of trackedSet) if (VIDEO_EXT.test(f)) found.add(f)
   const walk = dir => {
     for (const name of readdirSync(dir)) {
-      if (name === 'node_modules' || name === '.git') continue
+      if (name === 'node_modules' || name === '.git' || (dir === root && name === '.worktrees')) continue
       const full = join(dir, name), st = lstatSync(full), rel = relative(root, full)
       if (st.isSymbolicLink()) {
         let target = ''
