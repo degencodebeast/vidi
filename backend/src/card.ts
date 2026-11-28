@@ -36,7 +36,7 @@ export const buttonsPerState: Record<CardState, readonly ButtonName[]> = {
   held: ['why'],
   held_before_spend: ['why'],
   consumed: [],
-  voided: [],
+  voided: ['hold', 'why'],
   refused: [],
 }
 

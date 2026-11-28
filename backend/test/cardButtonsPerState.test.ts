@@ -135,12 +135,14 @@ test('§10 held before spend card shows Ask why? and the test-data line', () => 
   store.close()
 })
 
-test('§10 voided card shows no buttons and the test-data line', () => {
+test('§10 a voided card is pending again and shows the pending buttons', () => {
   const store = new DecisionStore(':memory:')
   create(store)
   approve(store, TERMS, 1)
   amend(store, OTHER)
-  assertCard(store, /^\[VOIDED: /, [])
+  assertCard(store, /^\[VOIDED: /, HOLD_AND_WHY)
+  assert.equal(store.get(1)?.state, 'pending')
+  assert.deepEqual(shown(store).callbacks, ['h:1:2', 'w:1:2'])
   store.close()
 })
 
