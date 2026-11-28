@@ -1,6 +1,7 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
+import { DatabaseSync } from 'node:sqlite'
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -372,4 +373,82 @@ test('S4-19 the lens card carries asked_again_after_hold', () => {
   assert.notEqual(voided?.voided, undefined)
   assert.equal('asked_again_after_hold' in (voided ?? {}), false)
   store.close()
+})
+
+// ---------------------------------------------------------------- §5 refusal lines after the upgrade
+
+/**
+ * A file database in the shape from before the grant-keyed lines: one HELD_AFTER_APPROVAL `grant`
+ * line for grant 1, with no grant_id column. Returns the paths; the store is closed.
+ */
+function oldDatabase(): { dbPath: string; dir: string } {
+  const dir = mkdtempSync(join(tmpdir(), 'aoh-upgrade-'))
+  const dbPath = join(dir, 'gate.db')
+  const store = new DecisionStore(dbPath, { refusalsPath: join(dir, 'refusals.log') })
+  const id = create(store)
+  grant(store, id, 1, GRANT_1, T1)
+  hold(store, id, 1, T2)
+  amend(store, id, OTHER, T3)
+  store.close()
+
+  const db = new DatabaseSync(dbPath)
+  db.exec('ALTER TABLE refusals DROP COLUMN grant_id')
+  db.prepare(
+    `INSERT INTO refusals (at, code, http_status, request_id, actor, source, terms_hash)
+     VALUES (?, 'HELD_AFTER_APPROVAL', 409, ?, 'spender', 'grant', ?)`,
+  ).run(T4.toISOString(), id, HASH)
+  db.close()
+  return { dbPath, dir }
+}
+
+async function withFileServer(
+  t: TestContext,
+  dbPath: string,
+  dir: string,
+  run: (fixture: Fixture) => Promise<void>,
+): Promise<void> {
+  const store = new DecisionStore(dbPath, { refusalsPath: join(dir, 'refusals.log') })
+  const server = startHttp({ store, port: 0 })
+  await once(server, 'listening')
+  const address = server.address()
+  assert.ok(address !== null && typeof address === 'object')
+  t.after(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+    store.close()
+  })
+  await run({ store, base: `http://127.0.0.1:${address.port}`, dir })
+}
+
+const grantLineCount = (store: DecisionStore): number =>
+  store.refusals().filter((line) => line.source === 'grant' && line.code === 'HELD_AFTER_APPROVAL').length
+
+test('§5 an old refusal line without grant_id is not written again after the upgrade', async (t) => {
+  const { dbPath, dir } = oldDatabase()
+  await withFileServer(t, dbPath, dir, async ({ store, base }) => {
+    assert.equal(grantLineCount(store), 1)
+    for (let poll = 0; poll < 2; poll += 1) {
+      const answer = await getGrant(base, 1, HASH)
+      assert.equal(answer.status, 409)
+      assert.equal(answer.body.state, 'held_after_approval')
+    }
+    assert.equal(grantLineCount(store), 1)
+    assert.equal(logLines(dir).filter((line) => line.source === 'grant').length, 0)
+  })
+})
+
+test('§5 a second grant on the same hash still logs its own line after the upgrade', async (t) => {
+  const { dbPath, dir } = oldDatabase()
+  await withFileServer(t, dbPath, dir, async ({ store, base }) => {
+    amend(store, 1, TERMS, T5)
+    grant(store, 1, 3, GRANT_2, T6)
+    hold(store, 1, 3, T7)
+    amend(store, 1, OTHER, T8)
+
+    const answer = await getGrant(base, 1, HASH)
+    assert.equal(answer.body.state, 'held_after_approval')
+    assert.equal(answer.body.revoked_at, T7.toISOString())
+    assert.equal((await getGrant(base, 1, HASH)).body.state, 'held_after_approval')
+    assert.equal(grantLineCount(store), 2)
+    assert.equal(logLines(dir).filter((line) => line.source === 'grant' && line.code === 'HELD_AFTER_APPROVAL').length, 1)
+  })
 })

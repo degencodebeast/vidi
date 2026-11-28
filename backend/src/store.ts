@@ -516,6 +516,24 @@ export class DecisionStore {
     )
     if (!refusalColumns.has('terms_hash')) this.#db.exec('ALTER TABLE refusals ADD COLUMN terms_hash TEXT')
     if (!refusalColumns.has('grant_id')) this.#db.exec('ALTER TABLE refusals ADD COLUMN grant_id TEXT')
+    // TC33: a `grant` line written before the grant_id column names its grant by hash only. Give it
+    // the latest grant for that request and hash issued at or before the line, the grant the
+    // answer was about, so the first poll after the upgrade does not log that grant again. Lines
+    // written since always carry their grant; STALE_TERMS names no grant and stays NULL. Running it
+    // on every open also finishes a backfill that an earlier open did not complete.
+    this.#db.exec(`
+      UPDATE refusals SET grant_id = (
+        SELECT g.grant_id FROM grants g
+        WHERE g.request_id = refusals.request_id
+          AND g.terms_hash = refusals.terms_hash
+          AND g.decided_at <= refusals.at
+        ORDER BY g.decided_at DESC, g.rowid DESC
+        LIMIT 1
+      )
+      WHERE source = 'grant'
+        AND grant_id IS NULL
+        AND code IN ('ALREADY_CONSUMED', 'VOIDED_AFTER_EDIT', 'HELD_AFTER_APPROVAL')
+    `)
     // Every sent copy of a request card (§7 S7-05): a resent card has more than one message id,
     // and a reply to any copy holds that card. The latest row is the copy that card edits target.
     this.#db.exec(`
