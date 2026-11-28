@@ -45,7 +45,7 @@ function fakeTelegram(telegramNow: () => Date) {
   const state = { loseWhyResults: 0 }
   const port: TelegramPort = {
     async sendMessage(input) {
-      if (input.text.startsWith('Why?') && state.loseWhyResults > 0) {
+      if (input.text.startsWith('Why is this needed?') && state.loseWhyResults > 0) {
         state.loseWhyResults -= 1
         throw new Error('network')
       }
@@ -98,9 +98,9 @@ function open({ serverAheadMs = 0, path = ':memory:' }: { serverAheadMs?: number
 async function askWhyLosingFirstSend(h: Harness, requestId: number, cardMessageId: number): Promise<void> {
   h.tg.state.loseWhyResults = 1
   await h.deliver(whyButton({ requestId, version: 1, cardMessageId }))
-  assert.equal(h.tg.sent.some((row) => row.text.startsWith('Why?') && row.replyToMessageId === cardMessageId), false)
+  assert.equal(h.tg.sent.some((row) => row.text.startsWith('Why is this needed?') && row.replyToMessageId === cardMessageId), false)
   await h.tick(10 * 60_000)
-  assert.equal(h.tg.sent.at(-1)?.text, 'Why? (asked from the card)')
+  assert.equal(h.tg.sent.at(-1)?.text, 'Why is this needed? Reply to this message.')
 }
 
 let nextUpdateId = 100
@@ -164,7 +164,7 @@ async function createRequest(h: Harness): Promise<number> {
 async function askWhy(h: Harness, cardMessageId: number, version = 1): Promise<Sent> {
   await h.deliver(whyButton({ requestId: 1, version, cardMessageId }))
   const why = h.tg.sent.at(-1)
-  assert.equal(why?.text, 'Why? (asked from the card)')
+  assert.equal(why?.text, 'Why is this needed? Reply to this message.')
   return why as Sent
 }
 
@@ -191,7 +191,7 @@ test('S4-30 a card Why button posts Why? asked from the card in the card thread 
 
   assert.deepEqual(outcome, { kind: 'card', action: 'why', result: 'applied' })
   const why = h.tg.sent.at(-1)
-  assert.equal(why?.text, 'Why? (asked from the card)')
+  assert.equal(why?.text, 'Why is this needed? Reply to this message.')
   assert.equal(why?.replyToMessageId, cardId)
   assert.equal(h.store.get(1)?.whyAsked, true)
   assert.equal(h.store.get(1)?.state, 'pending')
@@ -242,7 +242,7 @@ test('S4-30 a redelivered Why button update posts Why? only once', async () => {
   const outcome = await h.deliver(update)
 
   assert.deepEqual(outcome, { kind: 'ignored', why: 'duplicate update' })
-  assert.equal(h.tg.sent.filter((row) => row.text.startsWith('Why?')).length, 1)
+  assert.equal(h.tg.sent.filter((row) => row.text.startsWith('Why is this needed?')).length, 1)
   h.store.close()
 })
 
@@ -262,7 +262,7 @@ test('S4-31 a Why on a consumed request is refused ALREADY_CONSUMED with its own
   assert.equal(h.store.get(1)?.state, 'consumed')
   assert.equal(h.store.get(1)?.whyAsked, false)
   assert.equal(h.tg.sent.at(-1)?.text, 'Refused: that request was already spent.')
-  assert.equal(h.tg.sent.some((row) => row.text.startsWith('Why?')), false)
+  assert.equal(h.tg.sent.some((row) => row.text.startsWith('Why is this needed?')), false)
   assert.equal(h.store.refusals().length, refusals + 1)
   assert.equal(h.store.refusals().at(-1)?.code, 'ALREADY_CONSUMED')
   h.store.close()
@@ -528,7 +528,7 @@ test('§10 both Why? sends unknown: a reply to the lost copy is ignored and no r
   assert.equal(h.store.whyMessage({ chatId: GROUP, messageId: 7777 }), null)
 
   // The requester answers request 1's lost Why? copy.
-  const outcome = await h.deliver(say({ fromId: TEAMMATE, text: 'Answer for request 1', messageId: 31, replyTo: botCopy(7777, 'Why? (asked from the card)'), at: h.telegramNow() }))
+  const outcome = await h.deliver(say({ fromId: TEAMMATE, text: 'Answer for request 1', messageId: 31, replyTo: botCopy(7777, 'Why is this needed? Reply to this message.'), at: h.telegramNow() }))
 
   assert.deepEqual(outcome, { kind: 'ignored', why: 'not a request' })
   assert.equal(h.store.get(1)?.teammateReply, null)
@@ -556,7 +556,7 @@ test('§10 teammate_reply a reply to a Why? copy that is not recorded is never m
   const cardId = await createRequest(h)
   await askWhyLosingFirstSend(h, 1, cardId)
 
-  const outcome = await h.deliver(say({ fromId: TEAMMATE, text: 'Answer to the lost copy', messageId: 20, replyTo: botCopy(7777, 'Why? (asked from the card)'), at: h.telegramNow() }))
+  const outcome = await h.deliver(say({ fromId: TEAMMATE, text: 'Answer to the lost copy', messageId: 20, replyTo: botCopy(7777, 'Why is this needed? Reply to this message.'), at: h.telegramNow() }))
 
   assert.deepEqual(outcome, { kind: 'ignored', why: 'not a request' })
   assert.equal(h.store.get(1)?.teammateReply, null)
@@ -569,7 +569,7 @@ test('§10 teammate_reply an unmatched reply to an open Why gets one answer in i
   const cases: { name: string; reply: (h: Harness, cardId: number, oldWhy: Sent) => TgUpdate }[] = [
     { name: 'card reply dated before the Why? post', reply: (h, cardId) => say({ fromId: TEAMMATE, text: 'Too early', messageId: 40, replyTo: botMessage(cardId, T0), at: new Date(h.telegramNow().getTime() - 2_000) }) },
     { name: 'reply to the Why? post of a closed Why', reply: (h, _cardId, oldWhy) => say({ fromId: TEAMMATE, text: 'To the old Why', messageId: 40, replyTo: botCopy(oldWhy.messageId, oldWhy.text), at: h.telegramNow() }) },
-    { name: 'reply to a Why? copy that is not recorded', reply: (h) => say({ fromId: TEAMMATE, text: 'To a lost copy', messageId: 40, replyTo: botCopy(7777, 'Why? (asked from the glasses)'), at: h.telegramNow() }) },
+    { name: 'reply to a Why? copy that is not recorded', reply: (h) => say({ fromId: TEAMMATE, text: 'To a lost copy', messageId: 40, replyTo: botCopy(7777, 'Why is this needed? Reply to this message. (asked from the glasses)'), at: h.telegramNow() }) },
   ]
   for (const { name, reply } of cases) {
     const h = open()
@@ -599,13 +599,13 @@ test('§10 teammate_reply no answer to a reply that is not an unmatched answer t
   const cardId = await createRequest(h)
   // No Why open: a requester's card reply and a reply to a Why? text get no answer.
   await h.deliver(say({ fromId: TEAMMATE, text: 'Chat about the card', messageId: 20, replyTo: botMessage(cardId, T0) }))
-  await h.deliver(say({ fromId: TEAMMATE, text: 'To a Why? text', messageId: 21, replyTo: botCopy(7777, 'Why? (asked from the card)') }))
+  await h.deliver(say({ fromId: TEAMMATE, text: 'To a Why? text', messageId: 21, replyTo: botCopy(7777, 'Why is this needed? Reply to this message.') }))
   const why = await askWhy(h, cardId)
   const sends = h.tg.sent.length
 
   // A Why is open: someone else's reply, another bot's Why? text, a second reply, and a kept reply get no answer.
   await h.deliver(say({ fromId: OTHER, text: 'Not mine', messageId: 22, replyTo: botMessage(cardId, T0), at: new Date(h.telegramNow().getTime() - 2_000) }))
-  const otherBot = { ...botCopy(7777, 'Why? (asked from the card)'), from: { id: 5, is_bot: true, first_name: 'Other bot', username: 'other_bot' } }
+  const otherBot = { ...botCopy(7777, 'Why is this needed? Reply to this message.'), from: { id: 5, is_bot: true, first_name: 'Other bot', username: 'other_bot' } }
   await h.deliver(say({ fromId: TEAMMATE, text: 'To another bot', messageId: 23, replyTo: otherBot }))
   await h.deliver(say({ fromId: TEAMMATE, text: 'First answer', messageId: 24, replyTo: botCopy(why.messageId, why.text) }))
   await h.deliver(say({ fromId: TEAMMATE, text: 'Second answer', messageId: 25, replyTo: botMessage(cardId, T0) }))
@@ -629,10 +629,25 @@ test('§10 teammate_reply a lost Why? copy of a closed Why is not kept on anothe
   assert.equal(h.store.get(2)?.whyAsked, true)
 
   // The requester answers request 1's lost Why? copy.
-  const outcome = await h.deliver(say({ fromId: TEAMMATE, text: 'Answer for request 1', messageId: 31, replyTo: botCopy(7777, 'Why? (asked from the card)'), at: h.telegramNow() }))
+  const outcome = await h.deliver(say({ fromId: TEAMMATE, text: 'Answer for request 1', messageId: 31, replyTo: botCopy(7777, 'Why is this needed? Reply to this message.'), at: h.telegramNow() }))
 
   assert.deepEqual(outcome, { kind: 'ignored', why: 'not a request' })
   assert.equal(h.store.get(1)?.teammateReply, null)
   assert.equal(h.store.get(2)?.teammateReply, null)
   h.store.close()
+})
+
+test('TC39 a reply to an old-text Why post after an upgrade gets the one could-not-match answer', async () => {
+  for (const oldText of ['Why? (asked from the card)', 'Why? (asked from the glasses)', 'Why?']) {
+    const h = open()
+    const cardId = await createRequest(h)
+    await askWhy(h, cardId)
+    const sends = h.tg.sent.length
+
+    await h.deliver(say({ fromId: TEAMMATE, text: 'To an old post', messageId: 40, replyTo: botCopy(7777, oldText), at: h.telegramNow() }))
+
+    assert.deepEqual(h.tg.sent.slice(sends).map((row) => row.text), [WHY_UNMATCHED_TEXT], oldText)
+    assert.equal(h.store.get(1)?.teammateReply, null)
+    h.store.close()
+  }
 })

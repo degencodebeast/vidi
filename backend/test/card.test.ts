@@ -812,7 +812,7 @@ test('S4-29 a Hold button whose version is not current is refused with STALE_TER
   assert.equal(edited?.messageId, cardId)
   assert.match(edited?.text ?? '', /^\[PENDING, CHANGED\] #1 \| 8,100 USDC -> Test Vendor A \| Q4 hosting \| from /)
   assert.match(edited?.text ?? '', new RegExp(`terms #${termsHash(newTerms).slice(0, 4)}`))
-  assert.deepEqual(edited?.buttons, [[{ text: 'Hold', callback_data: 'h:1:2' }, { text: 'Why', callback_data: 'w:1:2' }]])
+  assert.deepEqual(edited?.buttons, [[{ text: 'Hold', callback_data: 'h:1:2' }, { text: 'Ask why?', callback_data: 'w:1:2' }]])
   store.close()
 })
 
@@ -859,7 +859,7 @@ test('§12 W2 the card has only Hold and Why buttons, in h:<id>:<version> and w:
   await createRequest(h)
 
   const card = tg.sent[0]
-  assert.deepEqual(card?.buttons, [[{ text: 'Hold', callback_data: 'h:1:1' }, { text: 'Why', callback_data: 'w:1:1' }]])
+  assert.deepEqual(card?.buttons, [[{ text: 'Hold', callback_data: 'h:1:1' }, { text: 'Ask why?', callback_data: 'w:1:1' }]])
   assert.equal(JSON.stringify(card?.buttons).toLowerCase().includes('approve'), false)
   assert.deepEqual(parseCallbackData('h:1:1'), { action: 'hold', requestId: 1, version: 1 })
   assert.deepEqual(parseCallbackData('w:12:3'), { action: 'why', requestId: 12, version: 3 })
@@ -868,7 +868,7 @@ test('§12 W2 the card has only Hold and Why buttons, in h:<id>:<version> and w:
 
   const snapshot = store.get(1)
   assert.ok(snapshot !== null)
-  assert.deepEqual(cardButtons(snapshot), [[{ text: 'Hold', callback_data: 'h:1:1' }, { text: 'Why', callback_data: 'w:1:1' }]])
+  assert.deepEqual(cardButtons(snapshot), [[{ text: 'Hold', callback_data: 'h:1:1' }, { text: 'Ask why?', callback_data: 'w:1:1' }]])
   store.close()
 })
 

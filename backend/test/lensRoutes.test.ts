@@ -412,7 +412,7 @@ test('S4-13 a lens hold queues the HELD thread reply and the card edit', async (
     await decide(fixture, other, { action: 'why', terms_hash: termsHash(VENDOR_A_MORE) })
     await fixture.store.outbox.drain()
     assert.equal(fixture.telegram.sent.length, 4)
-    assert.equal(fixture.telegram.sent.at(-1)?.text, 'Why? (asked from the glasses)')
+    assert.equal(fixture.telegram.sent.at(-1)?.text, 'Why is this needed? Reply to this message. (asked from the glasses)')
     assert.equal(fixture.telegram.edited.length, 1)
   } finally {
     await fixture.close()
@@ -527,7 +527,7 @@ test('S4-30 a lens why posts Why? asked from the glasses', async () => {
 
     assert.equal(why.status, 200)
     assert.deepEqual(fixture.telegram.sent.slice(1), [
-      { chatId: CHAT, text: 'Why? (asked from the glasses)', replyToMessageId: cardMessageId },
+      { chatId: CHAT, text: 'Why is this needed? Reply to this message. (asked from the glasses)', replyToMessageId: cardMessageId },
     ])
     assert.equal(fixture.telegram.edited.length, 0)
     // The post's message id is kept, so the requester's reply to it reaches the lens (§10).
@@ -569,7 +569,7 @@ test('S4-31 a lens why on a consumed request is refused ALREADY_CONSUMED and pos
     assert.equal(fixture.store.get(id)?.state, 'consumed')
     assert.equal(fixture.store.get(id)?.whyAsked, false)
     assert.equal(fixture.telegram.sent.length, sends)
-    assert.equal(fixture.telegram.sent.some((row) => row.text.startsWith('Why?')), false)
+    assert.equal(fixture.telegram.sent.some((row) => row.text.startsWith('Why is this needed?')), false)
     assert.equal(fixture.store.refusals().length, refusals + 1)
     assert.equal(fixture.store.refusals().at(-1)?.code, 'ALREADY_CONSUMED')
   } finally {

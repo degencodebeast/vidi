@@ -29,7 +29,7 @@ export function cardButtons(request: RequestSnapshot): InlineKeyboardButton[][] 
   return [
     [
       { text: 'Hold', callback_data: holdCallbackData(request.id, request.version) },
-      { text: 'Why', callback_data: whyCallbackData(request.id, request.version) },
+      { text: 'Ask why?', callback_data: whyCallbackData(request.id, request.version) },
     ],
   ]
 }
@@ -299,7 +299,7 @@ export type CardService = {
   /**
    * A decision from the paired lens (§8), queued in the lens decision's own transaction: a hold
    * gets the same HELD thread reply and card edit as a Telegram hold (S4-13, S4-20), an approve
-   * edits the card to its approved state, and a why posts "Why? (asked from the glasses)" through
+   * edits the card to its approved state, and a why posts "Why is this needed? Reply to this message. (asked from the glasses)" through
    * `postWhy` (S4-30). A refusal queues nothing here: the lens shows the refusal itself.
    */
   afterLensDecision(input: { action: 'approve' | 'hold' | 'why' | 'cancel'; result: DecisionResult }, enqueue: Enqueue): void

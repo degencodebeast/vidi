@@ -13,6 +13,7 @@ Tested in the simulator only (Even Hub simulator 0.9.5, SDK 0.0.16). Not tested 
 3. `npm run backend`
 4. In `app/`: `npm run dev`, then `npm run simulate`.
 5. From the requester account, post in the test group: `/request 7,800 USDC to Test Vendor A: Q4 hosting`
+6. The card has two buttons: Hold and Ask why?. Ask why? posts a reply request in the card thread; the requester answers by replying to it.
 
 ## Known limits
 
