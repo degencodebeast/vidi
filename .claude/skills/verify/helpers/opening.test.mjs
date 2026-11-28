@@ -108,6 +108,17 @@ describe('Claim rules: the street clip never enters the repo', () => {
     assert.deepEqual(op.scanForClips({ root: d }), ['other/x/big.txt'], 'the same file under another folder is flagged')
     rmSync(d, { recursive: true, force: true })
   })
+  test('Claim rules: a tracked video with another name is flagged, also under .worktrees', () => {
+    const d = gitRepo()
+    const mp4 = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from('ftypisom'), Buffer.alloc(40)])
+    mkdirSync(join(d, '.worktrees', 'x'), { recursive: true })
+    mkdirSync(join(d, 'sub'))
+    writeFileSync(join(d, '.worktrees', 'x', 'clip.bin'), mp4)
+    writeFileSync(join(d, 'sub', 'clip.bin'), mp4)
+    spawnSync('git', ['-C', d, 'add', '-f', '.worktrees/x/clip.bin', 'sub/clip.bin'])
+    assert.deepEqual(op.scanForClips({ root: d }).sort(), ['.worktrees/x/clip.bin', 'sub/clip.bin'])
+    rmSync(d, { recursive: true, force: true })
+  })
   test('Claim rules: --out inside the repo is refused and nothing is written', { skip: !ffmpegOk && 'no ffmpeg' }, () => {
     const d = tmp(), clip = synthClip(d), inside = join(here, 'should-not-exist.mp4')
     const r = run(['--clip', clip, '--frames', FRAME, '--out', inside, '--duration', '1'])
