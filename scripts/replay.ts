@@ -19,6 +19,8 @@ import { hashTerms, runConsume, runGrant, type Receipt } from './spender.ts'
 // HTTP; grant and consume go through the stand-in spender. Every request, name and amount is
 // made-up test data. One PASS or FAIL line per assertion, labelled with its contract row.
 
+/** The run's own clock starts here; every §9 `at` must fall inside the run (see `§9-at`). */
+const runStartedAt = Date.now()
 const dir = mkdtempSync(join(tmpdir(), 'aoh-replay-'))
 const backendLog = join(dir, 'backend.log')
 const refusalsPath = join(dir, 'refusals.log')
@@ -212,6 +214,23 @@ function assertRefusalLine(code: RefusalCode, mark: number, want: LineWant): voi
   else assert.equal(line.request_id, want.requestId, 'request_id')
 }
 
+/**
+ * The refusal lines in the whole log for exactly this code, source and request: each field matched
+ * with `===`, never a substring, so a line for another request or another source never counts.
+ */
+function linesFor(code: RefusalCode, source: RefusalRecord['source'], requestId: number): RefusalRecord[] {
+  return refusals().filter((row) => row.code === code && row.source === source && row.request_id === requestId)
+}
+
+/** Exactly one spender line (409, actor `spender`) for this code, source and request (§5, §5a TC21). */
+function assertOneSpenderLine(code: RefusalCode, source: 'grant' | 'consume', requestId: number): void {
+  const lines = linesFor(code, source, requestId)
+  assert.equal(lines.length, 1, `${lines.length} ${code} ${source} lines for request #${requestId}, want exactly 1`)
+  const [line] = lines
+  assert.equal(line?.http_status, 409, 'http_status')
+  assert.equal(line?.actor, 'spender', 'actor')
+}
+
 const APPROVER_ID = String(APPROVER.id)
 const TEAMMATE_ID = String(TEAMMATE.id)
 /** The approver's Telegram display name; the lens takes it from the approver's own `/pair` message. */
@@ -373,6 +392,8 @@ let consumedId = 0
 let consumedGrantId = ''
 let consumedAt = ''
 let repeatMark = 0
+let staleGateId = 0
+let staleConsumeId = 0
 await check('S5-02', 'an approved hash answers 200 granted with decided_by; a repeat gives the same grant_id', async () => {
   const id = await request(TERMS)
   const approved = await approveOnLens(id)
@@ -435,6 +456,10 @@ await check('S5-06', 'after the consume, the grant gate answers 409 already_cons
   assertBody(receipt.detail, { state: 'already_consumed', consumed_at: consumedAt })
 })
 
+await check('§5-ALREADY_CONSUMED', 'the gate after the consume writes exactly one ALREADY_CONSUMED grant line for that request', () => {
+  assertOneSpenderLine('ALREADY_CONSUMED', 'grant', consumedId)
+})
+
 await check('S5-03', 'a held request answers 403 held with decided_by and decided_at', async () => {
   const id = await request(TERMS)
   const { value: outcome, at } = await timed(() => say(APPROVER, `/hold ${id} not now`))
@@ -495,6 +520,11 @@ await check('S5-05', 'a hash that is not current and was never approved answers 
   assertReceipt(receipt, 'stale_terms', 409)
   assertBody(receipt.detail, { state: 'stale_terms', current_state: 'pending' })
   assert.doesNotMatch(JSON.stringify(receipt.detail), new RegExp(HASH_MORE))
+  staleGateId = id
+})
+
+await check('§5-STALE_TERMS', 'the stale hash on the gate writes exactly one STALE_TERMS grant line for that request', () => {
+  assertOneSpenderLine('STALE_TERMS', 'grant', staleGateId)
 })
 
 await check('S5a-04', 'consume with a hash that is not current and never approved answers 409 stale_terms', async () => {
@@ -503,6 +533,26 @@ await check('S5a-04', 'consume with a hash that is not current and never approve
   const answer = await rawConsume(id, { grant_id: fakeGrantId(), terms_hash: HASH, receipt_ref: 'receipt-replay-stale' })
   assert.equal(answer.status, 409)
   assertBody(answer.body, { state: 'stale_terms' })
+  staleConsumeId = id
+})
+
+await check('§5a-STALE_TERMS', 'consume with the stale hash writes exactly one STALE_TERMS consume line for that request', () => {
+  assertOneSpenderLine('STALE_TERMS', 'consume', staleConsumeId)
+})
+
+// §5 TC21: one grant line per key; a repeat poll with the same key writes nothing.
+await check('§5-TC21', 'two identical refused polls write exactly one grant line (a stale hash, a voided grant)', async () => {
+  const stale = await request(TERMS)
+  await say(TEAMMATE, `/amend ${stale} 8,100`)
+  assertReceipt(await grant(stale, TERMS), 'stale_terms', 409)
+  assertReceipt(await grant(stale, TERMS), 'stale_terms', 409)
+  assertOneSpenderLine('STALE_TERMS', 'grant', stale)
+  const voided = await request(TERMS)
+  await approveOnLens(voided)
+  await say(TEAMMATE, `/amend ${voided} 8,100`)
+  assertReceipt(await grant(voided, TERMS), 'voided_after_edit', 409)
+  assertReceipt(await grant(voided, TERMS), 'voided_after_edit', 409)
+  assertOneSpenderLine('VOIDED_AFTER_EDIT', 'grant', voided)
 })
 
 await check('§9-STALE_TERMS', 'a lens approve with a hash that is not current answers 409 STALE_TERMS with one lens line', async () => {
@@ -702,6 +752,31 @@ await check('§9-NOT_ORIGINAL_REQUESTER', '/amend from someone other than the re
   assert.equal((outcome as { result?: string }).result, 'refused')
   assertRefusalLine('NOT_ORIGINAL_REQUESTER', mark, { source: 'telegram', status: 403, actor: APPROVER_ID, requestId: id })
   assert.equal(store.get(id)?.termsHash, HASH)
+})
+
+// §9 `at` on every line, after every other row has written its lines.
+const ISO_MS = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/
+const wholeSecond = (ms: number): number => Math.floor(ms / 1000) * 1000
+/**
+ * The stated tolerance. The backend and the replay share one clock, so a line has none: it is
+ * stamped no earlier than the run start or the line above it, and no later than this check. The
+ * one exception is a `telegram` line: it carries the Telegram message's time, which is whole
+ * seconds, so it is compared with the run start and the line above cut to the whole second.
+ */
+await check('§9-at', "every refusal line has an ISO 'at' inside the run, never before the line above (telegram: to the whole second)", () => {
+  const lines = refusals()
+  const until = Date.now()
+  assert.ok(lines.length > 0, 'no refusal lines')
+  let previous = runStartedAt
+  for (const [index, line] of lines.entries()) {
+    const where = `line ${index + 1} (${line.code} ${line.source})`
+    assert.match(String(line.at), ISO_MS, `${where} at ${String(line.at)} is not ISO`)
+    const ms = Date.parse(line.at)
+    const cut = line.source === 'telegram' ? wholeSecond : (value: number): number => value
+    assert.ok(ms >= cut(runStartedAt) && ms <= until, `${where} at ${line.at} is not between ${new Date(cut(runStartedAt)).toISOString()} and ${new Date(until).toISOString()}`)
+    assert.ok(ms >= cut(previous), `${where} at ${line.at} is before the line above it (${new Date(previous).toISOString()})`)
+    previous = ms
+  }
 })
 
 // ------------------------------------------------------------------ stop the backend
