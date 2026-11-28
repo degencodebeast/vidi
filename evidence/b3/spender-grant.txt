@@ -1,0 +1,12 @@
+waiting for approval #2 (poll 1)
+waiting for approval #2 (poll 2)
+waiting for approval #2 (poll 3)
+waiting for approval #2 (poll 4)
+waiting for approval #2 (poll 5)
+waiting for approval #2 (poll 6)
+waiting for approval #2 (poll 7)
+waiting for approval #2 (poll 8)
+waiting for approval #2 (poll 9)
+waiting for approval #2 (poll 10)
+waiting for approval #2 (poll 11)
+{"at":"2026-11-28T11:40:44.448Z","action":"grant","request_id":2,"state":"granted","http_status":200,"spent":false,"terms_hash":"74a84939382aa5ec4fcd2efb136abc2dc4c990229367c2c8b7abefa547cbc147","grant_id":"9201bcfc-443d-4d33-8f17-809121a9a70b","detail":{"state":"granted","request_id":2,"grant_id":"9201bcfc-443d-4d33-8f17-809121a9a70b","decided_by":"Magic","decided_at":"2026-11-28T11:40:44.288Z"}}

@@ -1,0 +1,6 @@
+$ node scripts/spender.ts consume 2 --receipts evidence/b3/receipts.jsonl
+{"at":"2026-11-28T11:44:19.560Z","action":"consume","request_id":2,"grant_id":"9201bcfc-443d-4d33-8f17-809121a9a70b","terms_hash":"74a84939382aa5ec4fcd2efb136abc2dc4c990229367c2c8b7abefa547cbc147","receipt_ref":"receipt-cc572f5b-4863-4ad2-b29d-ba6d0442c3d6","state":"consumed","http_status":200,"spent":true,"detail":{"state":"consumed","request_id":2,"grant_id":"9201bcfc-443d-4d33-8f17-809121a9a70b","consumed_at":"2026-11-28T11:44:19.572Z"}}
+exit 0
+$ node scripts/spender.ts consume 2 --again --receipts evidence/b3/receipts.jsonl
+{"at":"2026-11-28T11:44:19.617Z","action":"consume","request_id":2,"grant_id":"9201bcfc-443d-4d33-8f17-809121a9a70b","terms_hash":"74a84939382aa5ec4fcd2efb136abc2dc4c990229367c2c8b7abefa547cbc147","receipt_ref":"receipt-713aa355-dc37-46fa-97e3-abf7458fcb90","again":true,"state":"already_consumed","http_status":409,"spent":false,"detail":{"state":"already_consumed","consumed_at":"2026-11-28T11:44:19.572Z"}}
+exit 1
