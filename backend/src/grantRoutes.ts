@@ -8,15 +8,26 @@ import { json, readBody } from './httpShared.ts'
 const ROUTE = /^\/api\/requests\/([^/]*)\/(grant|consume)$/
 const GATE_PREFIX = /^\/api\/requests\//
 const GATE_SUFFIX = /\/(grant|consume)$/
+/** `scheme://authority` of an absolute-form request target (RFC 9112 §3.2.2). */
+const ABSOLUTE_ORIGIN = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/?#]*/
+/** A `.` or `..` segment, plain or percent-encoded, which `new URL` would resolve away. */
+const DOT_SEGMENT = /^(?:\.|%2e){1,2}$/i
 const DIGITS = /^\d+$/
 const HEX = /^[0-9a-f]+$/
 const MAX_CONSUME_BODY = 4_096
 
-/** The raw request path, with the query cut off and no normalising. */
+/**
+ * The raw request path: the origin of an absolute-form target and the query cut off, and no
+ * normalising, so a dot segment is still there to refuse.
+ */
 function rawPath(req: IncomingMessage): string {
-  const raw = req.url ?? '/'
+  const raw = (req.url ?? '/').replace(ABSOLUTE_ORIGIN, '')
   const query = raw.indexOf('?')
   return query === -1 ? raw : raw.slice(0, query)
+}
+
+function hasDotSegment(path: string): boolean {
+  return path.split('/').some((segment) => DOT_SEGMENT.test(segment))
 }
 
 /** §5 TC21: only the four answers that map to a §9 code write a `grant` refusal line. */
@@ -64,9 +75,12 @@ function activeGrantFor(grants: readonly GrantRecord[], snapshot: RequestSnapsho
   )
 }
 
+type Reply = { status: number; body: Record<string, unknown> }
+
 /**
  * `GET /api/requests/:id/grant` (§5). The status and state always come from the decision module's
  * own `checkGrant`; this handler only fills the contract's detail fields from the same store.
+ * Every read happens before the refusal record (TC21), so a read error answers 503 with no line.
  */
 function serveGrant({
   decisionStore,
@@ -80,9 +94,10 @@ function serveGrant({
   termsHash: string
 }): void {
   const outcome = decisionStore.checkGrant({ requestId, termsHash })
-  const snapshot = decisionStore.get(requestId)
+  const reply = grantReply(decisionStore, outcome, requestId, termsHash)
 
   // §5 TC21: one `grant` line per (request_id, terms_hash, code); a repeat poll writes nothing.
+  // The line goes through the outbox in the same transaction as its row.
   const refusalCode = grantRefusalCode(outcome.state)
   if (refusalCode !== null) {
     decisionStore.recordGrantRefusal({
@@ -93,56 +108,71 @@ function serveGrant({
       actor: 'spender',
     })
   }
+  json(res, reply.status, reply.body)
+}
 
-  if (outcome.status === 400) return json(res, 400, { state: 'bad_request' })
-  if (outcome.status === 404) return json(res, 404, { state: 'unknown' })
-  if (outcome.status === 202) return json(res, 202, { state: 'pending', request_id: requestId })
+/** Reads only: shapes the §5 answer for one `checkGrant` outcome. */
+function grantReply(
+  decisionStore: DecisionStore,
+  outcome: ReturnType<DecisionStore['checkGrant']>,
+  requestId: number,
+  termsHash: string,
+): Reply {
+  if (outcome.status === 400) return { status: 400, body: { state: 'bad_request' } }
+  if (outcome.status === 404) return { status: 404, body: { state: 'unknown' } }
+  if (outcome.status === 202) return { status: 202, body: { state: 'pending', request_id: requestId } }
+
+  const snapshot = decisionStore.get(requestId)
   if (outcome.status === 403) {
-    return json(res, 403, {
-      state: 'held',
-      decided_by: snapshot?.heldBy ?? null,
-      decided_at: snapshot?.heldAt ?? null,
-    })
+    return {
+      status: 403,
+      body: { state: 'held', decided_by: snapshot?.heldBy ?? null, decided_at: snapshot?.heldAt ?? null },
+    }
   }
+  const grants = decisionStore.grants(requestId)
   if (outcome.status === 200) {
-    const grant = activeGrantFor(decisionStore.grants(requestId), snapshot, outcome.grantId)
-    return json(res, 200, {
-      state: 'granted',
-      request_id: requestId,
-      grant_id: grant?.grant_id ?? outcome.grantId ?? null,
-      decided_by: grant?.decided_by ?? null,
-      decided_at: grant?.decided_at ?? null,
-    })
+    const grant = activeGrantFor(grants, snapshot, outcome.grantId)
+    return {
+      status: 200,
+      body: {
+        state: 'granted',
+        request_id: requestId,
+        grant_id: grant?.grant_id ?? outcome.grantId ?? null,
+        decided_by: grant?.decided_by ?? null,
+        decided_at: grant?.decided_at ?? null,
+      },
+    }
   }
 
-  const grants = decisionStore.grants(requestId)
   switch (outcome.state) {
     case 'already_consumed': {
       const grant = grants.find((row) => row.terms_hash === termsHash && row.consumed_at !== null)
-      return json(res, 409, { state: 'already_consumed', consumed_at: grant?.consumed_at ?? null })
+      return { status: 409, body: { state: 'already_consumed', consumed_at: grant?.consumed_at ?? null } }
     }
     case 'voided_after_edit': {
       const grant = latestGrantForHash(grants, termsHash)
-      return json(res, 409, {
-        state: 'voided_after_edit',
-        voided_at: grant?.voided_at ?? null,
-        current_state: snapshot?.state ?? null,
-      })
+      return {
+        status: 409,
+        body: { state: 'voided_after_edit', voided_at: grant?.voided_at ?? null, current_state: snapshot?.state ?? null },
+      }
     }
     case 'held_after_approval': {
       const grant = latestGrantForHash(grants, termsHash)
-      return json(res, 409, {
-        state: 'held_after_approval',
-        revoked_at: grant?.revoked_at ?? null,
-        current_state: snapshot?.state ?? null,
-      })
+      return {
+        status: 409,
+        body: {
+          state: 'held_after_approval',
+          revoked_at: grant?.revoked_at ?? null,
+          current_state: snapshot?.state ?? null,
+        },
+      }
     }
     case 'stale_terms':
-      return json(res, 409, { state: 'stale_terms', current_state: snapshot?.state ?? null })
+      return { status: 409, body: { state: 'stale_terms', current_state: snapshot?.state ?? null } }
     case 'refused':
-      return json(res, 409, { state: 'refused' })
+      return { status: 409, body: { state: 'refused' } }
     default:
-      return json(res, outcome.status, { state: outcome.state })
+      return { status: outcome.status, body: { state: outcome.state } }
   }
 }
 
@@ -245,6 +275,11 @@ export function handleGrantRequest({
   res: ServerResponse
 }): boolean {
   const path = rawPath(req)
+  // §12 W5: a dot segment anywhere under /api/ is a bad request, never a normalised match.
+  if (path.startsWith('/api/') && hasDotSegment(path)) {
+    json(res, 400, { state: 'bad_request' })
+    return true
+  }
   const match = ROUTE.exec(path)
   if (match === null) {
     // §12 W5: a malformed grant-gate path (dot segments, extra segments) is a bad request, not a

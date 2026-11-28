@@ -1,7 +1,7 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -779,5 +779,134 @@ test('W5 dot segments in the route answer 400', async (t) => {
       const got = await rawRequest(port, method, path, requestBody)
       assert.deepEqual({ method, path, ...got }, { method, path, status: 400, body: { state: 'bad_request' } })
     }
+  })
+})
+
+test('TC21 a log append error after a committed consume answers the committed result', async (t) => {
+  await withServer(t, async ({ store, base, dir }) => {
+    const terms = USDC(7_800_000_000)
+    const hash = termsHash(terms)
+    const id = create(store, terms).requestId
+    grant(store, id, hash)
+    const body = { grant_id: GRANT_1, terms_hash: hash, receipt_ref: 'receipt-1' }
+    assert.equal((await consume(base, id, body)).status, 200)
+
+    // refusals.log is now a directory, so every append throws after the commit.
+    const logPath = join(dir, 'refusals.log')
+    mkdirSync(logPath)
+    const second = await consume(base, id, body)
+    assert.equal(second.status, 409)
+    assert.equal(second.body.state, 'already_consumed')
+    assert.equal(store.refusals().filter((line) => line.source === 'consume').length, 1)
+
+    // The line is still in the outbox and is written once the log works again.
+    rmdirSync(logPath)
+    await store.outbox.drain(new Date(Date.now() + 60_000))
+    assert.equal(logLines(dir).filter((line) => line.source === 'consume' && line.code === 'ALREADY_CONSUMED').length, 1)
+  })
+})
+
+test('TC21 a failed grant log append is written on the next drain', async (t) => {
+  await withServer(t, async ({ store, base, dir }) => {
+    const terms = USDC(7_800_000_000)
+    const hash = termsHash(terms)
+    const id = create(store, terms).requestId
+    grant(store, id, hash)
+    assert.equal((await consume(base, id, { grant_id: GRANT_1, terms_hash: hash, receipt_ref: 'receipt-1' })).status, 200)
+
+    const logPath = join(dir, 'refusals.log')
+    mkdirSync(logPath)
+    const first = await getGrant(base, id, hash)
+    assert.equal(first.status, 409)
+    assert.equal(first.body.state, 'already_consumed')
+    rmdirSync(logPath)
+
+    for (let poll = 0; poll < 3; poll += 1) assert.equal((await getGrant(base, id, hash)).status, 409)
+    await store.outbox.drain(new Date(Date.now() + 60_000))
+    await store.outbox.drain(new Date(Date.now() + 120_000))
+
+    const rows = store.refusals().filter((line) => line.source === 'grant')
+    assert.equal(rows.length, 1)
+    const lines = logLines(dir).filter((line) => line.source === 'grant')
+    assert.equal(lines.length, 1)
+    assert.equal(lines[0]?.code, 'ALREADY_CONSUMED')
+    assert.equal(lines[0]?.request_id, id)
+  })
+})
+
+test('TC21 a read error after a record answers 503 and writes no line', async (t) => {
+  await withServer(t, async ({ store, base, dir }) => {
+    const terms = USDC(7_800_000_000)
+    const hash = termsHash(terms)
+    const id = create(store, terms).requestId
+    grant(store, id, hash)
+    assert.equal((await consume(base, id, { grant_id: GRANT_1, terms_hash: hash, receipt_ref: 'receipt-1' })).status, 200)
+
+    const realGrants = store.grants.bind(store)
+    store.grants = () => {
+      throw new Error('store down on a detail read')
+    }
+    const failed = await getGrant(base, id, hash)
+    assert.deepEqual(failed, { status: 503, body: { state: 'unavailable' } })
+    assert.equal(store.refusals().filter((line) => line.source === 'grant').length, 0)
+    assert.equal(logLines(dir).filter((line) => line.source === 'grant').length, 0)
+
+    // The next poll answers and writes its one line.
+    store.grants = realGrants
+    const next = await getGrant(base, id, hash)
+    assert.equal(next.status, 409)
+    assert.equal(logLines(dir).filter((line) => line.source === 'grant').length, 1)
+  })
+})
+
+test('W5 a dot segment anywhere in the path answers 400', async (t) => {
+  await withServer(t, async ({ store, port, dir }) => {
+    const terms = USDC(7_800_000_000)
+    const hash = termsHash(terms)
+    const id = create(store, terms).requestId
+    grant(store, id, hash)
+    const body = JSON.stringify({ grant_id: GRANT_1, terms_hash: hash, receipt_ref: 'receipt-1' })
+    const cases: [string, string, string | undefined][] = [
+      ['GET', `/api/x/../requests/${id}/grant?terms_hash=${hash}`, undefined],
+      ['GET', `/api/requests/../requests/${id}/grant?terms_hash=${hash}`, undefined],
+      ['GET', `/api/requests/${id}/x/../grant?terms_hash=${hash}`, undefined],
+      ['GET', `/api/requests/${id}/grant/..?terms_hash=${hash}`, undefined],
+      ['GET', `/api/requests/${id}/grant/.?terms_hash=${hash}`, undefined],
+      ['GET', `/api/requests/${id}/./grant?terms_hash=${hash}`, undefined],
+      ['GET', `/api/%2E%2e/requests/${id}/grant?terms_hash=${hash}`, undefined],
+      ['POST', `/api/x/../requests/${id}/consume`, body],
+      ['POST', `/api/requests/${id}/consume/..`, body],
+      ['POST', `/api/requests/${id}/x/../consume`, body],
+    ]
+    for (const [method, path, requestBody] of cases) {
+      const got = await rawRequest(port, method, path, requestBody)
+      assert.deepEqual({ method, path, ...got }, { method, path, status: 400, body: { state: 'bad_request' } })
+    }
+    // Nothing was consumed and nothing was logged.
+    assert.equal(store.grants(id)[0]?.consumed_at, null)
+    assert.equal(logLines(dir).length, 0)
+  })
+})
+
+test('W5 an absolute-form target is matched by its path', async (t) => {
+  await withServer(t, async ({ store, port }) => {
+    const terms = USDC(7_800_000_000)
+    const hash = termsHash(terms)
+    const id = create(store, terms).requestId
+    grant(store, id, hash)
+    const origin = `http://127.0.0.1:${port}`
+
+    const granted = await rawRequest(port, 'GET', `${origin}/api/requests/${id}/grant?terms_hash=${hash}`)
+    assert.equal(granted.status, 200)
+    assert.equal(granted.body.state, 'granted')
+    assert.equal(granted.body.grant_id, GRANT_1)
+
+    const dotted = await rawRequest(port, 'GET', `${origin}/api/x/../requests/${id}/grant?terms_hash=${hash}`)
+    assert.deepEqual(dotted, { status: 400, body: { state: 'bad_request' } })
+
+    const body = JSON.stringify({ grant_id: GRANT_1, terms_hash: hash, receipt_ref: 'receipt-1' })
+    const consumed = await rawRequest(port, 'POST', `${origin}/api/requests/${id}/consume`, body)
+    assert.equal(consumed.status, 200)
+    assert.equal(consumed.body.state, 'consumed')
   })
 })
