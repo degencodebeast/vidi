@@ -20,11 +20,15 @@ export type LensCard = {
 /** L5: present on a card while the amend that voided its approval is the newest change. */
 export type LensVoided = { amount_old_display: string; amount_new_display: string; delta_display: string }
 
-/** `heard` (L2): the last voice command. `none` is L8, which a later screen set draws. */
+/** `heard` (L2): the last voice command. `none` is L8: heard, nothing decided. */
 export type LensHeard = { text: string; delay_ms: number; action: 'approve' | 'hold' | 'none' }
 
-/** The result screens this build draws. `refused` (L6) and `pair_locked` (L9) are read as no event. */
+/** L6: a refusal with the codes the lens draws. `fields` holds only text; a missing field draws a shorter line. */
+export type LensRefused = { kind: 'refused'; request_id?: number; code: string; fields: Record<string, string> }
+
+/** The result screens this build draws. `pair_locked` (L9) and a `refused` code the lens does not draw are read as no event. */
 export type LensEvent =
+  | LensRefused
   | { kind: 'approve_failed'; request_id: number }
   | { kind: 'approved'; request_id: number; amount_display: string; payee: string; decided_at_display: string; queue_count: number }
   | { kind: 'held' | 'held_before_spend'; request_id: number; amount_display: string; payee: string; decided_at_display: string }
@@ -92,7 +96,23 @@ function eventFrom(v: unknown): LensEvent | null | 'bad' {
     if (v.kind !== 'approved') return { kind: v.kind, request_id, amount_display, payee, decided_at_display }
     return typeof queue_count === 'number' ? { kind: 'approved', request_id, amount_display, payee, decided_at_display, queue_count } : 'bad'
   }
+  if (v.kind === 'refused') return refusedFrom(v)
   return null
+}
+
+/** The refusal codes the lens draws (L6). Any other code is read as no event. */
+const L6_CODES = ['OVER_CAP', 'NOT_APPROVER', 'ALREADY_DECIDED', 'STALE_TERMS', 'ALREADY_CONSUMED', 'VOIDED_AFTER_EDIT', 'HELD_AFTER_APPROVAL', 'APPROVE_BUSY']
+
+function refusedFrom(v: Record<string, unknown>): LensRefused | null | 'bad' {
+  const { code, fields, request_id } = v
+  if (!isText(code) || !isObject(fields) || (request_id !== undefined && typeof request_id !== 'number')) return 'bad'
+  const text: Record<string, string> = {}
+  for (const [key, value] of Object.entries(fields)) {
+    if (!isText(value)) return 'bad'
+    text[key] = value
+  }
+  if (!L6_CODES.includes(code)) return null
+  return request_id === undefined ? { kind: 'refused', code, fields: text } : { kind: 'refused', request_id, code, fields: text }
 }
 
 function isLastDecision(v: unknown): v is LensLastDecision {
@@ -152,14 +172,53 @@ export function lastLineText(last: LensLastDecision | null): string {
 export const RESULT_HELP = 'tap approve . say "hold"'
 export const APPROVE_FAILED_TEXT = 'Not approved. Try again.'
 
-/** L2: the last voice command and its measured delay, for the status line. `none` is not drawn here. */
+/** L8: the help line under a heard word that decided nothing. */
+export const L8_HELP = 'Say it again, or tap.'
+
+/** L2: the last voice command and its measured delay, for the status line. L8 (`none`): the word as heard and a question mark; the line stays within 40 characters. */
 export function heardText(heard: LensHeard | null): string {
-  return heard === null || heard.action === 'none' ? '' : `Heard: ${heard.text} (${heard.delay_ms} ms)`
+  if (heard === null) return ''
+  if (heard.action !== 'none') return `Heard: ${heard.text} (${heard.delay_ms} ms)`
+  const said = heard.text.trim()
+  if (said === '') return 'Heard: nothing clear'
+  return `Heard: "${said.length > 26 ? `${said.slice(0, 23).trimEnd()}...` : said}" ?`
+}
+
+/** L6 banner and body for a refusal code. A field the backend did not send draws a shorter line, never a made-up one. */
+function refusedCopy(event: LensRefused): { banner: string; body: string } {
+  const { fields, request_id } = event
+  const id = request_id === undefined ? 'This request' : `#${request_id}`
+  switch (event.code) {
+    case 'OVER_CAP':
+      return {
+        banner: 'REFUSED: over cap.',
+        body: fields.amount_display !== undefined && fields.cap_display !== undefined ? `${fields.amount_display} > cap ${fields.cap_display}.` : 'The amount is over the cap.',
+      }
+    case 'NOT_APPROVER':
+      return { banner: 'REFUSED: not the paired lens.', body: 'Only the paired lens can approve.' }
+    case 'ALREADY_DECIDED': {
+      if (request_id === undefined || fields.state === undefined) return { banner: 'REFUSED: already decided.', body: 'This request is already decided.' }
+      const by = fields.decided_by === undefined ? '' : ` by ${fields.decided_by}`
+      const at = fields.decided_at_display === undefined ? '' : ` ${fields.decided_at_display}`
+      return { banner: 'REFUSED: already decided.', body: `${id} ${fields.state}${by}${at}.` }
+    }
+    case 'STALE_TERMS':
+      return { banner: 'REFUSED: the terms changed.', body: 'Showing the new terms.' }
+    case 'ALREADY_CONSUMED':
+      return { banner: 'REFUSED: already spent.', body: `${id} was spent once.` }
+    case 'VOIDED_AFTER_EDIT':
+      return { banner: 'REFUSED: approval void.', body: 'The terms changed after approval.' }
+    case 'HELD_AFTER_APPROVAL':
+      return { banner: 'REFUSED: held before the spend.', body: 'The approver held this request.' }
+    default:
+      return { banner: 'REFUSED: busy.', body: 'Finish the current approve first.' }
+  }
 }
 
 /** L3, L4, L4a: banner and body of a result screen. They read only the event's own fields: the request has left the queue. */
 export function eventCopy(event: LensEvent): { banner: string; body: string; bannerColor: number; bodyColor: number } | null {
   if (event.kind === 'approve_failed') return null
+  if (event.kind === 'refused') return { ...refusedCopy(event), bannerColor: 4, bodyColor: 3 }
   const terms = `${event.amount_display} to ${event.payee}`
   if (event.kind === 'approved') {
     return { banner: `APPROVED ${event.decided_at_display}`, body: `${terms}\nPosted in the thread. ${event.queue_count} pending.`, bannerColor: 4, bodyColor: 3 }

@@ -11,7 +11,8 @@ A change in the backend (a new request, a decision, a restart) while the lens is
 The lens screens, each named by its code. Lens copy is checked as unit tests on the lens copy:
 
 - L0 idle: unit test on the lens copy, `app/test/lensCopy.test.ts`: `L0 banner reads GLANCEGATE test data`
-- L8 no voice command heard: unit test on the lens copy, `app/test/resultScreens.test.ts`: `L2 heard: it shows under a result screen too, and a heard "none" draws no status line here`. This build draws no L8 text; the test checks that `none` draws nothing.
+- L8 heard, not acted: unit test on the lens copy, `app/test/resultScreens.test.ts`: `L8 heard approve draws: the word, a question mark, and "Say it again, or tap." and the card stays`. The status line reads `Heard: "a prove" ?` and the help line reads `Say it again, or tap.`.
+- L6 refused: unit tests on the lens copy, `app/test/resultScreens.test.ts`, named `L6 <CODE> ...`.
 - L10 not paired: unit test on the lens copy, `app/test/screens.test.ts`: `L10 not paired: the lens shows how to pair and draws no card`
 - L11 backend down: unit test on the lens copy, `app/test/screens.test.ts`: `L11 backend down: no stale request stays on the screen`
 

@@ -4,7 +4,7 @@ import { buildLensView } from '../../backend/src/lensView.ts'
 import { DecisionStore } from '../../backend/src/store.ts'
 import { termsHash, type Terms } from '../../backend/src/terms.ts'
 import { lensViewFrom, type LensState } from '../src/lensCopy.ts'
-import { screenFor, type Screen } from '../src/screens.ts'
+import { screenFor, shownCard, type Screen } from '../src/screens.ts'
 
 const HASH = 'a'.repeat(64)
 
@@ -46,14 +46,12 @@ test('L2 heard: the command and its measured delay sit on the status line of the
   assert.equal(hold.status.text, 'Heard: hold (388 ms)')
 })
 
-test('L2 heard: it shows under a result screen too, and a heard "none" draws no status line here', () => {
+test('L2 heard: it shows under a result screen too', () => {
   const heard = { text: 'hold', delay_ms: 510, action: 'hold', expires_at: 't' }
   const held = { kind: 'held', request_id: 13, amount_display: '2,150 USDC', payee: 'Test Vendor C', decided_at_display: '14:33' }
   const s = screenFor(stateOf(body([], { heard, last_event: held })), 0)
   assert.equal(s.banner.text, 'HELD 14:33')
   assert.equal(s.status.text, 'Heard: hold (510 ms)')
-  const none = screenFor(stateOf(body([card()], { heard: { text: 'a prove', delay_ms: 300, action: 'none', expires_at: 't' } })), 0)
-  assert.equal(none.status.text, '')
 })
 
 test('L3 approved: banner with the time, the terms, and the queue left', () => {
@@ -160,8 +158,114 @@ test('§8 last_event: a malformed result screen is a bad answer; kinds this scre
   assert.equal(lensViewFrom(body([], { last_event: { kind: 'held', request_id: '1', amount_display: 'x', payee: 'y', decided_at_display: 'z' } })), null)
   assert.equal(lensViewFrom(body([], { heard: { text: 'x' } })), null)
   assert.equal(lensViewFrom(body([card({ voided: { amount_old_display: '1' } })])), null)
-  const refused = { kind: 'refused', request_id: 1, code: 'OVER_CAP', copy_key: 'over_cap', fields: {} }
+  const refused = { kind: 'refused', request_id: 1, code: 'BAD_SIGNATURE', copy_key: 'bad_signature', fields: {} }
   assert.equal(screenFor(stateOf(body([], { last_event: refused })), 0).body.text, '0 pending.')
+  assert.equal(lensViewFrom(body([], { last_event: { kind: 'refused', code: 'OVER_CAP', copy_key: 'over_cap', fields: 'x' } })), null)
+  assert.equal(lensViewFrom(body([], { last_event: { kind: 'refused', code: 7, copy_key: 'x', fields: {} } })), null)
+})
+
+const refusedEvent = (code: string, fields: Record<string, string> = {}, request_id: number | undefined = 12) =>
+  ({ kind: 'refused', ...(request_id === undefined ? {} : { request_id }), code, copy_key: code.toLowerCase(), fields })
+const refusedScreen = (code: string, fields: Record<string, string> = {}, cards: unknown[] = []) =>
+  screenFor(stateOf(body(cards, { last_event: refusedEvent(code, fields) })), 0)
+
+test('L6 OVER_CAP: the amount against the cap', () => {
+  const s = refusedScreen('OVER_CAP', { amount_display: '24,000 USDC', cap_display: '10,000 USDC' })
+  assert.deepEqual([s.banner.text, s.banner.color, s.body.text, s.body.color], ['REFUSED: over cap.', 4, '24,000 USDC > cap 10,000 USDC.', 3])
+  assert.equal(s.help.text, '')
+  assert.equal(refusedScreen('OVER_CAP').body.text, 'The amount is over the cap.')
+})
+
+test('L6 NOT_APPROVER: only the paired lens can approve', () => {
+  const s = refusedScreen('NOT_APPROVER')
+  assert.deepEqual([s.banner.text, s.body.text], ['REFUSED: not the paired lens.', 'Only the paired lens can approve.'])
+})
+
+test('L6 ALREADY_DECIDED: the request, its state, who decided and when', () => {
+  const s = refusedScreen('ALREADY_DECIDED', { state: 'approved', decided_by: 'Magic', decided_at_display: '14:32' })
+  assert.deepEqual([s.banner.text, s.body.text], ['REFUSED: already decided.', '#12 approved by Magic 14:32.'])
+  assert.equal(refusedScreen('ALREADY_DECIDED', { state: 'held', decided_at_display: '14:40' }).body.text, '#12 held 14:40.')
+  assert.equal(refusedScreen('ALREADY_DECIDED', { state: 'refused' }).body.text, '#12 refused.')
+  assert.equal(screenFor(stateOf(body([], { last_event: refusedEvent('ALREADY_DECIDED', {}, undefined) })), 0).body.text, 'This request is already decided.')
+})
+
+test('L6 STALE_TERMS: the terms changed, and the new terms are shown', () => {
+  const s = refusedScreen('STALE_TERMS')
+  assert.deepEqual([s.banner.text, s.body.text], ['REFUSED: the terms changed.', 'Showing the new terms.'])
+})
+
+test('L6 ALREADY_CONSUMED: the grant was spent once', () => {
+  const s = refusedScreen('ALREADY_CONSUMED')
+  assert.deepEqual([s.banner.text, s.body.text], ['REFUSED: already spent.', '#12 was spent once.'])
+})
+
+test('L6 VOIDED_AFTER_EDIT and HELD_AFTER_APPROVAL: the two grant codes', () => {
+  const voided = refusedScreen('VOIDED_AFTER_EDIT')
+  assert.deepEqual([voided.banner.text, voided.body.text], ['REFUSED: approval void.', 'The terms changed after approval.'])
+  const held = refusedScreen('HELD_AFTER_APPROVAL')
+  assert.deepEqual([held.banner.text, held.body.text], ['REFUSED: held before the spend.', 'The approver held this request.'])
+})
+
+test('L6 APPROVE_BUSY: finish the current approve first', () => {
+  const s = refusedScreen('APPROVE_BUSY')
+  assert.deepEqual([s.banner.text, s.body.text], ['REFUSED: busy.', 'Finish the current approve first.'])
+})
+
+test('L6 brightness and limits: banner 4, body 3, no help, every line within 40 characters, and no gesture target', () => {
+  const cases: Array<[string, Record<string, string>]> = [
+    ['OVER_CAP', { amount_display: '24,000 USDC', cap_display: '10,000 USDC' }], ['NOT_APPROVER', {}],
+    ['ALREADY_DECIDED', { state: 'approved', decided_by: 'Magic', decided_at_display: '14:32' }], ['STALE_TERMS', {}],
+    ['ALREADY_CONSUMED', {}], ['VOIDED_AFTER_EDIT', {}], ['HELD_AFTER_APPROVAL', {}], ['APPROVE_BUSY', {}],
+  ]
+  for (const [code, fields] of cases) {
+    const state = stateOf(body([card()], { last_event: refusedEvent(code, fields) }))
+    const s = screenFor(state, 0)
+    assert.equal(s.banner.color, 4, code)
+    assert.equal(s.body.color, 3, code)
+    assert.equal(s.help.text, '', code)
+    assert.ok(everyText(s).split('\n').every(line => line.length <= 40), code)
+    assert.equal(shownCard(state, 0), null, code)
+  }
+})
+
+test('L6 the real backend: a stale lens approve draws the terms-changed screen', () => {
+  const store = new DecisionStore(':memory:')
+  const id = create(store, VENDOR_C)
+  store.lensDecision({ requestId: id, action: 'approve', termsHash: 'b'.repeat(64), approver: true, actor: '11', actorName: 'Magic', now: at(5) })
+  const view = buildLensView({ store, paired: true, now: at(6) })
+  const s = screenFor(stateOf(JSON.parse(JSON.stringify(view))), 0)
+  assert.deepEqual([s.banner.text, s.body.text], ['REFUSED: the terms changed.', 'Showing the new terms.'])
+})
+
+test('L8 heard approve draws: the word, a question mark, and "Say it again, or tap." and the card stays', () => {
+  const heard = { text: 'approve', delay_ms: 300, action: 'none', expires_at: 't' }
+  const state = stateOf(body([card()], { heard }))
+  const s = screenFor(state, 0)
+  assert.deepEqual([s.status.text, s.status.color, s.help.text, s.help.color], ['Heard: "approve" ?', 3, 'Say it again, or tap.', 2])
+  assert.match(s.body.text, /2,150 USDC/)
+  assert.notEqual(shownCard(state, 0), null)
+})
+
+test('L8 heard unclear words: the text as heard, with no delay', () => {
+  const s = screenFor(stateOf(body([card()], { heard: { text: 'a prove', delay_ms: 300, action: 'none', expires_at: 't' } })), 0)
+  assert.equal(s.status.text, 'Heard: "a prove" ?')
+  assert.doesNotMatch(everyText(s), /ms\)/)
+})
+
+test('L8 heard nothing clear, and a long phrase stays within 40 characters', () => {
+  const none = (text: string) => screenFor(stateOf(body([card()], { heard: { text, delay_ms: 300, action: 'none', expires_at: 't' } })), 0)
+  assert.equal(none('  ').status.text, 'Heard: nothing clear')
+  const long = none('please approve this payment right now because I said so').status.text
+  assert.ok(long.length <= 40)
+  assert.match(long, /^Heard: "please approve .*\.\.\." \?$/)
+})
+
+test('L8 under a result screen the result wins and the heard line is not drawn', () => {
+  const held = { kind: 'held', request_id: 13, amount_display: '2,150 USDC', payee: 'Test Vendor C', decided_at_display: '14:33' }
+  const s = screenFor(stateOf(body([], { last_event: held, heard: { text: 'a prove', delay_ms: 300, action: 'none', expires_at: 't' } })), 0)
+  assert.equal(s.banner.text, 'HELD 14:33')
+  assert.equal(s.status.text, '')
+  assert.equal(s.help.text, '')
 })
 
 test('TC44 window null: no confirming screen, and no screen text names a cancel window, 2s or voice approve', () => {
