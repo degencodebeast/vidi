@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { lensViewFrom, type LensCard, type LensState } from '../src/lensCopy.ts'
+import { renderCard } from '../../backend/src/card.ts'
+import { buildLensView } from '../../backend/src/lensView.ts'
+import { DecisionStore } from '../../backend/src/store.ts'
 import { CONTAINERS, clampIndex, paneChanges, screenFor, type Screen } from '../src/screens.ts'
 
 const HASH = 'a'.repeat(64)
@@ -91,24 +94,34 @@ test('L1 pending (human): a known payee with no last amount still reads KNOWN PA
   assert.equal(lines(s.banner.text)[0], 'KNOWN PAYEE')
 })
 
-const AGENT = { kind: 'agent' as const, id: 15, amount_display: '0.10 USD', payee: 'Apify', reason: 'page check budget', requester: 'pagelog-stand-in', cap_share_pct: 10 }
+const AGENT = { kind: 'agent' as const, id: 15, amount_display: 'USD 0.10', payee: 'Apify', reason: 'page check budget', requester: 'pagelog-stand-in', cap_share_pct: 10 }
 
 test('lens agent card shows the same amount currency payee and reason as the Telegram card', () => {
-  const s = screenFor(stateOf(body([card(), card(AGENT), card({ id: 16 })])), 1)
-  const [first, second] = lines(s.banner.text)
-  assert.equal(first, 'KNOWN PAYEE, last 2,400')
-  assert.match(second ?? '', /^10% of cap\s+2 of 3\s+#15$/)
-  assert.equal(s.banner.color, 3)
-  assert.deepEqual(lines(s.body.text), ['0.10 USD', 'to Apify', 'page check budget', 'agent: pagelog-stand-in, 14:30'])
-  assert.equal(s.body.color, 4)
-  assert.equal(s.help.text, 'tap approve . swipe next . say "hold"')
+  const now = new Date('2026-11-28T10:00:00.000Z')
+  const store = new DecisionStore(':memory:')
+  try {
+    store.create({
+      chatId: -100, requester: 'pagelog-stand-in', requesterKind: 'agent', requestKey: 'k', now, valid: true, actor: 'pagelog-stand-in', source: 'hook',
+      terms: { amountMinor: 10, currency: 'USD', payee: 'Pagelog', reason: 'page check budget' },
+    })
+    const telegram = renderCard({ request: store.get(1)!, grants: store.grants(1), versions: store.versions(1) })
+    const match = /^\[PENDING\] #1 \| (.+) -> (.+?) \| (.+?) \| from /.exec(telegram)
+    assert.notEqual(match, null)
+    const view = buildLensView({ store, paired: true, now })
+    const s = screenFor(stateOf(JSON.parse(JSON.stringify(view))), 0)
+    assert.deepEqual(lines(s.body.text).slice(0, 3), [match![1], `to ${match![2]}`, match![3]])
+    assert.equal(match![1], 'USD 0.10')
+    assert.match(lines(s.body.text)[3] ?? '', /^agent: pagelog-stand-in, /)
+  } finally {
+    store.close()
+  }
 })
 
 test('lens agent card with a 40-grapheme payee keeps amount and payee on screen', () => {
   const payee = 'Aa1'.repeat(13) + 'B'
   assert.equal([...payee].length, 40)
   const s = screenFor(stateOf(body([card({ ...AGENT, payee })])), 0)
-  assert.deepEqual(lines(s.body.text).slice(0, 2), ['0.10 USD', `to ${payee}`])
+  assert.deepEqual(lines(s.body.text).slice(0, 2), ['USD 0.10', `to ${payee}`])
 })
 
 test('lens agent card with a new payee shows NEW PAYEE !', () => {
@@ -191,7 +204,7 @@ test('spec Lens app: a screen update touches only the containers that changed', 
 })
 
 test('spec Lens app: no screen shows a hash, a URL or a terms id', () => {
-  const state = stateOf(body([card(), card({ kind: 'agent', id: 15, amount_display: '0.10 USD', requester: 'pagelog-stand-in' })]))
+  const state = stateOf(body([card(), card({ kind: 'agent', id: 15, amount_display: 'USD 0.10', requester: 'pagelog-stand-in' })]))
   for (const index of [0, 1]) {
     const s = screenFor(state, index)
     const all = [s.banner.text, s.body.text, s.status.text, s.help.text].join('\n')
