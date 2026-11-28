@@ -24,22 +24,26 @@ export type OutboxLogAppender = (record: OutboxRefusalLine) => void
 export type OutboxOptions = {
   telegram?: OutboxTelegram
   appendLog?: OutboxLogAppender
-  /** A send that does not settle in this time is an unknown result (TC23). Default 10 s. */
+  /**
+   * A send that does not settle in this time is an unknown result (TC23). Default 45 s, above the
+   * Telegram client's 40 s fetch abort, so the client gives up first and at most one fetch runs
+   * for an item at a time. A shorter value lets a slow send that still succeeds go out twice.
+   */
   sendTimeoutMs?: number
   /**
-   * Milliseconds now (default `Date.now`). A drain without a `now` reads it, and every pass reads
-   * it again after each send, so a retry wait counts from when the failure is known, not from
-   * when the pass began. Tests pass a fake clock.
+   * Milliseconds now (default `Date.now`). Every done, failed and retry time comes from this clock,
+   * read when the result is known, so a retry wait counts from the failure. A drain without a
+   * `now` also reads it to pick the due rows. Tests pass a fake clock.
    */
   clock?: () => number
 }
 
-const DEFAULT_SEND_TIMEOUT_MS = 10_000
+const DEFAULT_SEND_TIMEOUT_MS = 45_000
 
 /**
  * Race one send against a timer. A hung send must not block later rows or later drains; the
- * timeout throws with no status, so it is an unknown result and is retried with backoff. A send
- * that settles late may still reach Telegram: a duplicate reply is accepted, a lost one is not.
+ * timeout throws with no status, so it is an unknown result and is retried with backoff. The
+ * default sits above the client's fetch abort, so the fetch has ended before a retry starts.
  */
 async function withTimeout<T>(send: Promise<T>, timeoutMs: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -323,13 +327,14 @@ export class Outbox {
    * One pass. The local log is written synchronously, so a caller right after a commit sees its
    * line. Telegram rows are sent on a chained pass: a caller that arrives while a pass is running
    * waits for it and then runs its own, so a row committed during a send is not skipped and no two
-   * passes send the same row.
+   * passes send the same row. `now` (default the clock) only picks which rows are due; every
+   * done, failed and retry time is read from the clock.
    */
   drain(now: Date = new Date(this.#clock())): Promise<OutboxDrainResult> {
-    // `now` picks the due rows. The time a row is marked is `now` plus the clock time that passed
-    // since this call, which includes any wait behind an earlier pass and each send before it.
-    const calledAt = this.#clock()
-    const at = (): Date => new Date(now.getTime() + Math.max(0, this.#clock() - calledAt))
+    // `now` only picks the due rows. A caller's `now` can lag the clock (intake passes the
+    // Telegram message time), so every mark reads the clock instead: a 429 wait or a backoff wait
+    // then counts from when the answer came, whatever `now` the caller passed.
+    const at = (): Date => new Date(this.#clock())
     let refusals: OutboxDrainResult
     try {
       refusals = this.#drainRefusals(now, at)

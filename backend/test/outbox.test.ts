@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { Outbox, type OutboxRefusalLine, type OutboxTelegram } from '../src/outbox.ts'
 import { DecisionStore } from '../src/store.ts'
-import { TelegramApiError } from '../src/telegram.ts'
+import { TelegramApiError, TelegramClient } from '../src/telegram.ts'
 import type { Terms } from '../src/terms.ts'
 
 const GROUP = -100
@@ -379,6 +379,15 @@ test('TC23 a timeout is retried and the reply is sent once the send succeeds', a
 })
 
 test('TC23 a hung send times out and later items still go out', async () => {
+  // The default 45 s send timeout, on fake timers.
+  mock.timers.reset()
+  mock.timers.enable({ apis: ['setTimeout', 'Date'], now: T0 })
+  const drainAfterTimeout = async (now?: Date): Promise<void> => {
+    const pass = outbox.drain(now)
+    await settle()
+    mock.timers.tick(45_000)
+    await pass
+  }
   const db = new DatabaseSync(':memory:')
   const sent: string[] = []
   let hang = true
@@ -392,11 +401,11 @@ test('TC23 a hung send times out and later items still go out', async () => {
       return {}
     },
   }
-  const outbox = new Outbox(db, { telegram: port, sendTimeoutMs: 20 })
+  const outbox = new Outbox(db, { telegram: port })
   const first = outbox.enqueue({ kind: 'telegram_send', chatId: GROUP, text: 'first' }, T0)
   outbox.enqueue({ kind: 'telegram_send', chatId: GROUP, text: 'second' }, T0)
 
-  await outbox.drain(T0)
+  await drainAfterTimeout(T0)
   assert.deepEqual(sent, ['second'])
   assert.equal(outbox.status(first), 'pending')
   assert.equal(outbox.attempts(first), 1, 'a timeout is an unknown result')
@@ -407,7 +416,8 @@ test('TC23 a hung send times out and later items still go out', async () => {
   assert.deepEqual(sent, ['second', 'third'], 'a later drain is not blocked')
 
   hang = false
-  await outbox.drain(T1)
+  mock.timers.tick(1_000)
+  await outbox.drain()
   assert.deepEqual(sent, ['second', 'third', 'first'])
   assert.equal(outbox.status(first), 'done')
   db.close()
@@ -518,16 +528,16 @@ test('TC23 429 waits for retry_after counted from the answer', async () => {
 })
 
 test('TC23 each unknown-result wait counts from the failure', async () => {
-  // Each try hangs until the 10 s send timeout. The sender polls every second.
+  // Each try hangs until the 45 s send timeout. The sender polls every second.
   let clock = T0.getTime()
   const starts: number[] = []
   const failures: number[] = []
   const port: OutboxTelegram = {
     async sendMessage() {
       starts.push(clock)
-      clock += 10_000
+      clock += 45_000
       failures.push(clock)
-      throw new Error('telegram send timed out after 10000 ms')
+      throw new Error('telegram send timed out after 45000 ms')
     },
     async editMessageText() {
       return {}
@@ -537,7 +547,7 @@ test('TC23 each unknown-result wait counts from the failure', async () => {
   const outbox = new Outbox(db, { telegram: port, clock: () => clock })
   const id = outbox.enqueue({ kind: 'telegram_send', chatId: GROUP, text: 'HELD #1', replyToMessageId: 5 }, T0)
 
-  const end = T0.getTime() + 15 * 60_000
+  const end = T0.getTime() + 20 * 60_000
   while (clock < end && outbox.status(id) === 'pending') {
     await outbox.drain()
     clock += 1_000
@@ -548,5 +558,89 @@ test('TC23 each unknown-result wait counts from the failure', async () => {
   assert.equal(outbox.attempts(id), 10)
   const waits = starts.slice(1).map((start, index) => (start - (failures[index] ?? 0)) / 1_000)
   assert.deepEqual(waits, [1, 2, 4, 8, 16, 32, 60, 60, 60])
+  db.close()
+})
+
+/** Let chained promises and fake-timer callbacks settle. */
+async function settle(): Promise<void> {
+  for (let i = 0; i < 20; i += 1) await new Promise<void>((resolve) => setImmediate(resolve))
+}
+
+test('TC23 a lagging drain now still waits for retry_after', async () => {
+  // Intake passes the Telegram message time as the transaction `now`, which can lag the clock by
+  // up to 60 s. That `now` only picks due rows: the 429 wait counts from the clock.
+  mock.timers.reset()
+  mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: T0 })
+  const sends: number[] = []
+  const realFetch = globalThis.fetch
+  globalThis.fetch = (async () => {
+    sends.push((Date.now() - T0.getTime()) / 1_000)
+    if (sends.length === 1) {
+      return new Response(
+        JSON.stringify({
+          ok: false,
+          error_code: 429,
+          description: 'Too Many Requests: retry after 30',
+          parameters: { retry_after: 30 },
+        }),
+        { status: 429 },
+      )
+    }
+    return new Response(JSON.stringify({ ok: true, result: { message_id: 7 } }), { status: 200 })
+  }) as typeof fetch
+  const client = new TelegramClient('TEST_TOKEN')
+  const port: OutboxTelegram = {
+    sendMessage: (input) => client.sendMessage(input),
+    async editMessageText() {
+      return {}
+    },
+  }
+  const store = new DecisionStore(':memory:', { outbox: { telegram: port } })
+  const stop = store.outbox.start()
+  try {
+    await settle()
+    const lagging = new Date(T0.getTime() - 60_000)
+    store.runUpdate({ updateId: 1, now: lagging, outbox: [{ kind: 'telegram_send', chatId: GROUP, text: 'HELD #1' }] }, () => null)
+    await settle()
+    for (let second = 1; second <= 40 && sends.length < 2; second += 1) {
+      mock.timers.tick(1_000)
+      await settle()
+    }
+    assert.deepEqual(sends, [0, 30], 'the retry goes out 30 s after the 429 answer')
+  } finally {
+    stop()
+    globalThis.fetch = realFetch
+    store.close()
+  }
+})
+
+test('TC23 a send that answers at 15 s is sent once', async () => {
+  // The outbox timeout is above the client abort, so a slow send is never retried while it runs.
+  mock.timers.reset()
+  mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: T0 })
+  let calls = 0
+  const port: OutboxTelegram = {
+    sendMessage() {
+      calls += 1
+      return new Promise((resolve) => setTimeout(() => resolve({ messageId: 7 }), 15_000))
+    },
+    async editMessageText() {
+      return {}
+    },
+  }
+  const db = new DatabaseSync(':memory:')
+  const outbox = new Outbox(db, { telegram: port })
+  const id = outbox.enqueue({ kind: 'telegram_send', chatId: GROUP, text: 'HELD #1', replyToMessageId: 5 }, T0)
+
+  const first = outbox.drain()
+  for (let second = 1; second <= 60; second += 1) {
+    mock.timers.tick(1_000)
+    await settle()
+    void outbox.drain()
+  }
+  await first
+  await settle()
+  assert.equal(calls, 1, 'one send, no retry while it runs')
+  assert.equal(outbox.status(id), 'done')
   db.close()
 })
