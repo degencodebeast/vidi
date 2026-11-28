@@ -232,6 +232,7 @@ test('§9 refusal codes: every code has its contract HTTP status and log shape',
     'VOIDED_AFTER_EDIT',
     'HELD_AFTER_APPROVAL',
     'NOTE_NOT_ALLOWED',
+    'TRANSFER_MISMATCH',
   ])
   assert.deepEqual(REFUSAL_HTTP_STATUS, {
     OVER_CAP: 422,
@@ -250,6 +251,7 @@ test('§9 refusal codes: every code has its contract HTTP status and log shape',
     VOIDED_AFTER_EDIT: 409,
     HELD_AFTER_APPROVAL: 409,
     NOTE_NOT_ALLOWED: 409,
+    TRANSFER_MISMATCH: 409,
   })
 
   const refusal = {

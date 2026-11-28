@@ -143,6 +143,17 @@ type RefusalRow = {
   source: string
 }
 
+/** §9 TC83: a transfer note whose chain check has not ended, with its grant's approved terms. */
+export type PendingTransferNote = {
+  grantId: string
+  requestId: number
+  txHash: string
+  amountMinor: number
+  currency: Currency
+  /** The grant's consume time (TC83b): a transfer in a block well before it is no match. */
+  consumedAt: Date
+}
+
 export type DecisionStoreOptions = {
   /** `refusals.log` (§9). Without it the refusal rows stay in SQLite only. */
   refusalsPath?: string | null
@@ -655,6 +666,24 @@ export class DecisionStore {
       tx_hash TEXT NOT NULL UNIQUE,
       noted_at TEXT NOT NULL
     )`)
+    // §9 TC83: the one thread line of a note is posted after the chain check; NULL means the check
+    // has not ended. A note made before this column already has its line. The column and the
+    // marks go in one transaction: a stop between them would leave an old note pending, and the
+    // next start would post a second line for its grant.
+    const noteColumns = new Set(
+      (this.#db.prepare('PRAGMA table_info(transfer_notes)').all() as { name: string }[]).map((column) => column.name),
+    )
+    if (!noteColumns.has('line_at')) {
+      this.#db.exec('BEGIN IMMEDIATE')
+      try {
+        this.#db.exec('ALTER TABLE transfer_notes ADD COLUMN line_at TEXT')
+        this.#db.exec('UPDATE transfer_notes SET line_at = noted_at')
+        this.#db.exec('COMMIT')
+      } catch (error) {
+        this.#db.exec('ROLLBACK')
+        throw error
+      }
+    }
     // TC33: a `grant` line written before the grant_id column names its grant by hash only. Give it
     // the latest grant for that request and hash issued at or before the line, the grant the
     // answer was about, so the first poll after the upgrade does not log that grant again. Lines
@@ -1414,8 +1443,9 @@ export class DecisionStore {
   /**
    * §9 TC72: one spender note for a consumed grant of this request. In one transaction: the grant
    * must be of `requestId` and consumed, the grant must have no note yet, and the tx hash must not
-   * name another grant. Then the note row and `post`'s thread reply commit together. Anything else
-   * is NOTE_NOT_ALLOWED, with its row and line. Reads grants; never writes one.
+   * name another grant. Then the note row and `post`'s thread reply commit together; with no
+   * `post`, the note waits for its chain check (TC83) and `finishTransferNote` posts its line.
+   * Anything else is NOTE_NOT_ALLOWED, with its row and line. Reads grants; never writes one.
    */
   addTransferNote({
     requestId,
@@ -1428,7 +1458,7 @@ export class DecisionStore {
     grantId: string
     txHash: string
     now: Date
-    post: (enqueue: (item: OutboxEnqueue) => number) => void
+    post?: (enqueue: (item: OutboxEnqueue) => number) => void
   }): 'noted' | 'not_allowed' {
     return this.#transaction(now, (enqueue) => {
       const grant = this.#db.prepare('SELECT request_id, consumed_at FROM grants WHERE grant_id = ?').get(grantId) as
@@ -1444,10 +1474,70 @@ export class DecisionStore {
         return 'not_allowed'
       }
       this.#db
-        .prepare('INSERT INTO transfer_notes (grant_id, request_id, tx_hash, noted_at) VALUES (?, ?, ?, ?)')
-        .run(grantId, requestId, txHash, now.toISOString())
-      post(enqueue)
+        .prepare('INSERT INTO transfer_notes (grant_id, request_id, tx_hash, noted_at, line_at) VALUES (?, ?, ?, ?, ?)')
+        .run(grantId, requestId, txHash, now.toISOString(), post === undefined ? null : now.toISOString())
+      post?.(enqueue)
       return 'noted'
+    })
+  }
+
+  /**
+   * §9 TC83: the notes whose chain check has not ended, with the approved terms of each grant
+   * (the grant's own version). A restart runs their check again.
+   */
+  pendingTransferNotes(): PendingTransferNote[] {
+    const rows = this.#db
+      .prepare(
+        `SELECT n.grant_id, n.request_id, n.tx_hash, v.amount_minor, v.currency, g.consumed_at
+         FROM transfer_notes n
+         JOIN grants g ON g.grant_id = n.grant_id
+         JOIN request_versions v ON v.request_id = g.request_id AND v.version = g.version
+         WHERE n.line_at IS NULL
+         ORDER BY n.noted_at, n.grant_id`,
+      )
+      .all() as { grant_id: string; request_id: number; tx_hash: string; amount_minor: number; currency: string; consumed_at: string | null }[]
+    return rows.map((row) => ({
+      grantId: row.grant_id,
+      requestId: Number(row.request_id),
+      txHash: row.tx_hash,
+      amountMinor: Number(row.amount_minor),
+      currency: toCurrency(row.currency),
+      // A noted grant is always consumed; a missing time reads as an invalid date and is not checked.
+      consumedAt: new Date(row.consumed_at ?? Number.NaN),
+    }))
+  }
+
+  /**
+   * §9 TC83: the one thread line of a note after its chain check, once per grant. In one
+   * transaction: `post`'s reply, a TRANSFER_MISMATCH row and line (source `note`) when `mismatch`,
+   * and the note marked done. A note already done writes nothing and returns false.
+   */
+  finishTransferNote({
+    grantId,
+    mismatch,
+    now,
+    post,
+  }: {
+    grantId: string
+    mismatch: boolean
+    now: Date
+    post: (enqueue: (item: OutboxEnqueue) => number) => void
+  }): boolean {
+    return this.#transaction(now, (enqueue) => {
+      const note = this.#db.prepare('SELECT request_id, line_at FROM transfer_notes WHERE grant_id = ?').get(grantId) as
+        | { request_id: number; line_at: string | null }
+        | undefined
+      if (note === undefined || note.line_at !== null) return false
+      this.#db.prepare('UPDATE transfer_notes SET line_at = ? WHERE grant_id = ?').run(now.toISOString(), grantId)
+      post(enqueue)
+      if (mismatch) {
+        this.#recordRefusal(
+          { at: now.toISOString(), code: 'TRANSFER_MISMATCH', request_id: Number(note.request_id), actor: 'spender', source: NOTE_REFUSAL_SOURCE },
+          enqueue,
+          { grantId },
+        )
+      }
+      return true
     })
   }
 

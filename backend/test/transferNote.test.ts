@@ -11,7 +11,7 @@ import { signHook } from '../src/hook.ts'
 import { startHttp } from '../src/http.ts'
 import { DecisionStore } from '../src/store.ts'
 import { termsHash, type Terms } from '../src/terms.ts'
-import { TRANSFER_EXPLORER_TX, transferNoteLine } from '../src/transferNote.ts'
+import { createTransferChecks, TRANSFER_EXPLORER_TX, transferNoteLine, type TransferCheck, type TransferChecks } from '../src/transferNote.ts'
 
 const GROUP = -100
 const APPROVER = '11'
@@ -35,9 +35,16 @@ type Fixture = {
   base: string
   /** A request with a sent card, approved with `grantId`; consumed unless `consume` is false. */
   request: (grantId: string, options?: { consume?: boolean }) => Promise<number>
+  /** The chain checks, when the route runs with a check. `post` waits for them before it drains. */
+  checks: TransferChecks | undefined
 }
 
-async function withRoute(t: TestContext, run: (fixture: Fixture) => Promise<void>, secret: string | null = SPENDER_SECRET): Promise<void> {
+async function withRoute(
+  t: TestContext,
+  run: (fixture: Fixture) => Promise<void>,
+  secret: string | null = SPENDER_SECRET,
+  options: { check?: TransferCheck } = {},
+): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), 'aoh-note-'))
   const refusalsPath = join(dir, 'refusals.log')
   const store = new DecisionStore(':memory:', { refusalsPath })
@@ -55,7 +62,15 @@ async function withRoute(t: TestContext, run: (fixture: Fixture) => Promise<void
     },
     onSent: cards.cardSent,
   })
-  const server = startHttp({ store, cards, port: 0, now: () => NOW, ...(secret === null ? {} : { spender: { secret } }) })
+  const checks = options.check === undefined ? undefined : createTransferChecks({ store, cards, check: options.check, now: () => NOW })
+  const server = startHttp({
+    store,
+    cards,
+    port: 0,
+    now: () => NOW,
+    ...(secret === null ? {} : { spender: { secret } }),
+    ...(checks === undefined ? {} : { transferChecks: checks }),
+  })
   await once(server, 'listening')
   const address = server.address()
   assert.ok(address !== null && typeof address === 'object')
@@ -77,6 +92,7 @@ async function withRoute(t: TestContext, run: (fixture: Fixture) => Promise<void
       body: raw,
     })
     const answer = { status: response.status, body: (await response.json()) as Record<string, unknown> }
+    await checks?.idle()
     await store.outbox.drain()
     return answer
   }
@@ -119,7 +135,7 @@ async function withRoute(t: TestContext, run: (fixture: Fixture) => Promise<void
     sent.length = 0
     return requestId
   }
-  await run({ store, sent, refusals, post, base, request })
+  await run({ store, sent, refusals, post, base, request, checks })
 }
 
 // Real grants are UUIDs (the store's randomUUID); the route takes that form.
@@ -669,4 +685,516 @@ test('transfer note with a 16-digit request id writes no rounded refusal row', a
     assert.equal(f.store.read((db) => (db.prepare('SELECT count(*) AS n FROM refusals').get() as { n: number }).n), 0, 'no refusals row')
     assert.equal(f.sent.length, 0)
   })
+})
+
+// The backend's check of the reported transfer on Arc Testnet (§9 TC83). Every test uses a fake
+// JSON-RPC answer through the transport's fetch, so no test touches the network.
+
+const SPENDER_ADDRESS = `0x${'51'.repeat(20)}`
+const PAYEE_ADDRESS = `0x${'b2'.repeat(20)}`
+const OTHER_ADDRESS = `0x${'c3'.repeat(20)}`
+const USDC_TOKEN = '0x3600000000000000000000000000000000000000'
+const TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef'
+/** TERMS is 7.8 USDC: 7,800,000 token units at 6 decimals. */
+const APPROVED_UNITS = 7_800_000n
+const word = (hex: string): string => `0x${hex.replace(/^0x/, '').padStart(64, '0')}`
+
+function transferLog({ token = USDC_TOKEN, from = SPENDER_ADDRESS, to = PAYEE_ADDRESS, value = APPROVED_UNITS } = {}) {
+  return {
+    address: token,
+    topics: [TRANSFER_TOPIC, word(from), word(to)],
+    data: word(value.toString(16)),
+    blockHash: word('99'),
+    blockNumber: '0x10',
+    logIndex: '0x0',
+    removed: false,
+    transactionHash: TX,
+    transactionIndex: '0x0',
+  }
+}
+
+function receiptOf({ status = '0x1', logs = [transferLog()] }: { status?: string; logs?: unknown[] } = {}) {
+  return {
+    blockHash: word('99'),
+    blockNumber: '0x10',
+    contractAddress: null,
+    cumulativeGasUsed: '0x5208',
+    effectiveGasPrice: '0x1',
+    from: SPENDER_ADDRESS,
+    gasUsed: '0x5208',
+    logs,
+    logsBloom: `0x${'0'.repeat(512)}`,
+    status,
+    to: USDC_TOKEN,
+    transactionHash: TX,
+    transactionIndex: '0x0',
+    type: '0x2',
+  }
+}
+
+type FakeRpc = {
+  chainId?: number
+  decimals?: number
+  /** The receipt answer; null is "no receipt yet". */
+  receipt?: unknown
+  /** Every call waits for this first. */
+  gate?: Promise<void>
+  /** Never answers (until the transport aborts). */
+  hang?: boolean
+  /** The block's time in seconds (default: the consume time, NOW). */
+  blockTime?: number
+  /** The block answer instead of a block with `blockTime`; null is "no such block". */
+  block?: unknown
+  /** Only the block read never answers. */
+  blockHang?: boolean
+  /** The receipt and the block reads each wait this long. */
+  slowMs?: number
+  calls: string[]
+}
+
+function blockOf(seconds: number) {
+  return {
+    baseFeePerGas: '0x1',
+    difficulty: '0x0',
+    extraData: '0x',
+    gasLimit: '0x1c9c380',
+    gasUsed: '0x5208',
+    hash: word('99'),
+    logsBloom: `0x${'0'.repeat(512)}`,
+    miner: OTHER_ADDRESS,
+    mixHash: word('0'),
+    nonce: '0x0000000000000000',
+    number: '0x10',
+    parentHash: word('98'),
+    receiptsRoot: word('97'),
+    sha3Uncles: word('96'),
+    size: '0x100',
+    stateRoot: word('95'),
+    timestamp: `0x${seconds.toString(16)}`,
+    totalDifficulty: '0x0',
+    transactions: [TX],
+    transactionsRoot: word('94'),
+    uncles: [],
+  }
+}
+
+function fakeRpcFetch(rpc: FakeRpc): typeof fetch {
+  return (async (_url: unknown, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body)) as { id: number; method: string; params: unknown[] }
+    rpc.calls.push(body.method)
+    if (rpc.gate !== undefined) await rpc.gate
+    if (rpc.slowMs !== undefined && (body.method === 'eth_getTransactionReceipt' || body.method === 'eth_getBlockByNumber')) {
+      await new Promise((resolve) => setTimeout(resolve, rpc.slowMs))
+    }
+    if (rpc.hang === true || (rpc.blockHang === true && body.method === 'eth_getBlockByNumber')) {
+      return new Promise((_, reject) => init?.signal?.addEventListener('abort', () => reject(new Error('aborted'))))
+    }
+    const result =
+      body.method === 'eth_chainId'
+        ? `0x${(rpc.chainId ?? 5042002).toString(16)}`
+        : body.method === 'eth_call'
+          ? word((rpc.decimals ?? 6).toString(16))
+          : body.method === 'eth_getTransactionReceipt'
+            ? rpc.receipt === undefined
+              ? receiptOf()
+              : rpc.receipt
+            : body.method === 'eth_getBlockByNumber'
+              ? rpc.block === undefined
+                ? blockOf(rpc.blockTime ?? Number(NOW_S))
+                : rpc.block
+              : null
+    return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result }), { headers: { 'content-type': 'application/json' } })
+  }) as typeof fetch
+}
+
+const ARC_ENV = { GG_ARC_SPENDER_ADDRESS: SPENDER_ADDRESS, GG_ARC_PAYEE_ADDRESS: PAYEE_ADDRESS }
+
+async function arcCheckWith(rpc: FakeRpc, timeoutMs = 2_000): Promise<TransferCheck> {
+  const { arcCheckFromEnv } = await import('../src/arcCheck.ts')
+  const check = arcCheckFromEnv(ARC_ENV, { fetchFn: fakeRpcFetch(rpc), timeoutMs })
+  assert.ok(check !== undefined, 'the check is on with both addresses set')
+  return check
+}
+
+const checkedLine = (hash: string) =>
+  `Checked on Arc testnet: 7.8 USDC sent to the payee address. tx ${hash.slice(0, 10)} ${TRANSFER_EXPLORER_TX}${hash}`
+const mismatchLine = (hash: string) => `Transfer does not match this approval: tx ${hash.slice(0, 10)} ${TRANSFER_EXPLORER_TX}${hash}.`
+
+/** One consumed request, one note, the check run: the thread lines and refusal lines it added. */
+async function noteWithRpc(t: TestContext, rpc: FakeRpc, timeoutMs?: number) {
+  const check = await arcCheckWith(rpc, timeoutMs)
+  let out: { id: number; status: number; lines: string[]; refusals: Record<string, unknown>[] } | undefined
+  await withRoute(
+    t,
+    async (f) => {
+      const id = await f.request(GRANT_A)
+      const before = f.refusals().length
+      const answer = await f.post(id, { grant_id: GRANT_A, tx_hash: TX })
+      out = { id, status: answer.status, lines: f.sent.map((item) => item.text), refusals: newLines(f, before) }
+    },
+    SPENDER_SECRET,
+    { check },
+  )
+  assert.ok(out !== undefined)
+  return out
+}
+
+function assertMismatch(out: { id: number; status: number; lines: string[]; refusals: Record<string, unknown>[] }): void {
+  assert.equal(out.status, 201, 'the route answers as today')
+  assert.deepEqual(out.lines, [mismatchLine(TX)])
+  assert.equal(out.refusals.length, 1)
+  assert.deepEqual(
+    [out.refusals[0]?.code, out.refusals[0]?.source, out.refusals[0]?.actor, out.refusals[0]?.request_id],
+    ['TRANSFER_MISMATCH', 'note', 'spender', out.id],
+  )
+}
+
+test('matching receipt posts checked line with amount', async (t) => {
+  const rpc: FakeRpc = { calls: [] }
+  const out = await noteWithRpc(t, rpc)
+  assert.equal(out.status, 201)
+  assert.deepEqual(out.lines, [checkedLine(TX)])
+  assert.deepEqual(out.refusals, [])
+  assert.equal(rpc.calls.filter((call) => call === 'eth_getTransactionReceipt').length, 1, 'one receipt read, no retry')
+})
+
+test('wrong amount posts mismatch and one refusal line', async (t) => {
+  const out = await noteWithRpc(t, { calls: [], receipt: receiptOf({ logs: [transferLog({ value: APPROVED_UNITS + 1n })] }) })
+  assertMismatch(out)
+})
+
+test('wrong payee address posts mismatch', async (t) => {
+  assertMismatch(await noteWithRpc(t, { calls: [], receipt: receiptOf({ logs: [transferLog({ to: OTHER_ADDRESS })] }) }))
+  // A transfer from another sender is no match either.
+  assertMismatch(await noteWithRpc(t, { calls: [], receipt: receiptOf({ logs: [transferLog({ from: OTHER_ADDRESS })] }) }))
+})
+
+test('wrong token posts mismatch', async (t) => {
+  assertMismatch(await noteWithRpc(t, { calls: [], receipt: receiptOf({ logs: [transferLog({ token: OTHER_ADDRESS })] }) }))
+  // No Transfer log at all is no match.
+  assertMismatch(await noteWithRpc(t, { calls: [], receipt: receiptOf({ logs: [] }) }))
+})
+
+test('failed receipt posts mismatch', async (t) => {
+  assertMismatch(await noteWithRpc(t, { calls: [], receipt: receiptOf({ status: '0x0' }) }))
+})
+
+test('rpc timeout posts the not checked line', async (t) => {
+  const started = Date.now()
+  const out = await noteWithRpc(t, { calls: [], hang: true }, 50)
+  assert.ok(Date.now() - started < 1_500, 'the check gives up at its time limit')
+  assert.equal(out.status, 201)
+  assert.deepEqual(out.lines, [transferNoteLine(TX)])
+  assert.deepEqual(out.refusals, [])
+  // No receipt yet, a wrong chain and an RPC error are not checked either.
+  for (const rpc of [
+    { calls: [], receipt: null },
+    { calls: [], chainId: 1 },
+    { calls: [], receipt: { not: 'a receipt' } },
+  ] satisfies FakeRpc[]) {
+    const other = await noteWithRpc(t, rpc)
+    assert.deepEqual(other.lines, [transferNoteLine(TX)], JSON.stringify(rpc))
+    assert.deepEqual(other.refusals, [])
+  }
+})
+
+test('missing settings post the not checked line', async (t) => {
+  const { arcCheckFromEnv } = await import('../src/arcCheck.ts')
+  const rpc: FakeRpc = { calls: [] }
+  const fetchFn = fakeRpcFetch(rpc)
+  for (const env of [
+    {},
+    { GG_ARC_SPENDER_ADDRESS: SPENDER_ADDRESS },
+    { GG_ARC_PAYEE_ADDRESS: PAYEE_ADDRESS },
+    { ...ARC_ENV, GG_ARC_PAYEE_ADDRESS: 'not-an-address' },
+    { ...ARC_ENV, GG_ARC_RPC_URL: 'ftp://rpc.example' },
+  ]) {
+    const check = arcCheckFromEnv(env, { fetchFn })
+    assert.equal(check, undefined, JSON.stringify(env))
+    await withRoute(t, async (f) => {
+      const id = await f.request(GRANT_A)
+      assert.equal((await f.post(id, { grant_id: GRANT_A, tx_hash: TX })).status, 201)
+      assert.deepEqual(
+        f.sent.map((item) => item.text),
+        [transferNoteLine(TX)],
+      )
+      assert.deepEqual(f.refusals(), [])
+    })
+  }
+  assert.deepEqual(rpc.calls, [], 'no chain read without settings')
+})
+
+test('decimals other than 6 fail closed to not checked', async (t) => {
+  // An 18-decimal token with the amount scaled to 18 decimals still is not checked.
+  const scaled = receiptOf({ logs: [transferLog({ value: APPROVED_UNITS * 10n ** 12n })] })
+  for (const rpc of [{ calls: [], decimals: 18, receipt: scaled }, { calls: [], decimals: 18 }] satisfies FakeRpc[]) {
+    const out = await noteWithRpc(t, rpc)
+    assert.deepEqual(out.lines, [transferNoteLine(TX)])
+    assert.deepEqual(out.refusals, [])
+  }
+})
+
+test('one line per grant after a repeat note', async (t) => {
+  const check = await arcCheckWith({ calls: [] })
+  await withRoute(
+    t,
+    async (f) => {
+      const id = await f.request(GRANT_A)
+      assert.equal((await f.post(id, { grant_id: GRANT_A, tx_hash: TX })).status, 201)
+      for (const hash of [TX, TX_2]) {
+        const answer = await f.post(id, { grant_id: GRANT_A, tx_hash: hash })
+        assert.equal(answer.status, 409)
+        assert.equal(answer.body.code, 'NOTE_NOT_ALLOWED')
+      }
+      assert.deepEqual(
+        f.sent.map((item) => item.text),
+        [checkedLine(TX)],
+        'one line for the grant, kept for good',
+      )
+    },
+    SPENDER_SECRET,
+    { check },
+  )
+})
+
+test('route answer does not wait for the chain read', async (t) => {
+  let release: () => void = () => undefined
+  const rpc: FakeRpc = { calls: [], gate: new Promise<void>((resolve) => (release = resolve)) }
+  const check = await arcCheckWith(rpc)
+  await withRoute(
+    t,
+    async (f) => {
+      const id = await f.request(GRANT_A)
+      const raw = JSON.stringify({ grant_id: GRANT_A, tx_hash: TX })
+      const response = await fetch(`${f.base}/api/requests/${id}/transfer-note`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-aoh-timestamp': NOW_S,
+          'x-aoh-signature': signHook({ secret: SPENDER_SECRET, timestamp: NOW_S, body: raw }),
+        },
+        body: raw,
+      })
+      assert.equal(response.status, 201, 'answered while the chain read still waits')
+      assert.deepEqual(await response.json(), { state: 'noted', request_id: id, grant_id: GRANT_A })
+      await f.store.outbox.drain()
+      assert.equal(f.sent.length, 0, 'no line before the check ends')
+      release()
+      await f.checks?.idle()
+      await f.store.outbox.drain()
+      assert.deepEqual(
+        f.sent.map((item) => item.text),
+        [checkedLine(TX)],
+      )
+    },
+    SPENDER_SECRET,
+    { check },
+  )
+})
+
+/** A file store with one consumed grant whose note committed and whose check did not end. */
+function storeWithPendingNote() {
+  const dir = mkdtempSync(join(tmpdir(), 'aoh-note-restart-'))
+  const dbPath = join(dir, 'gg.sqlite')
+  const open = () => {
+    const store = new DecisionStore(dbPath, { refusalsPath: join(dir, 'refusals.log') })
+    const cards = createCardService({ store, approvers: [11], botUsername: 'aoh_test_bot', clock: () => NOW })
+    const replies = () =>
+      store
+        .read((db) => db.prepare("SELECT payload FROM outbox WHERE kind = 'telegram_send'").all() as { payload: string }[])
+        .map((row) => (JSON.parse(row.payload) as { text: string }).text)
+        .filter((text) => text.includes(TX.slice(0, 10)))
+    return { store, cards, replies }
+  }
+  const first = open()
+  const { store } = first
+  const requestId = store.runQueued(NOW, () => {
+    const { requestId: id } = store.create({
+      chatId: GROUP,
+      requester: TEAMMATE,
+      requesterKind: 'human',
+      requestMessageId: 5,
+      terms: TERMS,
+      now: NOW,
+      valid: true,
+      actor: TEAMMATE,
+      source: 'telegram',
+    })
+    return id
+  })
+  store.approve({ requestId, attemptId: 'attempt-r', termsHash: HASH, version: 1, paired: true, approver: true, actor: APPROVER, source: 'lens', now: NOW })
+  store.timer({ requestId, attemptId: 'attempt-r', grantId: GRANT_A, now: NOW })
+  store.consume({ requestId, grantId: GRANT_A, termsHash: HASH, receiptRef: 'receipt-r', now: NOW, actor: 'spender', source: 'consume' })
+  // The process stopped after the note committed and before its check ended.
+  assert.equal(store.addTransferNote({ requestId, grantId: GRANT_A, txHash: TX, now: NOW }), 'noted')
+  return { ...first, requestId, open }
+}
+
+const receiptCalls = (rpc: FakeRpc) => rpc.calls.filter((call) => call === 'eth_getTransactionReceipt').length
+
+test('a note still waiting for its check at a restart gets its one line', async () => {
+  const { store, cards, replies } = storeWithPendingNote()
+  assert.deepEqual(replies(), [])
+  const checks = createTransferChecks({ store, cards, check: await arcCheckWith({ calls: [] }), now: () => NOW })
+  checks.resume()
+  checks.resume()
+  await checks.idle()
+  checks.resume()
+  await checks.idle()
+  assert.deepEqual(replies(), [checkedLine(TX)], 'one line, once')
+  store.close()
+})
+
+test('the start check runs once per start with the same limit and no retry', async () => {
+  // No receipt yet: one receipt read, then the result is recorded and nothing asks again.
+  const first = storeWithPendingNote()
+  const rpc: FakeRpc = { calls: [], receipt: null }
+  const checks = createTransferChecks({ store: first.store, cards: first.cards, check: await arcCheckWith(rpc), now: () => NOW })
+  checks.resume()
+  await checks.idle()
+  checks.resume()
+  await checks.idle()
+  assert.equal(receiptCalls(rpc), 1, 'one read, no retry')
+  assert.deepEqual(first.replies(), [transferNoteLine(TX)])
+  assert.deepEqual(first.store.pendingTransferNotes(), [], 'the not checked result is recorded')
+  first.store.close()
+  // The next start finds no note without a result, so it reads nothing.
+  const again = first.open()
+  const later: FakeRpc = { calls: [] }
+  const next = createTransferChecks({ store: again.store, cards: again.cards, check: await arcCheckWith(later), now: () => NOW })
+  next.resume()
+  await next.idle()
+  assert.deepEqual(later.calls, [])
+  assert.deepEqual(again.replies(), [transferNoteLine(TX)])
+  again.store.close()
+
+  // A hung RPC: the start check gives up at the same limit as a route check, once.
+  const hung = storeWithPendingNote()
+  const slow: FakeRpc = { calls: [], hang: true }
+  const timed = createTransferChecks({ store: hung.store, cards: hung.cards, check: await arcCheckWith(slow, 50), now: () => NOW })
+  const started = Date.now()
+  timed.resume()
+  timed.resume()
+  await timed.idle()
+  assert.ok(Date.now() - started < 1_500, 'the start check keeps the time limit')
+  const callsAfterLimit = slow.calls.length
+  timed.resume()
+  await timed.idle()
+  assert.equal(slow.calls.length, callsAfterLimit, 'no second try in this start')
+  assert.deepEqual(hung.replies(), [transferNoteLine(TX)])
+  hung.store.close()
+})
+
+test('a stop after the line is queued posts no second line at start', async () => {
+  const first = storeWithPendingNote()
+  // The line and the done mark are one transaction: a step that queues the line and then fails
+  // leaves neither the line nor the mark, so the note stays pending and no line is half posted.
+  let pendingInside = -1
+  assert.throws(
+    () =>
+      first.store.finishTransferNote({
+        grantId: GRANT_A,
+        mismatch: false,
+        now: NOW,
+        post: (enqueue) => {
+          first.cards.reply({ requestId: first.requestId, text: checkedLine(TX) }, enqueue)
+          pendingInside = first.store.pendingTransferNotes().length
+          throw new Error('stop inside the step')
+        },
+      }),
+    /stop inside the step/,
+  )
+  assert.equal(pendingInside, 0, 'the mark is set in the same step that queues the line')
+  assert.equal(first.store.pendingTransferNotes().length, 1)
+  assert.deepEqual(first.replies(), [])
+  const checks = createTransferChecks({ store: first.store, cards: first.cards, check: await arcCheckWith({ calls: [] }), now: () => NOW })
+  checks.resume()
+  await checks.idle()
+  assert.deepEqual(first.replies(), [checkedLine(TX)])
+  // The process stops with the line queued and not sent yet.
+  first.store.close()
+  const again = first.open()
+  const rpc: FakeRpc = { calls: [] }
+  const next = createTransferChecks({ store: again.store, cards: again.cards, check: await arcCheckWith(rpc), now: () => NOW })
+  next.resume()
+  await next.idle()
+  assert.deepEqual(rpc.calls, [], 'no check again')
+  assert.deepEqual(again.replies(), [checkedLine(TX)], 'one line per grant, kept for good')
+  again.store.close()
+})
+
+test('transfer before the consume posts mismatch', async (t) => {
+  // An older transfer of the same amount, spender to payee, a day before this spend.
+  assertMismatch(await noteWithRpc(t, { calls: [], blockTime: Number(NOW_S) - 86_400 }))
+  // At the edge: 120 s of clock drift before the consume still matches; 121 s does not.
+  const edge = await noteWithRpc(t, { calls: [], blockTime: Number(NOW_S) - 120 })
+  assert.deepEqual(edge.lines, [checkedLine(TX)])
+  assert.deepEqual(edge.refusals, [])
+  assertMismatch(await noteWithRpc(t, { calls: [], blockTime: Number(NOW_S) - 121 }))
+  // A block after the consume matches.
+  assert.deepEqual((await noteWithRpc(t, { calls: [], blockTime: Number(NOW_S) + 30 })).lines, [checkedLine(TX)])
+})
+
+test('block read failure posts not checked', async (t) => {
+  for (const rpc of [
+    { calls: [], block: null },
+    { calls: [], block: { not: 'a block' } },
+    { calls: [], blockHang: true },
+  ] satisfies FakeRpc[]) {
+    const started = Date.now()
+    const out = await noteWithRpc(t, rpc, 100)
+    assert.ok(Date.now() - started < 1_500, 'one time limit for the whole check')
+    assert.equal(out.status, 201)
+    assert.deepEqual(out.lines, [transferNoteLine(TX)], JSON.stringify(rpc))
+    assert.deepEqual(out.refusals, [])
+    assert.equal(rpc.calls.filter((call) => call === 'eth_getBlockByNumber').length, 1, 'one block read, no retry')
+  }
+  // Each read fits the limit alone, but not both: the receipt and the block share one 10 s budget.
+  const shared = await noteWithRpc(t, { calls: [], slowMs: 120 }, 200)
+  assert.deepEqual(shared.lines, [transferNoteLine(TX)])
+  assert.deepEqual(shared.refusals, [])
+  // The same reads with room for both match.
+  assert.deepEqual((await noteWithRpc(t, { calls: [], slowMs: 20 }, 1_000)).lines, [checkedLine(TX)])
+})
+
+test('an upgrade stopped half way posts no second line for an old note', async () => {
+  const { DatabaseSync } = await import('node:sqlite')
+  // An old store: a consumed grant whose note posted its TC72 line with the note, as before TC83.
+  const first = storeWithPendingNote()
+  first.store.read((db) => db.prepare('DELETE FROM transfer_notes').run())
+  assert.equal(
+    first.store.addTransferNote({
+      requestId: first.requestId,
+      grantId: GRANT_A,
+      txHash: TX,
+      now: NOW,
+      post: (enqueue) => first.cards.reply({ requestId: first.requestId, text: transferNoteLine(TX) }, enqueue),
+    }),
+    'noted',
+  )
+  assert.deepEqual(first.replies(), [transferNoteLine(TX)])
+  const dbPath = first.store.read((db) => (db.prepare('PRAGMA database_list').get() as { file: string }).file)
+  first.store.close()
+  const side = new DatabaseSync(dbPath)
+  side.exec(`
+    CREATE TABLE old_notes (grant_id TEXT PRIMARY KEY, request_id INTEGER NOT NULL, tx_hash TEXT NOT NULL UNIQUE, noted_at TEXT NOT NULL);
+    INSERT INTO old_notes SELECT grant_id, request_id, tx_hash, noted_at FROM transfer_notes;
+    DROP TABLE transfer_notes;
+    ALTER TABLE old_notes RENAME TO transfer_notes;
+  `)
+  // The upgrade stops after it adds the column and before it marks the old notes done.
+  side.exec("CREATE TRIGGER stop_upgrade BEFORE UPDATE ON transfer_notes BEGIN SELECT RAISE(ABORT, 'stopped half way'); END")
+  assert.throws(() => first.open(), /stopped half way/)
+  side.exec('DROP TRIGGER stop_upgrade')
+  side.close()
+  // The next start finishes the upgrade; the old note keeps its one line.
+  const again = first.open()
+  const rpc: FakeRpc = { calls: [] }
+  const checks = createTransferChecks({ store: again.store, cards: again.cards, check: await arcCheckWith(rpc), now: () => NOW })
+  checks.resume()
+  await checks.idle()
+  assert.deepEqual(rpc.calls, [], 'no check for a note that has its line')
+  assert.deepEqual(again.replies(), [transferNoteLine(TX)], 'one line per grant, kept for good')
+  assert.deepEqual(again.store.pendingTransferNotes(), [])
+  again.store.close()
 })
