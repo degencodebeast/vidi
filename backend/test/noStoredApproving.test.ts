@@ -54,10 +54,46 @@ function approvingRows(dbPath: string): number {
   }
 }
 
+// A text check for any member use of the store's two-step `approve` and `timer` outside store.ts:
+// `.approve` not followed by a name character (so `(`, ` (`, `.call`, `.bind`), the quoted
+// bracket forms, and an unquoted name in a destructuring `{ ... } =`. A computed key such as
+// `store[k](x)` cannot be found by text and is not checked here.
+const STORED_STEP = [
+  /\.\s*(approve|timer)(?![\w$])/,
+  /\[\s*(['"`])(approve|timer)\1\s*\]/,
+  /\{[^{}]*(?<![\w$'"`])(approve|timer)(?![\w$'"`])[^{}]*\}\s*=(?![=>])/,
+]
+const usesStoredStep = (text: string): boolean => STORED_STEP.some((pattern) => pattern.test(text))
+
+test('TC44 the stored step matcher catches each way to reach approve or timer', () => {
+  const caught = [
+    'store.approve({ requestId })',
+    'store?.approve({ requestId })',
+    "store['approve']({ requestId })",
+    'store["timer"]({ requestId })',
+    'store.approve.call(store, { requestId })',
+    'const ok = store.approve.bind(store); ok({ requestId })',
+    'const { approve } = store; approve.call(store, x)',
+    'store.approve ({ requestId })',
+    'const { requestId, timer: tick } = store',
+  ]
+  for (const text of caught) assert.equal(usesStoredStep(text), true, text)
+  // Words and strings that are not a use of the stored steps.
+  const clean = [
+    "action: 'approve'",
+    "type Action = 'approve' | 'hold'",
+    "reduce(gate, { type: 'timer', attemptId })",
+    'const timer = setInterval(tick, 10); timer.unref(); clearInterval(timer)',
+    'store.approved, approve_attempts, approver',
+    'const { approver } = config',
+  ]
+  for (const text of clean) assert.equal(usesStoredStep(text), false, text)
+})
+
 test('TC44 no product path calls the stored approve or timer', () => {
-  const callers = readdirSync(SRC)
+  const callers = readdirSync(SRC, { recursive: true, encoding: 'utf8' })
     .filter((name) => name.endsWith('.ts') && name !== 'store.ts')
-    .filter((name) => /\.(approve|timer)\(/.test(readFileSync(join(SRC, name), 'utf8')))
+    .filter((name) => usesStoredStep(readFileSync(join(SRC, name), 'utf8')))
   assert.deepEqual(callers, [])
 })
 
