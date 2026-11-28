@@ -4,7 +4,7 @@ import type { LensState } from './lensCopy.ts'
 import { shownCard } from './screens.ts'
 
 /**
- * Voice on the lens (contract section 8). The mic is open only on a card screen (L1, L1a, L5, L7) and
+ * Voice on the lens (contract section 8). The mic is open only on a card screen (L1, L5, L7) and
  * closed on every other screen (R2, D1). The first frame above RMS 1,000 starts a 2-second clip, which
  * goes to `POST /api/voice`. The lens only sends the clip: voice is hold-only (TC29), the backend
  * decides, and the lens never turns a voice answer into an approve.
@@ -15,7 +15,7 @@ export const RMS_START = 1000
 /** 2 seconds of 16 kHz s16le mono PCM. */
 export const CLIP_BYTES = 2 * 16_000 * 2
 
-/** The screen rule: `shownCard` is the card of L1, L1a, L5 and L7, and `null` on every other screen. */
+/** The screen rule: `shownCard` is the card of L1, L5 and L7, and `null` on every other screen. */
 export function micWanted(state: LensState, index: number): boolean {
   return shownCard(state, index) !== null
 }

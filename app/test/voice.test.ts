@@ -31,9 +31,9 @@ function frame(amplitude: number, samples = 1600): Uint8Array {
 
 const HELD_RESULT = { text: 'approve', confidence: 0.9, delay_ms: 400, action: 'none', decision: null }
 
-test('R2: the mic is wanted on L1, L1a, L5 and L7 only', () => {
+test('R2: the mic is wanted on L1, L5 and L7 only', () => {
   assert.equal(micWanted(stateOf([card(1)]), 0), true) // L1
-  assert.equal(micWanted(stateOf([card(1, { kind: 'agent' })]), 0), true) // L1a
+  assert.equal(micWanted(stateOf([card(1, { kind: 'agent' })]), 0), true) // L1 of an agent card
   assert.equal(micWanted(stateOf([card(1, { voided: { amount_old_display: '7,800 USDC', amount_new_display: '9,000 USDC', delta_display: '+1,200' } })]), 0), true) // L5
   assert.equal(micWanted(stateOf([card(1, { why_asked: true })]), 0), true) // L7
 })

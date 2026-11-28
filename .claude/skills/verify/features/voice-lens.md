@@ -4,7 +4,7 @@ The boundary between the glasses mic, the voice route and the lens: the lens cap
 
 ## Trigger
 
-A machine-voice clip played into the built-in microphone while a card screen (L1, L1a, L5, L7) is up. The mic is closed on L0, L3, L4, L6, L10 and L11.
+A machine-voice clip played into the built-in microphone while a card screen (L1, L5, L7) is up. The mic is closed on L0, L3, L4, L6, L10 and L11.
 
 ## Screen
 

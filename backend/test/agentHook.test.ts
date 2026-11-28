@@ -273,7 +273,7 @@ test('§9 DUPLICATE_REQUEST_KEY: a second request with the same key answers 409 
   })
 })
 
-test('§8 L1a hook: an agent request shows on the lens as an agent card named by the requester', async (t) => {
+test('§8 hook: an agent request shows on the lens as an agent card named by the requester', async (t) => {
   await withHook(t, async ({ store, post }) => {
     assert.equal((await post(valid())).status, 201)
     const view = buildLensView({ store, paired: true, now: NOW })

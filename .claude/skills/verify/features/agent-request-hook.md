@@ -1,6 +1,6 @@
 # Agent request through the hook
 
-An agent asks for a spend through a signed call to `POST /hook/request`. The card reads `AGENT REQUEST` on the lens (L1a). The approver decides like any other card.
+An agent asks for a spend through a signed call to `POST /hook/request`. The lens draws it as an L1 card from the same stored fields as the Telegram card. The approver decides like any other card.
 
 ## Trigger
 
@@ -8,12 +8,11 @@ A signed `POST /hook/request` from an agent (HMAC with the hook secret). The rou
 
 ## Screen
 
-L1a: `AGENT REQUEST`, the cap share, `<n> of <m>`, and the ask in the body, for example `pagelog-stand-in asks: raise my cap to USD 0.10?`.
+L1: the payee badge, the cap share, `<n> of <m>`, and in the body the amount, `to <payee>`, the reason and `agent: <agent name>, <time>`.
 
 ## Evidence
 
-- Lens frame from a stand-in: `evidence/lens-queue/l1a-agent-3of3.png`.
-- App test: `app/test/screens.test.ts`: `L1a pending (agent): AGENT REQUEST banner and the ask in the body`
+- App test: `app/test/screens.test.ts`: `lens agent card shows the same amount currency payee and reason as the Telegram card`
 - Live hook call: none yet. `BAD_SIGNATURE` and `DUPLICATE_REQUEST_KEY` replay lines wait for the route.
 
 ## How to check

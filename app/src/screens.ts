@@ -26,7 +26,7 @@ export function clampIndex(index: number, cardCount: number): number {
 
 /**
  * Screen choice, first match wins (contract section 8): L11 > L10 > a result screen from `last_event`
- * (L3, L4, L4a, L6, approve_failed) > the card view (L5 if `voided`, else L7 if `why_asked`, else L1 or L1a) > L0.
+ * (L3, L4, L4a, L6, approve_failed) > the card view (L5 if `voided`, else L7 if `why_asked`, else L1) > L0.
  * `window` is always null in this build, so no confirming screen exists. `heard` takes the status line of
  * whichever of these is drawn; a heard `none` (L8) also takes the help line, except under a result screen.
  */
@@ -55,7 +55,7 @@ function resultScreen({ last_event }: LensView): Screen | null {
 }
 
 /**
- * The card this state draws at `index` (L1, L1a, L5, L7), or `null` when no card is drawn: L0, L10, L11
+ * The card this state draws at `index` (L1, L5, L7), or `null` when no card is drawn: L0, L10, L11
  * or a result screen. Lens gestures act on this card and no other, from the render, never on a later list.
  */
 export function shownCard(state: LensState, index: number): LensCard | null {
@@ -85,7 +85,7 @@ function viewScreen(view: LensView, index: number): Screen {
     return { banner: { text: whyBannerText(card), color: 3 }, body: { text: whyBodyText(card), color: 4 }, status: NONE, help: { text: RESULT_HELP, color: 1 } }
   }
   return {
-    banner: { text: bannerText(card, at, queue_count), color: card.kind === 'human' && card.payee_status === 'new' ? 4 : 3 },
+    banner: { text: bannerText(card, at, queue_count), color: card.payee_status === 'new' ? 4 : 3 },
     body: { text: cardBodyText(card), color: 4 },
     status: NONE,
     help: { text: CARD_HELP, color: 1 },

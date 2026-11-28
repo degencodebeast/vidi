@@ -140,29 +140,21 @@ export const L10_TEXT = 'Not paired.\nSend /pair to the bot, then\nenter the cod
 export const L11_TEXT = 'Cannot reach the backend.\nNothing was decided.'
 export const CARD_HELP = 'tap approve . swipe next . say "hold"'
 
-/** Banner of a card: the trust badge (or AGENT REQUEST), then the cap share on the left and the place in the queue on the right. */
+/** Banner of a card: the trust badge, then the cap share on the left and the place in the queue on the right. */
 export function bannerText(card: LensCard, index: number, queueCount: number): string {
   const badge =
-    card.kind === 'agent'
-      ? 'AGENT REQUEST'
-      : card.payee_status === 'new'
-        ? 'NEW PAYEE !'
-        : card.payee_last_amount_display === undefined
-          ? 'KNOWN PAYEE'
-          : `KNOWN PAYEE, last ${card.payee_last_amount_display}`
+    card.payee_status === 'new'
+      ? 'NEW PAYEE !'
+      : card.payee_last_amount_display === undefined
+        ? 'KNOWN PAYEE'
+        : `KNOWN PAYEE, last ${card.payee_last_amount_display}`
   return `${badge}\n${`${card.cap_share_pct}% of cap`.padEnd(26)}${index + 1} of ${queueCount}   #${card.id}`
 }
 
-/** "0.10 USD" reads "USD 0.10" in the agent ask; any other form is shown as it came. */
-function agentAmount(display: string): string {
-  const m = /^(\S+) ([A-Z]{3,5})$/.exec(display)
-  return m ? `${m[2]} ${m[1]}` : display
-}
-
-/** Body of a card: L1 (human) shows the terms; L1a (agent) shows the ask. */
+/** Body of a card: the terms, then who asked. An agent card reads the same as a human one, with "agent: " before the name. */
 export function cardBodyText(card: LensCard): string {
-  if (card.kind === 'agent') return `${card.requester} asks:\nraise my cap to ${agentAmount(card.amount_display)}?`
-  return [card.amount_display, `to ${card.payee}`, card.reason, `${card.requester}, ${card.created_at_display}`].join('\n')
+  const who = card.kind === 'agent' ? `agent: ${card.requester}` : card.requester
+  return [card.amount_display, `to ${card.payee}`, card.reason, `${who}, ${card.created_at_display}`].join('\n')
 }
 
 export function lastLineText(last: LensLastDecision | null): string {

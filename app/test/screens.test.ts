@@ -91,16 +91,35 @@ test('L1 pending (human): a known payee with no last amount still reads KNOWN PA
   assert.equal(lines(s.banner.text)[0], 'KNOWN PAYEE')
 })
 
-test('L1a pending (agent): AGENT REQUEST banner and the ask in the body', () => {
-  const agent = card({ kind: 'agent', id: 15, amount_display: '0.10 USD', payee: 'Apify', reason: 'page check budget', requester: 'pagelog-stand-in', cap_share_pct: 10 })
-  const s = screenFor(stateOf(body([card(), agent, card({ id: 16 })])), 1)
+const AGENT = { kind: 'agent' as const, id: 15, amount_display: '0.10 USD', payee: 'Apify', reason: 'page check budget', requester: 'pagelog-stand-in', cap_share_pct: 10 }
+
+test('lens agent card shows the same amount currency payee and reason as the Telegram card', () => {
+  const s = screenFor(stateOf(body([card(), card(AGENT), card({ id: 16 })])), 1)
   const [first, second] = lines(s.banner.text)
-  assert.equal(first, 'AGENT REQUEST')
+  assert.equal(first, 'KNOWN PAYEE, last 2,400')
   assert.match(second ?? '', /^10% of cap\s+2 of 3\s+#15$/)
   assert.equal(s.banner.color, 3)
-  assert.deepEqual(lines(s.body.text), ['pagelog-stand-in asks:', 'raise my cap to USD 0.10?'])
+  assert.deepEqual(lines(s.body.text), ['0.10 USD', 'to Apify', 'page check budget', 'agent: pagelog-stand-in, 14:30'])
   assert.equal(s.body.color, 4)
   assert.equal(s.help.text, 'tap approve . swipe next . say "hold"')
+})
+
+test('lens agent card with a 40-grapheme payee keeps amount and payee on screen', () => {
+  const payee = 'Aa1'.repeat(13) + 'B'
+  assert.equal([...payee].length, 40)
+  const s = screenFor(stateOf(body([card({ ...AGENT, payee })])), 0)
+  assert.deepEqual(lines(s.body.text).slice(0, 2), ['0.10 USD', `to ${payee}`])
+})
+
+test('lens agent card with a new payee shows NEW PAYEE !', () => {
+  const s = screenFor(stateOf(body([card({ ...AGENT, payee_status: 'new', payee_last_amount_display: undefined })])), 0)
+  assert.equal(lines(s.banner.text)[0], 'NEW PAYEE !')
+  assert.equal(s.banner.color, 4)
+})
+
+test('lens has no L1a screen', () => {
+  const s = screenFor(stateOf(body([card(AGENT)])), 0)
+  assert.doesNotMatch(`${s.banner.text}\n${s.body.text}`, /AGENT REQUEST|asks:|raise my cap/)
 })
 
 test('L10 not paired: the lens shows how to pair and draws no card', () => {
