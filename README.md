@@ -35,6 +35,7 @@ Each claim, what runs, and the files that show it. `JUDGE.md` has the full path 
 - The payee and reason text rule still accepts some rare invisible or stacking characters: accent marks stacked on one letter, a few rare joining letters that attach to the next character, hidden variation marks after Chinese or Japanese characters, hidden tag characters, and the object replacement character U+FFFC.
 - NOT CHECKED HERE: strict time order across a Telegram line (no test covers this; see README Known limits)
 - The Claude agent script's budget guard locks on the cost log's real path. Use one path for `AOH_ACTIONS_LOG` and make no hard link to that file: two hard links to one log get two locks, so two runs started at the same moment could each make one paid call.
+- If every timer on the device fails, the lens stops reading until it is restarted.
 
 ## Future work
 

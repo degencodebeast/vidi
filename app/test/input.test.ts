@@ -285,6 +285,12 @@ test('S4-07 a menu choice after a long press acts on the card the long press saw
   assert.deepEqual(menuChoiceTarget(T12, T13), T12)
 })
 
+test('S4-07 a menu choice sends nothing while the screen draws no card', () => {
+  assert.equal(menuChoiceTarget(T12, null), null)
+  assert.equal(menuChoiceTarget(null, null), null)
+  assert.deepEqual(actionFor({ kind: 'menu', itemID: MENU_ITEMS[0].itemID }, menuChoiceTarget(T12, null)), { kind: 'none' })
+})
+
 test('S4-07 with no long press seen, a menu choice acts on the card drawn now', () => {
   assert.deepEqual(menuChoiceTarget(undefined, T13), T13)
   assert.equal(menuChoiceTarget(undefined, null), null)

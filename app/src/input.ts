@@ -68,11 +68,13 @@ export function actionFor(gesture: Gesture, target: Target | null): LensAction {
 /**
  * The card a menu choice acts on. `seen` is what the long press saw: a target, `null` when it saw no
  * card (a result screen, L0, L10, L11), or `undefined` when no long press was seen. After a long press the
- * choice acts on `seen` only, so a card that draws under the open menu is never decided; with no long press
- * it acts on the card drawn now.
+ * choice acts on `seen` only, so a card that draws under the open menu is never decided; but while the screen
+ * draws no card at the choice, nothing is sent. With no long press it acts on the card drawn now.
  */
 export function menuChoiceTarget(seen: Target | null | undefined, drawnNow: Target | null): Target | null {
-  return seen === undefined ? drawnNow : seen
+  if (seen === undefined) return drawnNow
+  // The screen draws no card (a result, L10, L11, the unknown-approve lines, empty): nothing is sent.
+  return drawnNow === null ? null : seen
 }
 
 /**
@@ -130,28 +132,42 @@ export function gestureOf(event: InputEvent): Gesture | null {
 const DECISION_TIMEOUT_MS = 10_000
 const inFlight = new Set<string>()
 
+/** A wait on the browser's own timer (`AbortSignal.timeout`): the SDK's shadow timers do not fire in the simulator. */
+export const signalWait = (ms: number): Promise<void> => new Promise(resolve => AbortSignal.timeout(ms).addEventListener('abort', () => resolve(), { once: true }))
+
 /**
  * `POST /api/requests/:id/decision {action, terms_hash}` (contract section 8). The answer is not read:
  * the screen changes through the long poll (`last_event`). The same decision is not sent twice while
  * the first is in flight. Returns the HTTP status, `'skipped'` for that duplicate, or `'failed'` when
- * the backend is out of reach (the long poll then draws L11).
+ * the backend is out of reach or gives no answer within 10 s. The limit is a race with `wait`, so a call
+ * whose fetch ignores its signal still ends and frees the next tap.
  */
-export async function sendDecision(input: { backend: string; fetchFn: typeof fetch; action: DecisionAction; target: Target }): Promise<number | 'skipped' | 'failed'> {
-  const { backend, fetchFn, action, target } = input
+export async function sendDecision(input: {
+  backend: string
+  fetchFn: typeof fetch
+  action: DecisionAction
+  target: Target
+  wait?: (ms: number) => Promise<void>
+}): Promise<number | 'skipped' | 'failed'> {
+  const { backend, fetchFn, action, target, wait = signalWait } = input
   const key = `${target.requestId}:${target.termsHash}:${action}`
   if (inFlight.has(key)) return 'skipped'
   inFlight.add(key)
+  const own = new AbortController()
   try {
-    const response = await fetchFn(`${backend}/api/requests/${target.requestId}/decision`, {
+    const call = fetchFn(`${backend}/api/requests/${target.requestId}/decision`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ action, terms_hash: target.termsHash }),
-      signal: AbortSignal.timeout(DECISION_TIMEOUT_MS),
-    })
-    return response.status
+      signal: own.signal,
+    }).then(response => response.status)
+    // A timer that throws or rejects is out: the call alone then decides, and the limit never fires by mistake.
+    const limit = Promise.resolve().then(() => wait(DECISION_TIMEOUT_MS)).then(() => 'failed' as const, () => new Promise<never>(() => {}))
+    return await Promise.race([call, limit])
   } catch {
     return 'failed'
   } finally {
+    own.abort()
     inFlight.delete(key)
   }
 }

@@ -190,3 +190,9 @@ export function whyBodyText(card: LensCard): string {
 }
 
 export const whyBannerText = (card: LensCard): string => `#${card.id} Why? asked in the thread.`
+
+/** A read failed while an approve call is open: the approve may still land, so the lens does not say "Nothing was decided.". */
+export const CANNOT_REACH_TEXT = 'Cannot reach the backend.'
+
+/** TC58: an approve got no answer in 10 s. The backend may have stored it, so the lens never says "Nothing was decided." and sends no second approve. */
+export const UNKNOWN_APPROVE_TEXT = 'Cannot reach the backend.\nResult unknown. Check the card in Telegram.'
