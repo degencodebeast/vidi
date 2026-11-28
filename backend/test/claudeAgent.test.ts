@@ -418,3 +418,32 @@ test('agent an unwritable actions log means no paid call', async (t) => {
     assert.equal(client.calls.length, 0)
   })
 })
+
+test('agent a missing actions log folder means no paid call', async (t) => {
+  await withBackend(t, async ({ env, fetchImpl, dir, hookCalls }) => {
+    const client = fakeClaude(toolReply(PLAN))
+    const result = await runClaudeAgent({
+      env: { ...env, AOH_ACTIONS_LOG: join(dir, 'no-such-folder', 'ACTIONS.log') },
+      clientFor: () => client,
+      fetchImpl,
+      now: () => NOW,
+    })
+    assert.deepEqual(result, { kind: 'no_request', why: 'no_actions_log' })
+    assert.equal(client.calls.length, 0)
+    assert.equal(hookCalls.length, 0)
+  })
+})
+
+test('agent a read-only actions log means no paid call', async (t) => {
+  await withBackend(t, async ({ env, fetchImpl, dir, hookCalls }) => {
+    const log = join(dir, 'ACTIONS.log')
+    writeFileSync(log, '')
+    chmodSync(log, 0o444)
+    const client = fakeClaude(toolReply(PLAN))
+    const result = await runClaudeAgent({ env: { ...env, AOH_ACTIONS_LOG: log }, clientFor: () => client, fetchImpl, now: () => NOW })
+    assert.deepEqual(result, { kind: 'no_request', why: 'no_actions_log' })
+    assert.equal(client.calls.length, 0)
+    assert.equal(hookCalls.length, 0)
+    assert.equal(readFileSync(log, 'utf8'), '', 'nothing was written')
+  })
+})

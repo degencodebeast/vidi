@@ -7,7 +7,7 @@ import { runInNewContext } from 'node:vm'
 import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createCardService } from '../src/card.ts'
+import { createCardService, type CardService } from '../src/card.ts'
 import { loadConfig } from '../src/config.ts'
 import { HOOK_PATH, signHook, verifyHookSignature } from '../src/hook.ts'
 import { startHttp } from '../src/http.ts'
@@ -31,7 +31,12 @@ type Fixture = {
   post: (body: unknown, options?: { secret?: string; timestamp?: string; raw?: string; headers?: Record<string, string> }) => Promise<Answer>
 }
 
-async function withHook(t: TestContext, run: (fixture: Fixture) => Promise<void>, hook: 'on' | 'off' = 'on'): Promise<void> {
+async function withHook(
+  t: TestContext,
+  run: (fixture: Fixture) => Promise<void>,
+  hook: 'on' | 'off' = 'on',
+  wrapCards: (cards: CardService) => CardService = (cards) => cards,
+): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), 'aoh-hook-'))
   const refusalsPath = join(dir, 'refusals.log')
   const store = new DecisionStore(':memory:', { refusalsPath })
@@ -59,7 +64,7 @@ async function withHook(t: TestContext, run: (fixture: Fixture) => Promise<void>
             requesters: ['pagelog', AGENT],
             capMinor: { USDC: 10_000_000_000, USD: 100 },
             chatId: () => GROUP,
-            cards,
+            cards: wrapCards(cards),
           },
         }
       : {}),
@@ -355,36 +360,43 @@ test('§6 an oversized unsigned body is never held in memory', async (t) => {
     gc()
     const before = process.memoryUsage().arrayBuffers
     let held = 0
+    let sent = 0
+    let answeredAfter = -1
     const status = await new Promise<number>((resolve, reject) => {
+      let answered = false
       const req = httpRequest(
         { host: '127.0.0.1', port, path: HOOK_PATH, method: 'POST', headers: { 'x-aoh-timestamp': NOW_S, 'x-aoh-signature': `sha256=${'0'.repeat(64)}` } },
         (res) => {
+          answered = true
+          answeredAfter = sent
           res.resume()
-          res.on('end', () => resolve(res.statusCode ?? 0))
+          // Wait a moment, then read what the server still holds.
+          setTimeout(() => {
+            gc()
+            held = process.memoryUsage().arrayBuffers - before
+            req.destroy()
+            resolve(res.statusCode ?? 0)
+          }, 300)
         },
       )
-      req.on('error', reject)
+      req.on('error', (error) => (answered ? undefined : reject(error)))
       // One reused 1 MB chunk on the sending side, so only the server's copies count.
       const chunk = Buffer.alloc(MB, 0x61)
-      let sent = 0
       const pump = (): void => {
-        while (sent < TOTAL) {
+        while (sent < TOTAL && !answered) {
           sent += 1
           if (!req.write(chunk)) {
             req.once('drain', pump)
             return
           }
         }
-        // All bytes sent, the answer not yet given: what the server still holds now is kept memory.
-        setTimeout(() => {
-          gc()
-          held = process.memoryUsage().arrayBuffers - before
-          req.end()
-        }, 200)
+        if (!answered) req.end()
       }
       pump()
     })
     assert.equal(status, 401)
+    // The hook stops at 4 KB and answers while the body is still being sent.
+    assert.ok(answeredAfter >= 0 && answeredAfter < TOTAL, `answered after ${answeredAfter} of ${TOTAL} MB`)
     assert.ok(held < 8 * MB, `the server held ${Math.round(held / MB)} MB of an unsigned ${TOTAL} MB body`)
     // The §9 rule is unchanged: one BAD_SIGNATURE row for the refused call.
     assert.deepEqual(refusals().map((line) => line.code), ['BAD_SIGNATURE'])
@@ -392,10 +404,63 @@ test('§6 an oversized unsigned body is never held in memory', async (t) => {
   })
 })
 
-test('§6 a signed body over the size limit is BAD_FORMAT and creates nothing', async (t) => {
-  await withHook(t, async ({ store, post }) => {
+test('§6 a body over 4 KB is refused at 4 KB with 401 BAD_SIGNATURE, signed or not', async (t) => {
+  await withHook(t, async ({ store, post, refusals }) => {
     const answer = await post(valid({ reason: 'r'.repeat(5_000) }))
-    assert.deepEqual(answer, { status: 422, body: { state: 'refused', code: 'BAD_FORMAT' } })
+    assert.deepEqual(answer, { status: 401, body: { state: 'refused', code: 'BAD_SIGNATURE' } })
     assert.equal(requestCount(store), 0)
+    assert.deepEqual(refusals().map((line) => [line.code, line.source]), [['BAD_SIGNATURE', 'hook']])
+    // A body just under the limit is still read and checked.
+    const near = JSON.stringify(valid({ request_key: 'near' })).length
+    assert.ok(near < 4_096)
+    assert.equal((await post(valid({ request_key: 'near' }))).status, 201)
   })
+})
+
+test('hook a refused key may be reused after a fix', async (t) => {
+  // (a) Only a created request keeps its key: a 422 keeps none, so the fixed retry is created.
+  await withHook(t, async ({ store, post }) => {
+    assert.deepEqual(await post(valid({ request_key: 'fix-me', amount: '5.00' })), {
+      status: 422,
+      body: { state: 'refused', code: 'OVER_CAP' },
+    })
+    assert.deepEqual(await post(valid({ request_key: 'fix-me', payee: 'Page\nlog' })), {
+      status: 422,
+      body: { state: 'refused', code: 'BAD_FORMAT' },
+    })
+    const retry = await post(valid({ request_key: 'fix-me' }))
+    assert.equal(retry.status, 201)
+    assert.equal(store.get(Number(retry.body.request_id))?.requestKey, 'fix-me')
+    assert.equal(requestCount(store), 1)
+  })
+})
+
+test('hook a rolled-back create keeps no key, and the retry creates exactly one row', async (t) => {
+  // (b) The key is written in the request row's own transaction: a failed card post rolls both back.
+  let failNext = true
+  await withHook(
+    t,
+    async ({ store, post, sent }) => {
+      const failed = await post(valid({ request_key: 'rollback-1' }))
+      assert.deepEqual(failed, { status: 500, body: { state: 'error' } })
+      assert.equal(requestCount(store), 0, 'the request row was rolled back')
+      const retry = await post(valid({ request_key: 'rollback-1' }))
+      assert.equal(retry.status, 201)
+      const rows = store.read((db) => db.prepare('SELECT id FROM requests WHERE request_key = ?').all('rollback-1'))
+      assert.equal(rows.length, 1)
+      await store.outbox.drain(NOW)
+      assert.equal(sent.length, 1, 'one card, for the created request')
+    },
+    'on',
+    (cards) => ({
+      ...cards,
+      postCard: (input, enqueue) => {
+        if (failNext) {
+          failNext = false
+          throw new Error('card post failed')
+        }
+        cards.postCard(input, enqueue)
+      },
+    }),
+  )
 })

@@ -15,6 +15,8 @@ export const HOOK_WINDOW_SECONDS = 300
 
 /** The largest body kept. Six short fields fit many times over; a larger signed body is BAD_FORMAT. */
 const MAX_HOOK_BODY = 4_096
+/** After a refusal at the size limit, a client still sending gets this long before the socket closes. */
+const OVERSIZE_CLOSE_MS = 1_000
 
 /** The agent picks it; it is kept for good, so it must be a short, plain token. */
 const REQUEST_KEY = /^[A-Za-z0-9._:-]{1,128}$/
@@ -123,22 +125,28 @@ export function parseHookBody(raw: string): HookBody {
 }
 
 /**
- * Reads the body once: every chunk goes into the HMAC as it arrives, and only the first
- * MAX_HOOK_BODY bytes are kept. A larger body is hashed to the end and then dropped, so an
- * unsigned body of any size never sits in memory before the signature check.
+ * Reads at most MAX_HOOK_BODY bytes. At the first byte past the limit it stops collecting and
+ * resolves `null` at once, before any HMAC work, so the refusal goes out while the rest is still
+ * arriving. The rest is read and dropped, never kept or hashed, and the handler closes the socket
+ * a second after its answer. Closing at once loses the answer on a client that is still sending.
  */
-function readSigned(req: IncomingMessage, secret: string, timestamp: string): Promise<{ digest: Buffer; body: string | null }> {
+function readBounded(req: IncomingMessage): Promise<Buffer | null> {
   return new Promise((resolve, reject) => {
-    const mac = createHmac('sha256', secret).update(`${timestamp}.`, 'utf8')
-    let kept: Buffer[] = []
+    const kept: Buffer[] = []
     let size = 0
-    req.on('data', (chunk: Buffer) => {
-      mac.update(chunk)
+    const onData = (chunk: Buffer): void => {
       size += chunk.length
-      if (size <= MAX_HOOK_BODY) kept.push(chunk)
-      else kept = []
-    })
-    req.on('end', () => resolve({ digest: mac.digest(), body: size <= MAX_HOOK_BODY ? Buffer.concat(kept).toString('utf8') : null }))
+      if (size <= MAX_HOOK_BODY) {
+        kept.push(chunk)
+        return
+      }
+      req.off('data', onData)
+      kept.length = 0
+      req.resume()
+      resolve(null)
+    }
+    req.on('data', onData)
+    req.on('end', () => resolve(Buffer.concat(kept)))
     req.on('error', reject)
   })
 }
@@ -222,31 +230,29 @@ export function handleHookRequest(context: HookContext, req: IncomingMessage, re
     json(res, 503, { state: 'unavailable' })
     return true
   }
-  const timestamp = header(req, 'x-aoh-timestamp')
-  const signature = header(req, 'x-aoh-signature')
-  const badSignature = (now: Date): void => {
-    store.recordBadSignature({ at: now })
-    log('info', 'hook.refused', { code: 'BAD_SIGNATURE' })
-    const answer = refused(401, 'BAD_SIGNATURE')
-    json(res, answer.status, answer.body)
-  }
-  const reading = headersValid(timestamp, signature, context.now())
-    ? readSigned(req, hook.secret, timestamp as string)
-    : // Bad headers: nothing to check the body against, so it is drained and never kept.
-      new Promise<null>((resolve, reject) => {
-        req.on('end', () => resolve(null))
-        req.on('error', reject)
-        req.resume()
-      })
-  reading
-    .then((read) => {
+  readBounded(req)
+    .then((raw) => {
       const now = context.now()
-      // §6: the window is checked again after the body, so a slow upload cannot outlive it.
-      if (read === null || !headersValid(timestamp, signature, now) || !digestMatches(signature as string, read.digest)) {
-        return badSignature(now)
+      // A body over the limit is never checked: it cannot be shown to be signed, so it is refused as
+      // BAD_SIGNATURE (§9: 401 and one row), signed or not.
+      const signed =
+        raw !== null &&
+        verifyHookSignature({
+          secret: hook.secret,
+          timestamp: header(req, 'x-aoh-timestamp'),
+          signature: header(req, 'x-aoh-signature'),
+          rawBody: raw,
+          now,
+        })
+      if (!signed) {
+        store.recordBadSignature({ at: now })
+        log('info', 'hook.refused', { code: 'BAD_SIGNATURE' })
+        const answer = refused(401, 'BAD_SIGNATURE')
+        json(res, answer.status, answer.body)
+        if (raw === null) setTimeout(() => req.destroy(), OVERSIZE_CLOSE_MS).unref()
+        return
       }
-      // A signed body over the size limit is BAD_FORMAT, like any body that does not parse.
-      const answer = decide({ store, hook, now }, read.body ?? '')
+      const answer = decide({ store, hook, now }, raw.toString('utf8'))
       json(res, answer.status, answer.body)
     })
     .catch((error: unknown) => {
