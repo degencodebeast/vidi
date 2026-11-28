@@ -16,6 +16,7 @@ Tested in the simulator only (Even Hub simulator 0.9.5, SDK 0.0.16). Not tested 
 - `app/`: the lens app for the Even Realities G2 (Even Hub).
 - `backend/`: the gate. Telegram intake, the signed agent hook, decisions, the grant and consume routes, and the card thread.
 - `scripts/`: the stand-in spender, the Claude agent script, the replay check, the refusal count, the Arc transfer and packing.
+- `deploy/`: the hosted backend. The container image, the proxy file and the run guide.
 - `evidence/`: screens and logs for each claim. `evidence/README.md` lists them.
 - `JUDGE.md`: a five-minute path to check each claim.
 
@@ -83,7 +84,7 @@ The demo names (Northwind Hosting, Quillstack Design, Parkline Domains) are inve
 ## Future work
 
 - Name the agent's budget lock after the cost log's file identity (device and inode), so that hard links to the log share one lock.
-- A rate cap on refusal-log lines from the agent hook. The hook listens on 127.0.0.1 only, so each refusal keeps its one line today.
+- A rate cap on refusal-log lines from the agent hook. The hook is not reachable from outside: locally the backend listens on 127.0.0.1, and when hosted the proxy does not pass the hook. So each refusal keeps its one line today.
 - A Telegram message to the approver when a second device tries to pair. Today the alert shows on the lens only.
 - A key on the lens that cannot be copied out (WebCrypto `crypto.subtle`), if the Even WebView supports it. Not tested.
 - Voice approve and a short cancel window after an approve are planned. They are not in this build: an approve on the lens commits at once.
