@@ -2,9 +2,12 @@ import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { appendFileSync, mkdtempSync, readFileSync } from 'node:fs'
+import { execFile } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { runConsume, runGrant, type Receipt } from '../../scripts/spender.ts'
 import { startHttp } from '../src/http.ts'
 import { DecisionStore, Store } from '../src/store.ts'
@@ -231,4 +234,80 @@ test('§5 runner rule: a status and state that do not match never spend', async 
   const consumed = await runConsume(1, { base, receipts })
   assert.equal(consumed.state, 'mismatch')
   assert.equal(consumed.spent, false)
+})
+
+// ---------------------------------------------------------------- the real command line
+
+const SCRIPT = fileURLToPath(new URL('../../scripts/spender.ts', import.meta.url))
+
+type Run = { code: number; stdout: string; stderr: string }
+
+/** Runs the real script. It must be async: the test server shares this process and a blocked loop would hang it. */
+function spender(args: string[]): Promise<Run> {
+  return new Promise((done) => {
+    execFile(process.execPath, [SCRIPT, ...args], (error, stdout, stderr) => {
+      const code = error === null ? 0 : typeof error.code === 'number' ? error.code : 1
+      done({ code, stdout, stderr })
+    })
+  })
+}
+
+test('S5-02 the grant command writes a granted receipt and exits 0', async (t) => {
+  await withServer(t, async ({ store, base, receipts }) => {
+    const id = create(store)
+    approveAndCommit(store, id)
+    const run = await spender(['grant', String(id), '--terms', TERMS_TEXT, '--base', base, '--receipts', receipts])
+    assert.equal(run.code, 0, run.stderr)
+    const [line, ...rest] = lines(receipts)
+    assert.equal(rest.length, 0)
+    assert.equal(line?.state, 'granted')
+    assert.equal(line?.grant_id, GRANT_1)
+    assert.equal(line?.terms_hash, HASH)
+    assert.equal((JSON.parse(run.stdout) as Receipt).state, 'granted')
+  })
+})
+
+test('S5a-01 the consume command spends once from the last granted receipt', async (t) => {
+  await withServer(t, async ({ store, base, receipts }) => {
+    const id = create(store)
+    approveAndCommit(store, id)
+    await spender(['grant', String(id), '--terms', TERMS_TEXT, '--base', base, '--receipts', receipts])
+    const run = await spender(['consume', String(id), '--base', base, '--receipts', receipts])
+    assert.equal(run.code, 0, run.stderr)
+    const last = lines(receipts).at(-1)
+    assert.equal(last?.state, 'consumed')
+    assert.equal(last?.spent, true)
+    assert.equal(last?.grant_id, GRANT_1)
+    assert.notEqual(store.grants(id)[0]?.consumed_at, null)
+  })
+})
+
+test('S5a-02 consume --again answers already_consumed and spends nothing', async (t) => {
+  await withServer(t, async ({ store, base, receipts }) => {
+    const id = create(store)
+    approveAndCommit(store, id)
+    await spender(['grant', String(id), '--terms', TERMS_TEXT, '--base', base, '--receipts', receipts])
+    await spender(['consume', String(id), '--base', base, '--receipts', receipts])
+    const run = await spender(['consume', String(id), '--again', '--base', base, '--receipts', receipts])
+    assert.notEqual(run.code, 0)
+    const last = lines(receipts).at(-1)
+    assert.equal(last?.state, 'already_consumed')
+    assert.equal(last?.spent, false)
+    assert.equal(last?.again, true)
+    assert.equal(lines(receipts).filter((line) => line.spent).length, 1)
+  })
+})
+
+test('§5 a bad or missing --terms exits non-zero and writes no receipt', async (t) => {
+  await withServer(t, async ({ store, base, receipts }) => {
+    const id = create(store)
+    approveAndCommit(store, id)
+    const missing = await spender(['grant', String(id), '--base', base, '--receipts', receipts])
+    const bad = await spender(['grant', String(id), '--terms', 'pay him soon', '--base', base, '--receipts', receipts])
+    const noId = await spender(['grant', 'abc', '--terms', TERMS_TEXT, '--base', base, '--receipts', receipts])
+    assert.notEqual(missing.code, 0)
+    assert.notEqual(bad.code, 0)
+    assert.notEqual(noId.code, 0)
+    assert.equal(existsSync(receipts), false)
+  })
 })
