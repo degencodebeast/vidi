@@ -54,16 +54,103 @@ function approvingRows(dbPath: string): number {
   }
 }
 
-// A text check for any member use of the store's two-step `approve` and `timer` outside store.ts:
-// `.approve` not followed by a name character (so `(`, ` (`, `.call`, `.bind`), the quoted
-// bracket forms, and an unquoted name in a destructuring `{ ... } =`. A computed key such as
+// The store's two-step `approve` and `timer` must stay unused outside store.ts. The check fails on
+// any code use of the bare words `approve` or `timer` (strings and comments do not count), and on
+// the quoted names in `Reflect.get(...)` or in brackets after a name. A computed key such as
 // `store[k](x)` cannot be found by text and is not checked here.
-const STORED_STEP = [
-  /\.\s*(approve|timer)(?![\w$])/,
-  /\[\s*(['"`])(approve|timer)\1\s*\]/,
-  /\{[^{}]*(?<![\w$'"`])(approve|timer)(?![\w$'"`])[^{}]*\}\s*=(?![=>])/,
+
+/** The source without comments; with `blankStrings`, string text is blanked too (code in `${}` stays). Line breaks stay. */
+function codeOnly(text: string, blankStrings: boolean): string {
+  const lineBreaks = (part: string): string => part.replace(/[^\n]/g, '')
+  const resume: number[] = []
+  let out = ''
+  let depth = 0
+  let i = 0
+  const template = (): void => {
+    const start = i
+    while (i < text.length && text[i] !== '`' && !(text[i] === '$' && text[i + 1] === '{')) i += text[i] === '\\' ? 2 : 1
+    out += blankStrings ? `${lineBreaks(text.slice(start, i))} ` : text.slice(start, i)
+    if (text[i] === '`') {
+      out += '`'
+      i++
+    } else if (i < text.length) {
+      out += '${'
+      i += 2
+      resume.push(depth)
+      depth++
+    }
+  }
+  while (i < text.length) {
+    const c = text[i]
+    if (c === '/' && text[i + 1] === '/') {
+      while (i < text.length && text[i] !== '\n') i++
+      continue
+    }
+    if (c === '/' && text[i + 1] === '*') {
+      const end = text.indexOf('*/', i + 2)
+      const stop = end < 0 ? text.length : end + 2
+      out += `${lineBreaks(text.slice(i, stop))} `
+      i = stop
+      continue
+    }
+    if (c === "'" || c === '"') {
+      const start = i++
+      while (i < text.length && text[i] !== c && text[i] !== '\n') i += text[i] === '\\' ? 2 : 1
+      i++
+      out += blankStrings ? `${c} ${c}` : text.slice(start, i)
+      continue
+    }
+    if (c === '`') {
+      out += '`'
+      i++
+      template()
+      continue
+    }
+    if (c === '{') depth++
+    if (c === '}') {
+      depth--
+      if (resume.at(-1) === depth) {
+        resume.pop()
+        out += '}'
+        i++
+        template()
+        continue
+      }
+    }
+    out += c
+    i++
+  }
+  return out
+}
+
+type Allowed = { file: string; word: 'approve' | 'timer'; count: number; reason: string }
+
+/** Today's uses that are not the store's steps. The count is exact, so one more use fails. */
+const ALLOWED: Allowed[] = [
+  { file: 'lensRoutes.ts', word: 'timer', count: 3, reason: 'the local setTimeout handle of the lens long poll wait' },
+  { file: 'outbox.ts', word: 'timer', count: 6, reason: 'local setTimeout and setInterval handles of the send timeout and the drain loop' },
 ]
-const usesStoredStep = (text: string): boolean => STORED_STEP.some((pattern) => pattern.test(text))
+
+/** Each use of `approve` or `timer` in the source text. */
+function storedStepUses(text: string): string[] {
+  const words = [...codeOnly(text, true).matchAll(/(?<![\w$])(approve|timer)(?![\w$])/g)].map((m) => m[1]!)
+  const kept = codeOnly(text, false)
+  const quoted = [
+    ...kept.matchAll(/Reflect\.\w+\([^)]*?(['"`])(approve|timer)\1/g),
+    ...kept.matchAll(/[\w$)\].]\s*\[\s*(['"`])(approve|timer)\1\s*\]/g),
+  ].map((m) => m[2]!)
+  return [...words, ...quoted]
+}
+
+/** The words whose use count in `file` is not exactly what the allowlist explains. */
+function unexplained(file: string, text: string, allowed: Allowed[] = ALLOWED): string[] {
+  const found = storedStepUses(text)
+  return (['approve', 'timer'] as const).filter((word) => {
+    const count = found.filter((use) => use === word).length
+    const allow = allowed.find((entry) => entry.file === file && entry.word === word)?.count ?? 0
+    return count !== allow
+  })
+}
 
 test('TC44 the stored step matcher catches each way to reach approve or timer', () => {
   const caught = [
@@ -76,25 +163,36 @@ test('TC44 the stored step matcher catches each way to reach approve or timer', 
     'const { approve } = store; approve.call(store, x)',
     'store.approve ({ requestId })',
     'const { requestId, timer: tick } = store',
+    'function f({ approve }: DecisionStore, store) { return approve.call(store, input) }',
+    'const { approve }: DecisionStore = store',
+    "Reflect.get(store, 'approve')",
+    'const line = `${store.approve(x)}`',
   ]
-  for (const text of caught) assert.equal(usesStoredStep(text), true, text)
-  // Words and strings that are not a use of the stored steps.
+  for (const text of caught) assert.notDeepEqual(unexplained('sample.ts', text), [], text)
+  // Words, strings and comments that are not a use of the stored steps.
   const clean = [
     "action: 'approve'",
     "type Action = 'approve' | 'hold'",
     "reduce(gate, { type: 'timer', attemptId })",
-    'const timer = setInterval(tick, 10); timer.unref(); clearInterval(timer)',
     'store.approved, approve_attempts, approver',
     'const { approver } = config',
+    '// the store.approve step\n/* store.timer(x) */ const text = `approve ${n}`',
   ]
-  for (const text of clean) assert.equal(usesStoredStep(text), false, text)
+  for (const text of clean) assert.deepEqual(unexplained('sample.ts', text), [], text)
+  // A local timer handle passes only through an exact allowlist entry.
+  const local = 'const timer = setInterval(tick, 10); timer.unref(); clearInterval(timer)'
+  const entry: Allowed = { file: 'sample.ts', word: 'timer', count: 3, reason: 'a local interval handle' }
+  assert.deepEqual(unexplained('sample.ts', local), ['timer'])
+  assert.deepEqual(unexplained('sample.ts', local, [entry]), [])
+  assert.deepEqual(unexplained('sample.ts', `${local}; store.timer(x)`, [entry]), ['timer'])
 })
 
 test('TC44 no product path calls the stored approve or timer', () => {
-  const callers = readdirSync(SRC, { recursive: true, encoding: 'utf8' })
-    .filter((name) => name.endsWith('.ts') && name !== 'store.ts')
-    .filter((name) => usesStoredStep(readFileSync(join(SRC, name), 'utf8')))
+  const files = readdirSync(SRC, { recursive: true, encoding: 'utf8' }).filter((name) => name.endsWith('.ts') && name !== 'store.ts')
+  const callers = files.filter((name) => unexplained(name, readFileSync(join(SRC, name), 'utf8')).length > 0)
   assert.deepEqual(callers, [])
+  // Each allowlist entry still names a real file, so a stale entry is removed.
+  for (const entry of ALLOWED) assert.ok(files.includes(entry.file), entry.file)
 })
 
 test('TC44 a crash inside the lens approve leaves the request pending after restart', () => {
