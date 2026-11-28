@@ -216,3 +216,46 @@ test('approve failed screen names the request id', () => {
   const s = screenFor(stateOf(body([card({ id: 12 }), card({ id: 13 })], { last_event: { kind: 'approve_failed', request_id: 13 } })), 0)
   assert.equal(s.body.text, '#13 not approved. Try again.')
 })
+
+test('lens shows spend blocked for 5 s after a refused consume', () => {
+  const T0 = Date.parse('2026-11-28T10:00:00.000Z')
+  const at = (ms: number) => new Date(T0 + ms)
+  const store = new DecisionStore(':memory:')
+  const terms = { amountMinor: 7_800_000_000, currency: 'USDC' as const, payee: 'Test Vendor A', reason: 'Q4 hosting' }
+  try {
+    const id = store.create({ chatId: -100, requester: 'Test requester', requesterKind: 'human', now: at(0), valid: true, actor: 'Test requester', source: 'telegram', terms }).requestId
+    const hash = store.get(id)!.termsHash
+    const approved = store.lensDecision({ requestId: id, action: 'approve', termsHash: hash, approver: true, actor: '11', now: at(1_000) })
+    const consume = (ms: number) =>
+      store.consume({ requestId: id, grantId: String(approved.grantId), termsHash: hash, receiptRef: 'receipt-01234567', now: at(ms), actor: 'spender', source: 'consume' })
+    const screenAt = (ms: number) => screenFor(stateOf(JSON.parse(JSON.stringify(buildLensView({ store, paired: true, now: at(ms) })))), 0)
+
+    assert.equal(consume(10_000).state, 'consumed')
+    assert.equal(consume(20_000).state, 'already_consumed')
+    for (const ms of [20_000, 22_999]) {
+      const s = screenAt(ms)
+      assert.equal(s.banner.text, 'SPEND BLOCKED.')
+      assert.equal(s.body.text, `#${id} approval was already used.`)
+    }
+    // Within 5 s the normal screen choice returns: the spent request has left the queue (L0).
+    assert.equal(screenAt(23_000).body.text, '0 pending.')
+    assert.equal(screenAt(25_000).body.text, '0 pending.')
+    // At most once per grant and code: a later repeat keeps the normal screen.
+    assert.equal(consume(30_000).state, 'already_consumed')
+    assert.equal(screenAt(30_000).body.text, '0 pending.')
+  } finally {
+    store.close()
+  }
+
+  // One body per code, from the backend's event as it arrives.
+  const bodies: Array<[string, string]> = [
+    ['ALREADY_CONSUMED', '#12 approval was already used.'],
+    ['VOIDED_AFTER_EDIT', '#12 approval is void after an edit.'],
+    ['HELD_AFTER_APPROVAL', '#12 is on hold.'],
+  ]
+  for (const [code, text] of bodies) {
+    const s = screenFor(stateOf(body([card()], { last_event: { kind: 'spend_refused', request_id: 12, code } })), 0)
+    assert.equal(s.banner.text, 'SPEND BLOCKED.')
+    assert.equal(s.body.text, text)
+  }
+})

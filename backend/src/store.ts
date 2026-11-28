@@ -277,6 +277,22 @@ export type LensDecisionInput = {
  */
 export type LensDecisionFollowUp = (result: DecisionResult, enqueue: (item: OutboxEnqueue) => number) => void
 
+/** §12 TC77: the refused spends that post one fixed line in the card's thread. */
+export type SpendRefusalCode = Extract<LensEvent, { kind: 'spend_refused' }>['code']
+
+/**
+ * Work a first refused spend of one grant and code queues in the refusal's own transaction: the
+ * card-thread line (§12 TC77). It must be synchronous and only enqueue; a throw rolls the refusal back.
+ */
+export type SpendRefusalFollowUp = (
+  refusal: { requestId: number; code: SpendRefusalCode },
+  enqueue: (item: OutboxEnqueue) => number,
+) => void
+
+function isSpendRefusalCode(code: RefusalCode | null): code is SpendRefusalCode {
+  return code === 'ALREADY_CONSUMED' || code === 'VOIDED_AFTER_EDIT' || code === 'HELD_AFTER_APPROVAL'
+}
+
 /** §8 L9: the paired lens shows at most one pairing alert in this time. */
 export const PAIR_ALERT_GAP_MS = 30_000
 
@@ -595,6 +611,16 @@ export class DecisionStore {
     if (!pairingColumns.has('approver_name')) this.#db.exec('ALTER TABLE pairing ADD COLUMN approver_name TEXT')
     // §8 L9: when the paired lens last showed the pairing alert, for the one-per-30-s limit.
     if (!pairingColumns.has('pair_alert_at')) this.#db.exec('ALTER TABLE pairing ADD COLUMN pair_alert_at TEXT')
+    // §12 TC77: one row per (request, grant, code) of a refused spend, kept for good, so the
+    // card thread gets one line per grant and code however often the spender retries.
+    this.#db.exec(`CREATE TABLE IF NOT EXISTS spend_refusals (
+      request_id INTEGER NOT NULL,
+      grant_id TEXT NOT NULL,
+      code TEXT NOT NULL,
+      at TEXT NOT NULL,
+      lens_at TEXT,
+      PRIMARY KEY (request_id, grant_id, code)
+    )`)
     // §8 short-lived lens slots. Each holds one JSON payload until its `expires_at` (TC29: read lazily).
     this.#db.exec(`CREATE TABLE IF NOT EXISTS lens_signals (
       slot TEXT PRIMARY KEY CHECK (slot IN ('last_event', 'heard')),
@@ -896,6 +922,7 @@ export class DecisionStore {
     code,
     at,
     actor,
+    afterSpendRefusal,
   }: {
     requestId: number
     termsHash: string
@@ -904,8 +931,14 @@ export class DecisionStore {
     code: 'ALREADY_CONSUMED' | 'STALE_TERMS' | 'VOIDED_AFTER_EDIT' | 'HELD_AFTER_APPROVAL'
     at: Date
     actor: string
+    afterSpendRefusal?: SpendRefusalFollowUp
   }): void {
     this.#transaction(at, (enqueue) => {
+      // §12 TC77: keyed apart from the log line, so a spend refused first by consume and then by a
+      // poll (or the other way) still posts one thread line per grant and code.
+      if (grantId !== null && isSpendRefusalCode(code)) {
+        this.#noteSpendRefusal({ requestId, grantId, code, now: at }, enqueue, afterSpendRefusal)
+      }
       const seen =
         grantId === null
           ? this.#db
@@ -1152,7 +1185,11 @@ export class DecisionStore {
    * `after` queues work in the consume's own transaction, such as the SPENT audit line (§11); it
    * must be synchronous and only enqueue, and a throw rolls the consume back.
    */
-  consume(input: ConsumeInput, after?: (result: DecisionResult, enqueue: (item: OutboxEnqueue) => number) => void): DecisionResult {
+  consume(
+    input: ConsumeInput,
+    after?: (result: DecisionResult, enqueue: (item: OutboxEnqueue) => number) => void,
+    afterSpendRefusal?: SpendRefusalFollowUp,
+  ): DecisionResult {
     return this.#transaction(input.now, (enqueue) => {
       const result = this.#decide(
         input.requestId,
@@ -1165,9 +1202,53 @@ export class DecisionStore {
         },
         { now: input.now, actor: input.actor, source: input.source },
       )
+      // §5a: the three spend codes come only from a grant row of this request and `grant_id`.
+      const code = result.code ?? consumeRefusalCode(result.state)
+      if (isSpendRefusalCode(code)) {
+        this.#noteSpendRefusal({ requestId: input.requestId, grantId: input.grantId, code, now: input.now }, enqueue, afterSpendRefusal)
+      }
       after?.(result, enqueue)
       return result
     })
+  }
+
+  /**
+   * §12 TC77, TC77a: a refused spend of one grant and code, from consume or a grant poll, in the
+   * refusal's own transaction:
+   * - the first one queues the card-thread line; a later one of the same kind posts nothing;
+   * - the lens `last_event` spend_refused is set at most once per grant and code, never over a
+   *   live decision result. A refusal that found one sets nothing, so a later refusal of the same
+   *   kind may still set it. It needs no quiet time: a spend refused after an approve is true.
+   */
+  #noteSpendRefusal(
+    { requestId, grantId, code, now }: { requestId: number; grantId: string; code: SpendRefusalCode; now: Date },
+    enqueue: (item: OutboxEnqueue) => number,
+    afterSpendRefusal: SpendRefusalFollowUp | undefined,
+  ): void {
+    const { changes } = this.#db
+      .prepare('INSERT OR IGNORE INTO spend_refusals (request_id, grant_id, code, at) VALUES (?, ?, ?, ?)')
+      .run(requestId, grantId, code, now.toISOString())
+    if (Number(changes) === 1) afterSpendRefusal?.({ requestId, code }, enqueue)
+
+    const row = this.#db
+      .prepare('SELECT lens_at FROM spend_refusals WHERE request_id = ? AND grant_id = ? AND code = ?')
+      .get(requestId, grantId, code) as { lens_at: string | null }
+    if (row.lens_at !== null || this.#liveDecisionResult(now)) return
+    const setAt = this.#writtenAt ?? now
+    this.#db
+      .prepare('UPDATE spend_refusals SET lens_at = ? WHERE request_id = ? AND grant_id = ? AND code = ?')
+      .run(setAt.toISOString(), requestId, grantId, code)
+    this.#setSignal('last_event', { kind: 'spend_refused', request_id: requestId, code }, now)
+  }
+
+  /** A decision result (approved, held, refused, ...) still shown; an alert (pair_locked, spend_refused) is not one. */
+  #liveDecisionResult(now: Date): boolean {
+    const slot = this.#db.prepare("SELECT payload, expires_at FROM lens_signals WHERE slot = 'last_event'").get() as
+      | { payload: string; expires_at: string }
+      | undefined
+    if (slot === undefined || !signalLive(slot.expires_at, this.#writtenAt ?? now)) return false
+    const { kind } = JSON.parse(slot.payload) as LensEvent
+    return kind !== 'pair_locked' && kind !== 'spend_refused'
   }
 
   // -------------------------------------------------------------------------------------------

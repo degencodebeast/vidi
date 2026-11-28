@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { GrantRecord } from './contract.ts'
 import type { OutcomeState } from './decision.ts'
 import type { OutboxEnqueue } from './outbox.ts'
-import type { DecisionResult, DecisionStore, RequestSnapshot } from './store.ts'
+import type { DecisionResult, DecisionStore, RequestSnapshot, SpendRefusalFollowUp } from './store.ts'
 import { hasUnsafePathSegment, json, rawPath, readBody, requestIdOf } from './httpShared.ts'
 
 /** Matched on the raw path, before `new URL` can normalise dot segments away (§12 W5). */
@@ -64,11 +64,13 @@ function serveGrant({
   res,
   requestId,
   termsHash,
+  afterSpendRefusal,
 }: {
   decisionStore: DecisionStore
   res: ServerResponse
   requestId: number
   termsHash: string
+  afterSpendRefusal?: SpendRefusalFollowUp
 }): void {
   const outcome = decisionStore.checkGrant({ requestId, termsHash })
   const reply = grantReply(decisionStore, outcome, requestId, termsHash)
@@ -85,6 +87,7 @@ function serveGrant({
       code: refusalCode,
       at: new Date(),
       actor: 'spender',
+      ...(afterSpendRefusal === undefined ? {} : { afterSpendRefusal }),
     })
   }
   json(res, reply.status, reply.body)
@@ -186,12 +189,14 @@ async function serveConsume({
   res,
   requestId,
   afterConsume,
+  afterSpendRefusal,
 }: {
   decisionStore: DecisionStore
   req: IncomingMessage
   res: ServerResponse
   requestId: number | 'unknown'
   afterConsume?: ConsumeFollowUp
+  afterSpendRefusal?: SpendRefusalFollowUp
 }): Promise<void> {
   const raw = await readBody(req, MAX_CONSUME_BODY)
   const body = parseConsumeBody(raw)
@@ -209,7 +214,7 @@ async function serveConsume({
       now: new Date(),
       actor: 'spender',
       source: 'consume',
-    }, afterConsume)
+    }, afterConsume, afterSpendRefusal)
   } catch {
     // §5a TC21: `503` only when the consume transaction rolled back. Nothing was consumed.
     return json(res, 503, { state: 'unavailable' })
@@ -262,11 +267,14 @@ export function handleGrantRequest({
   req,
   res,
   afterConsume,
+  afterSpendRefusal,
 }: {
   decisionStore: DecisionStore
   req: IncomingMessage
   res: ServerResponse
   afterConsume?: ConsumeFollowUp
+  /** The card-thread line of a first refused spend (§12 TC77), from consume or a grant poll. */
+  afterSpendRefusal?: SpendRefusalFollowUp
 }): boolean {
   const path = rawPath(req)
   // §12 W5: a dot segment anywhere under /api/ is a bad request, never a normalised match.
@@ -300,7 +308,7 @@ export function handleGrantRequest({
         json(res, 404, { state: 'unknown' })
         return true
       }
-      serveGrant({ decisionStore, res, requestId, termsHash })
+      serveGrant({ decisionStore, res, requestId, termsHash, ...(afterSpendRefusal === undefined ? {} : { afterSpendRefusal }) })
       return true
     }
     if (kind === 'consume' && req.method === 'POST') {
@@ -309,7 +317,14 @@ export function handleGrantRequest({
         json(res, 400, { state: 'bad_request' })
         return true
       }
-      void serveConsume({ decisionStore, req, res, requestId, ...(afterConsume === undefined ? {} : { afterConsume }) }).catch(() => {
+      void serveConsume({
+        decisionStore,
+        req,
+        res,
+        requestId,
+        ...(afterConsume === undefined ? {} : { afterConsume }),
+        ...(afterSpendRefusal === undefined ? {} : { afterSpendRefusal }),
+      }).catch(() => {
         // A body-stream error is not a store error, but the route still never crashes the process.
         if (!res.writableEnded) json(res, 503, { state: 'unavailable' })
       })

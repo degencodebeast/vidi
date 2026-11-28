@@ -362,16 +362,19 @@ test('real backend heard: the voice slot reads as the L2 status line', () => {
   store.close()
 })
 
-test('TC21 a consume of a voided grant leaves last_event null and the card shows L5', () => {
+test('TC21 a consume of a voided grant shows spend blocked for 3 s, then the card shows L5', () => {
   const store = new DecisionStore(':memory:')
   const id = create(store, VENDOR_D)
   const grantId = 'a'.repeat(32)
   store.lensDecision({ requestId: id, action: 'approve', termsHash: termsHash(VENDOR_D), approver: true, actor: '11', actorName: 'Magic', now: at(5), grantId })
   store.amend({ requestId: id, terms: { ...VENDOR_D, amountMinor: 4_950_000_000 }, overCap: false, originalRequester: true, actor: 'Test requester', source: 'telegram', now: at(10) })
-  // The approved result screen has expired by now; the consume must not set a new one.
+  // The approved result screen has expired by now. The refused spend shows SPEND BLOCKED (§12 TC77a), never L6 REFUSED.
   store.consume({ requestId: id, grantId, termsHash: termsHash(VENDOR_D), receiptRef: 'receipt-1', now: at(30), actor: 'spender', source: 'consume' })
   assert.ok(store.refusals().some(line => line.code === 'VOIDED_AFTER_EDIT' && line.source === 'consume'))
-  const payload = JSON.parse(JSON.stringify(buildLensView({ store, paired: true, now: at(31) })))
+  const blocked = screenFor(wire(store, at(31)), 0)
+  assert.equal(blocked.banner.text, 'SPEND BLOCKED.')
+  assert.equal(blocked.body.text, `#${id} approval is void after an edit.`)
+  const payload = JSON.parse(JSON.stringify(buildLensView({ store, paired: true, now: at(33) })))
   assert.equal(payload.last_event, null)
   const s = screenFor(stateOf(payload), 0)
   assert.equal(s.banner.text, '! APPROVAL VOID !')

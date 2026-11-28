@@ -135,7 +135,12 @@ export function startHttp({
         decisionStore: store,
         req,
         res,
-        ...(cards === undefined ? {} : { afterConsume: (result, enqueue) => cards.afterConsume(result, enqueue) }),
+        ...(cards === undefined
+          ? {}
+          : {
+              afterConsume: (result, enqueue) => cards.afterConsume(result, enqueue),
+              afterSpendRefusal: (refusal, enqueue) => cards.afterSpendRefusal(refusal, enqueue),
+            }),
       })
     )
       return

@@ -235,6 +235,12 @@ export type LensEvent =
       kind: 'pair_locked'
       at_display: string
     }
+  | {
+      /** L6 "SPEND BLOCKED." (§12 TC77a): a refused consume or grant poll for a known request. */
+      kind: 'spend_refused'
+      request_id: number
+      code: 'ALREADY_CONSUMED' | 'VOIDED_AFTER_EDIT' | 'HELD_AFTER_APPROVAL'
+    }
 
 export type LensLastDecision = {
   request_id: number

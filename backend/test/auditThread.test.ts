@@ -179,11 +179,12 @@ test('S4-14 a consume posts one SPENT audit line with the grant and the receipt'
       },
     ])
 
-    // One reply per event: a repeat consume is refused and posts no second line.
+    // One reply per event: a repeat consume is refused and posts no second SPENT line, only the
+    // one spend refusal line (§12 TC77).
     const again = await f.consume(grantId, 'r-0013')
     assert.equal(again.status, 409)
     await f.replies()
-    assert.equal(f.sent.length, before + 1)
+    assert.deepEqual(f.sent.slice(before + 1).map((sent) => sent.text), ['Spend refused: this approval was already used.'])
   } finally {
     await f.close()
   }
