@@ -6,6 +6,7 @@ import { log } from './log.ts'
 import { createPairing } from './pairing.ts'
 import { DecisionStore } from './store.ts'
 import { runPollLoop } from './poll.ts'
+import { serverOptions } from './serverOptions.ts'
 import { TelegramClient } from './telegram.ts'
 import { createTransferChecks } from './transferNote.ts'
 
@@ -37,32 +38,16 @@ const transferChecks =
     : createTransferChecks({ store: decisionStore, cards: intake.cards, check: transferCheck ?? (async () => 'not_checked'), now: () => new Date() })
 transferChecks?.resume()
 // The decision store serves the lens, decision, grant and consume routes.
-const server = startHttp({
-  store: decisionStore,
-  pairing,
-  approvers: config.approverUserIds.map(String),
-  ...(intake.cards === undefined ? {} : { cards: intake.cards }),
-  speech: { engine: config.speechEngine, whisper: { config: config.whisper } },
-  // One silent speech call at start, so the first voice command is not a cold start (TC18).
-  warmUp: true,
-  port: config.port,
-  host: config.host,
-  // §9 TC72: the spender's transfer note runs only with a sound secret of its own (see the warning).
-  ...(config.spenderSecret === null ? {} : { spender: { secret: config.spenderSecret } }),
-  ...(transferCheck === undefined || transferChecks === undefined ? {} : { transferChecks }),
-  // §6: the agent hook runs only when its shared secret is set; it posts cards like intake.
-  ...(config.hookSecret === null
-    ? {}
-    : {
-        hook: {
-          secret: config.hookSecret,
-          requesters: config.hookRequesters,
-          capMinor: config.capMinor,
-          chatId: () => intake.activeChatId(),
-          ...(intake.cards === undefined ? {} : { cards: intake.cards }),
-        },
-      }),
-})
+const server = startHttp(
+  serverOptions({
+    config,
+    store: decisionStore,
+    pairing,
+    ...(intake.cards === undefined ? {} : { cards: intake.cards }),
+    chatId: () => intake.activeChatId(),
+    ...(transferCheck === undefined || transferChecks === undefined ? {} : { transferChecks }),
+  }),
+)
 
 let running = true
 const stop = (): void => {
