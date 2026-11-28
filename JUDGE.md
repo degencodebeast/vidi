@@ -58,6 +58,8 @@ Helper tests for the simulator driver (one test is skipped on purpose):
 node --test .claude/skills/verify/helpers/sim.test.mjs .claude/skills/verify/helpers/opening.test.mjs
 ```
 
+To pack the lens app into an `.ehpk` file, run `bash scripts/pack.sh <path outside this repository>`. The packed app needs a local backend on localhost:8787.
+
 ## 3. Check each claim
 
 The README proof table has one row per claim. Each row names the command and the proof files. The proof files are in `evidence/`. `evidence/README.md` has one row per file with what it shows and the exact test data.
