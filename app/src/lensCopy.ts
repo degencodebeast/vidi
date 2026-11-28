@@ -10,7 +10,22 @@ export type LensCard = {
   payee_status: 'known' | 'new'
   payee_last_amount_display?: string
   cap_share_pct: number
+  why_asked: boolean
+  teammate_reply?: string
+  voided?: LensVoided
 }
+
+/** L5: present on a card while the amend that voided its approval is the newest change. */
+export type LensVoided = { amount_old_display: string; amount_new_display: string; delta_display: string }
+
+/** `heard` (L2): the last voice command. `none` is L8, which a later screen set draws. */
+export type LensHeard = { text: string; delay_ms: number; action: 'approve' | 'hold' | 'none' }
+
+/** The result screens this build draws. `refused` (L6) and `pair_locked` (L9) are read as no event. */
+export type LensEvent =
+  | { kind: 'approve_failed'; request_id: number }
+  | { kind: 'approved'; request_id: number; amount_display: string; payee: string; decided_at_display: string; queue_count: number }
+  | { kind: 'held' | 'held_before_spend'; request_id: number; amount_display: string; payee: string; decided_at_display: string }
 
 export type LensLastDecision = { request_id: number; state: string; decided_at_display: string }
 
@@ -18,6 +33,8 @@ export type LensView = {
   queue_count: number
   cards: LensCard[]
   last_decision: LensLastDecision | null
+  heard: LensHeard | null
+  last_event: LensEvent | null
   version: string
 }
 
@@ -41,15 +58,42 @@ function isCard(v: unknown): v is LensCard {
     typeof v.created_at_display === 'string' &&
     (v.payee_status === 'known' || v.payee_status === 'new') &&
     (v.payee_last_amount_display === undefined || typeof v.payee_last_amount_display === 'string') &&
-    typeof v.cap_share_pct === 'number'
+    typeof v.cap_share_pct === 'number' &&
+    typeof v.why_asked === 'boolean' &&
+    (v.teammate_reply === undefined || typeof v.teammate_reply === 'string') &&
+    (v.voided === undefined || isVoided(v.voided))
   )
+}
+
+function isVoided(v: unknown): v is LensVoided {
+  return isObject(v) && typeof v.amount_old_display === 'string' && typeof v.amount_new_display === 'string' && typeof v.delta_display === 'string'
+}
+
+function isHeard(v: unknown): v is LensHeard {
+  return isObject(v) && typeof v.text === 'string' && typeof v.delay_ms === 'number' && (v.action === 'approve' || v.action === 'hold' || v.action === 'none')
+}
+
+const isText = (v: unknown): v is string => typeof v === 'string'
+
+/** A drawn result screen, `null` for no event or a kind this build does not draw, and `'bad'` for a drawn kind with a wrong field. */
+function eventFrom(v: unknown): LensEvent | null | 'bad' {
+  if (v === null || v === undefined) return null
+  if (!isObject(v)) return 'bad'
+  if (v.kind === 'approve_failed') return typeof v.request_id === 'number' ? { kind: v.kind, request_id: v.request_id } : 'bad'
+  if (v.kind === 'approved' || v.kind === 'held' || v.kind === 'held_before_spend') {
+    const { request_id, amount_display, payee, decided_at_display, queue_count } = v
+    if (typeof request_id !== 'number' || !isText(amount_display) || !isText(payee) || !isText(decided_at_display)) return 'bad'
+    if (v.kind !== 'approved') return { kind: v.kind, request_id, amount_display, payee, decided_at_display }
+    return typeof queue_count === 'number' ? { kind: 'approved', request_id, amount_display, payee, decided_at_display, queue_count } : 'bad'
+  }
+  return null
 }
 
 function isLastDecision(v: unknown): v is LensLastDecision {
   return isObject(v) && typeof v.request_id === 'number' && typeof v.state === 'string' && typeof v.decided_at_display === 'string'
 }
 
-/** Reads the §8 payload: `paired`, `queue_count`, `cards`, `last_decision`, `version`. Anything malformed is `null`. */
+/** Reads the §8 payload: `paired`, `queue_count`, `cards`, `heard`, `last_event`, `last_decision`, `version`. Anything malformed is `null`. `window` is always null in this build (the approve window was cut) and is not read. */
 export function lensViewFrom(body: unknown): LensAnswer | null {
   if (!isObject(body) || typeof body.version !== 'string') return null
   if (body.paired === false) return { kind: 'unpaired', version: body.version }
@@ -58,7 +102,11 @@ export function lensViewFrom(body: unknown): LensAnswer | null {
   if (!cards.every(isCard)) return null
   const last = body.last_decision ?? null
   if (last !== null && !isLastDecision(last)) return null
-  return { kind: 'view', view: { queue_count: body.queue_count, cards, last_decision: last, version: body.version } }
+  const heard = body.heard ?? null
+  if (heard !== null && !isHeard(heard)) return null
+  const event = eventFrom(body.last_event)
+  if (event === 'bad') return null
+  return { kind: 'view', view: { queue_count: body.queue_count, cards, last_decision: last, heard, last_event: event, version: body.version } }
 }
 
 export const L0_BANNER = 'APPROVE OR HOLD        test data'
@@ -94,3 +142,45 @@ export function cardBodyText(card: LensCard): string {
 export function lastLineText(last: LensLastDecision | null): string {
   return last === null ? '' : `Last: #${last.request_id} ${last.state} ${last.decided_at_display}.`
 }
+
+export const RESULT_HELP = 'tap approve . say "hold"'
+export const APPROVE_FAILED_TEXT = 'Not approved. Try again.'
+
+/** L2: the last voice command and its measured delay, for the status line. `none` is not drawn here. */
+export function heardText(heard: LensHeard | null): string {
+  return heard === null || heard.action === 'none' ? '' : `Heard: ${heard.text} (${heard.delay_ms} ms)`
+}
+
+/** L3, L4, L4a: banner and body of a result screen. They read only the event's own fields: the request has left the queue. */
+export function eventCopy(event: LensEvent): { banner: string; body: string; bannerColor: number; bodyColor: number } | null {
+  if (event.kind === 'approve_failed') return null
+  const terms = `${event.amount_display} to ${event.payee}`
+  if (event.kind === 'approved') {
+    return { banner: `APPROVED ${event.decided_at_display}`, body: `${terms}\nPosted in the thread. ${event.queue_count} pending.`, bannerColor: 4, bodyColor: 3 }
+  }
+  if (event.kind === 'held') return { banner: `HELD ${event.decided_at_display}`, body: `${terms}\nPosted in the thread.`, bannerColor: 3, bodyColor: 3 }
+  return {
+    banner: `HELD BEFORE SPEND ${event.decided_at_display}`,
+    body: `#${event.request_id} ${terms}\nThe approval is withdrawn.\nThe spender gets no grant.`,
+    bannerColor: 4,
+    bodyColor: 3,
+  }
+}
+
+export const L5_BANNER = '! APPROVAL VOID !'
+
+/** L5 body: `4,200 -> 4,950 USDC  (+750)` when both amounts share a currency, else both amounts whole. */
+export function voidedBodyText(card: LensCard, voided: LensVoided): string {
+  const old = /^(.*) ([A-Z]{3,5})$/.exec(voided.amount_old_display)
+  const next = /^(.*) ([A-Z]{3,5})$/.exec(voided.amount_new_display)
+  const change = old && next && old[2] === next[2] ? `${old[1]} -> ${voided.amount_new_display}` : `${voided.amount_old_display} -> ${voided.amount_new_display}`
+  const delta = voided.delta_display === '' ? '' : `  (${voided.delta_display})`
+  return [`${change}${delta}`, `${card.payee} | ${card.reason}`, 'Old approval is void. Decide again.'].join('\n')
+}
+
+/** L7 body: the teammate's reply, or who the lens waits for. */
+export function whyBodyText(card: LensCard): string {
+  return card.teammate_reply === undefined ? `Waiting for ${card.requester}.` : `Reply: "${card.teammate_reply}"`
+}
+
+export const whyBannerText = (card: LensCard): string => `#${card.id} Why? asked in the thread.`
