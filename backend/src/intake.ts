@@ -55,6 +55,11 @@ export async function handleUpdates({
   }
 }
 
+/** The one log line per update that the poll loop writes: the update id and the outcome kind, never its fields (a pair code stays out). */
+export function logOutcome(update: TgUpdate, outcome: IntakeOutcome): void {
+  if (outcome.kind !== 'ignored') log('info', 'intake.outcome', { update_id: update.update_id, kind: outcome.kind })
+}
+
 /**
  * Telegram intake. Each update is one `runUpdate` transaction: the `processed_updates` claim, the
  * decision and every reply or card edit (as outbox rows) commit together, and a duplicate update
