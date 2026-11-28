@@ -12,6 +12,24 @@ export type Config = {
   dbPath: string
   /** §8 voice: the speech-to-text engine; Parakeet unless `AOH_SPEECH_ENGINE=whisper` (TC36). */
   speechEngine: SpeechEngine
+  /** §6: the agent hook's shared secret, from `AOH_HOOK_SECRET`; null keeps the hook off (503). */
+  hookSecret: string | null
+  /** §6: the agent names the hook accepts as `requester` (§3); anything else gets NOT_REQUESTER. */
+  hookRequesters: readonly string[]
+}
+
+/** §3: the agent requesters. Fixed here, never read from a request or from model text. */
+export const HOOK_REQUESTERS = ['pagelog', 'pagelog-stand-in'] as const
+
+/** A shorter shared secret is refused at start, so a guessable one never runs. */
+const MIN_HOOK_SECRET_LENGTH = 32
+
+function hookSecret(env: NodeJS.ProcessEnv): string | null {
+  const value = env.AOH_HOOK_SECRET?.trim()
+  if (!value) return null
+  // The message names the setting only, never the value.
+  if (value.length < MIN_HOOK_SECRET_LENGTH) throw new Error(`setting AOH_HOOK_SECRET is shorter than ${MIN_HOOK_SECRET_LENGTH} characters`)
+  return value
 }
 
 function required(env: NodeJS.ProcessEnv, name: string): string {
@@ -43,5 +61,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     port: integer(env.AOH_PORT?.trim() || '8787', 'AOH_PORT'),
     dbPath: env.AOH_DB_PATH?.trim() || 'data/approve-or-hold.sqlite',
     speechEngine: speechEngine(env.AOH_SPEECH_ENGINE?.trim() || 'parakeet'),
+    hookSecret: hookSecret(env),
+    hookRequesters: HOOK_REQUESTERS,
   }
 }

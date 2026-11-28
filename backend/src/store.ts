@@ -1200,6 +1200,45 @@ export class DecisionStore {
     }
   }
 
+  /**
+   * §6: a valid agent request through the hook. The `request_key` lookup and the create run in one
+   * transaction, so two posts with the same key can never both create. A key already seen, at any
+   * time and in any state, answers the first request's id and writes one DUPLICATE_REQUEST_KEY row.
+   */
+  createAgentRequest(
+    input: Omit<CreateRequestInput, 'requestKey' | 'requesterKind' | 'valid' | 'refusal' | 'source' | 'requestId'> & {
+      requestKey: string
+      /** Over the per-request cap (§1): refused OVER_CAP, unless the key was already seen. */
+      overCap: boolean
+    },
+  ): { kind: 'created'; requestId: number } | { kind: 'duplicate'; requestId: number } | { kind: 'over_cap' } {
+    const { overCap, ...create } = input
+    return this.#transaction(input.now, (enqueue) => {
+      const seen = this.#db.prepare('SELECT id FROM requests WHERE request_key = ?').get(input.requestKey) as { id: number } | undefined
+      if (seen !== undefined) {
+        const requestId = Number(seen.id)
+        this.#recordRefusal(
+          { at: input.now.toISOString(), code: 'DUPLICATE_REQUEST_KEY', request_id: requestId, actor: input.actor, source: 'hook' },
+          enqueue,
+        )
+        return { kind: 'duplicate', requestId }
+      }
+      if (overCap) {
+        this.create({ ...create, terms: null, requesterKind: 'agent', valid: false, refusal: 'OVER_CAP', source: 'hook' })
+        return { kind: 'over_cap' }
+      }
+      const { requestId } = this.create({ ...create, requesterKind: 'agent', valid: true, source: 'hook' })
+      return { kind: 'created', requestId }
+    })
+  }
+
+  /** §9 BAD_SIGNATURE: the hook refused a call before reading its body; one line per call. */
+  recordBadSignature({ at }: { at: Date }): void {
+    this.#transaction(at, (enqueue) => {
+      this.#recordRefusal({ at: at.toISOString(), code: 'BAD_SIGNATURE', actor: 'unknown', source: 'hook' }, enqueue)
+    })
+  }
+
   /** §9 NOT_PAIRED: the route's token check refused before any request lookup; one line per call. */
   recordNotPaired({ at, actor, source }: { at: Date; actor: string; source: 'lens' | 'voice' }): void {
     this.#transaction(at, (enqueue) => {
