@@ -18,8 +18,11 @@ export type Config = {
   hookRequesters: readonly string[]
 }
 
+/** The Claude agent's requester name: the card's "from" line. Fixed here, never taken from model text. */
+export const CLAUDE_AGENT_NAME = 'claude-agent'
+
 /** §3: the agent requesters. Fixed here, never read from a request or from model text. */
-export const HOOK_REQUESTERS = ['pagelog', 'pagelog-stand-in'] as const
+export const HOOK_REQUESTERS: readonly string[] = ['pagelog', 'pagelog-stand-in', CLAUDE_AGENT_NAME]
 
 /** A shorter shared secret is refused at start, so a guessable one never runs. */
 const MIN_HOOK_SECRET_LENGTH = 32

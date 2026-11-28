@@ -1,0 +1,196 @@
+import { randomUUID } from 'node:crypto'
+import { appendFileSync, readFileSync } from 'node:fs'
+import { pathToFileURL } from 'node:url'
+import {
+  AGENT_BUDGET_USD,
+  AGENT_TIMEOUT_MS,
+  ANTHROPIC_MESSAGES_URL,
+  ANTHROPIC_VERSION,
+  DEFAULT_TASK,
+  MAX_TASK_LENGTH,
+  loggedSpendUsd,
+  messagesRequest,
+  paidCallLine,
+  planFromResponse,
+  usageOf,
+  worstCaseRunUsd,
+  type MessagesRequest,
+} from '../backend/src/agentPlan.ts'
+import { CLAUDE_AGENT_NAME } from '../backend/src/config.ts'
+import { log } from '../backend/src/log.ts'
+import { BASE_DEFAULT, postHookRequest } from './stand-in-agent.ts'
+
+/**
+ * A real Claude agent for the demo (test data). It asks Claude for one plan, then posts it as a
+ * spend request through the signed agent hook, like any other agent. It can only request: it
+ * calls no other route. Its "from" name is fixed in config, never taken from Claude's answer.
+ *
+ * Usage, with the settings in the environment (Node reads them; nothing here reads a file of
+ * secrets): `node scripts/claude-agent.ts [--task "<text>"]`, or `--check-key` to say only whether
+ * the key is set, with no call. Settings: ANTHROPIC_API_KEY, AOH_HOOK_SECRET, AOH_ACTIONS_LOG (the
+ * log each paid call appends to, also read for the budget), AOH_BASE (default 127.0.0.1:8787) and
+ * AOH_AGENT_BUDGET_USD (at most the total cap of 5).
+ */
+
+export type ClaudeAnswer = { status: number; body: unknown }
+/** The seam the tests fill with a fake: one Messages API call. It throws on a time-out or network error. */
+export type ClaudeClient = (request: { body: MessagesRequest; timeoutMs: number }) => Promise<ClaudeAnswer>
+
+/** The real client: plain fetch, no SDK. The key goes into the header only. */
+export function createClaudeClient({ apiKey, fetchImpl = fetch }: { apiKey: string; fetchImpl?: typeof fetch }): ClaudeClient {
+  return async ({ body, timeoutMs }) => {
+    const response = await fetchImpl(ANTHROPIC_MESSAGES_URL, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': ANTHROPIC_VERSION },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+    let parsed: unknown = null
+    try {
+      parsed = await response.json()
+    } catch {
+      parsed = null
+    }
+    return { status: response.status, body: parsed }
+  }
+}
+
+export type AgentStop =
+  | 'no_key'
+  | 'no_hook_secret'
+  | 'no_actions_log'
+  | 'bad_task'
+  | 'bad_budget'
+  | 'over_budget'
+  | 'timeout'
+  | 'call_failed'
+  | 'http_status'
+  | 'no_tool_block'
+  | 'cut_off'
+  | 'bad_schema'
+  | 'hook_unreachable'
+
+export type AgentResult = { kind: 'requested'; status: number; body: Record<string, unknown> } | { kind: 'no_request'; why: AgentStop }
+
+type Env = Readonly<Record<string, string | undefined>>
+
+/** `--check-key`: says only whether the key is set. */
+export function checkKeyLine(env: Env): string {
+  return `ANTHROPIC_API_KEY: ${env.ANTHROPIC_API_KEY?.trim() ? 'present' : 'missing'}`
+}
+
+function setting(env: Env, name: string): string | null {
+  return env[name]?.trim() || null
+}
+
+/** At most the total cap; a setting may lower it, never raise it. */
+function budgetUsd(env: Env): number | null {
+  const text = setting(env, 'AOH_AGENT_BUDGET_USD')
+  if (text === null) return AGENT_BUDGET_USD
+  if (!/^\d+(?:\.\d+)?$/.test(text)) return null
+  const value = Number(text)
+  return value <= AGENT_BUDGET_USD ? value : null
+}
+
+function readLog(path: string): string {
+  try {
+    return readFileSync(path, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return ''
+    throw error
+  }
+}
+
+function stop(why: AgentStop, fields: Record<string, string | number> = {}): AgentResult {
+  // One log line per run that makes no request. It names the reason, never a value from the answer.
+  log('warn', 'agent.no_request', { why, ...fields })
+  return { kind: 'no_request', why }
+}
+
+function isTimeout(error: unknown): boolean {
+  return error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')
+}
+
+/** One run: at most one paid call, then at most one signed hook post. */
+export async function runClaudeAgent({
+  env,
+  task = DEFAULT_TASK,
+  clientFor = (apiKey) => createClaudeClient({ apiKey }),
+  fetchImpl = fetch,
+  now = () => new Date(),
+  timeoutMs = AGENT_TIMEOUT_MS,
+}: {
+  env: Env
+  task?: string
+  clientFor?: (apiKey: string) => ClaudeClient
+  /** For the hook post only. */
+  fetchImpl?: typeof fetch
+  now?: () => Date
+  timeoutMs?: number
+}): Promise<AgentResult> {
+  const apiKey = setting(env, 'ANTHROPIC_API_KEY')
+  if (apiKey === null) return stop('no_key')
+  const hookSecret = setting(env, 'AOH_HOOK_SECRET')
+  if (hookSecret === null) return stop('no_hook_secret')
+  const actionsLog = setting(env, 'AOH_ACTIONS_LOG')
+  if (actionsLog === null) return stop('no_actions_log')
+  if (task.trim() === '' || task.length > MAX_TASK_LENGTH) return stop('bad_task')
+  const budget = budgetUsd(env)
+  if (budget === null) return stop('bad_budget')
+  const spent = loggedSpendUsd(readLog(actionsLog))
+  if (spent + worstCaseRunUsd() > budget) return stop('over_budget')
+
+  // The one paid call of this run. Every attempt is logged: an error or a time-out may be billed.
+  let answer: ClaudeAnswer
+  try {
+    answer = await clientFor(apiKey)({ body: messagesRequest(task), timeoutMs })
+  } catch (error) {
+    appendFileSync(actionsLog, `${paidCallLine({ at: now(), usage: null })}\n`, 'utf8')
+    return stop(isTimeout(error) ? 'timeout' : 'call_failed')
+  }
+  appendFileSync(actionsLog, `${paidCallLine({ at: now(), usage: answer.status === 200 ? usageOf(answer.body) : null })}\n`, 'utf8')
+  if (answer.status !== 200) return stop('http_status', { status: answer.status })
+
+  const plan = planFromResponse(answer.body)
+  if (!plan.ok) return stop(plan.why)
+
+  let posted
+  try {
+    posted = await postHookRequest({
+      base: setting(env, 'AOH_BASE') ?? BASE_DEFAULT,
+      secret: hookSecret,
+      now: now(),
+      fetchImpl,
+      body: {
+        request_key: `${CLAUDE_AGENT_NAME}-${randomUUID()}`,
+        // Fixed in config: the model's answer never names the requester.
+        requester: CLAUDE_AGENT_NAME,
+        amount: plan.plan.amount,
+        currency: plan.plan.currency,
+        payee: plan.plan.payee,
+        reason: plan.plan.reason,
+      },
+    })
+  } catch {
+    return stop('hook_unreachable')
+  }
+  const fields: Record<string, string | number> = { status: posted.status }
+  if (typeof posted.body.code === 'string') fields.code = posted.body.code
+  if (typeof posted.body.request_id === 'number') fields.request_id = posted.body.request_id
+  log('info', 'agent.requested', fields)
+  return { kind: 'requested', status: posted.status, body: posted.body }
+}
+
+async function main(argv: readonly string[]): Promise<void> {
+  if (argv.includes('--check-key')) {
+    process.stdout.write(`${checkKeyLine(process.env)}\n`)
+    return
+  }
+  const taskAt = argv.indexOf('--task')
+  const task = taskAt === -1 ? DEFAULT_TASK : (argv[taskAt + 1] ?? '')
+  const result = await runClaudeAgent({ env: process.env, task })
+  process.stdout.write(`${JSON.stringify(result)}\n`)
+  if (result.kind !== 'requested' || result.status !== 201) process.exitCode = 1
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) await main(process.argv.slice(2))
