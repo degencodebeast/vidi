@@ -378,3 +378,26 @@ test('TC21 a consume of a voided grant leaves last_event null and the card shows
   assert.doesNotMatch(everyText(s), /REFUSED|held before the spend/i)
   store.close()
 })
+
+test('L8 heard text with a newline or control character stays on one line', () => {
+  const s = screenFor(stateOf(body([card()], { heard: { text: 'approve\nnow\t\u0007  ok', delay_ms: 5, action: 'none', expires_at: 't' } })), 0)
+  assert.equal(s.status.text, 'Heard: "approve now ok" ?')
+  assert.doesNotMatch(s.status.text, /[\n\t\u0007]/)
+})
+
+test('L8 heard long emoji text is cut by whole characters', () => {
+  const s = screenFor(stateOf(body([card()], { heard: { text: '😀'.repeat(30), delay_ms: 5, action: 'none', expires_at: 't' } })), 0)
+  assert.equal(s.status.text, `Heard: "${'😀'.repeat(23)}..." ?`)
+  assert.equal(s.status.text.isWellFormed(), true)
+})
+
+test('L6 ALREADY_DECIDED a long decider name is cut so the body stays within 40 characters', () => {
+  const fields = { state: 'approved', decided_by: 'A very long display name that goes on and on and on past it', decided_at_display: '14:32' }
+  const s = refusedScreen('ALREADY_DECIDED', fields)
+  assert.ok(s.body.text.length <= 40)
+  assert.match(s.body.text, /^#12 approved by A very long.*\.\.\. 14:32\.$/)
+  const emoji = refusedScreen('ALREADY_DECIDED', { ...fields, decided_by: '😀'.repeat(60) })
+  assert.ok([...emoji.body.text].length <= 40)
+  assert.equal(emoji.body.text.isWellFormed(), true)
+  assert.equal(refusedScreen('ALREADY_DECIDED', { ...fields, decided_by: 'Mag\nic' }).body.text, '#12 approved by Mag ic 14:32.')
+})

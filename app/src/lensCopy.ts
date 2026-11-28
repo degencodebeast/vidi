@@ -179,9 +179,20 @@ export const L8_HELP = 'Say it again, or tap.'
 export function heardText(heard: LensHeard | null): string {
   if (heard === null) return ''
   if (heard.action !== 'none') return `Heard: ${heard.text} (${heard.delay_ms} ms)`
-  const said = heard.text.trim()
+  const said = oneLine(heard.text)
   if (said === '') return 'Heard: nothing clear'
-  return `Heard: "${said.length > 26 ? `${said.slice(0, 23).trimEnd()}...` : said}" ?`
+  return `Heard: "${fit(said, 26)}" ?`
+}
+
+/** Every run of white space or control characters becomes one space, so a status pane never gets a second line. */
+function oneLine(text: string): string {
+  return text.replace(/[\s\p{Cc}]+/gu, ' ').trim()
+}
+
+/** At most `max` whole characters (never half an emoji); a longer text ends in "...". */
+function fit(text: string, max: number): string {
+  const chars = [...text]
+  return chars.length <= max ? text : `${chars.slice(0, Math.max(0, max - 3)).join('').trimEnd()}...`
 }
 
 /** L6 banner and body for a refusal code. A field the backend did not send draws a shorter line, never a made-up one. */
@@ -198,9 +209,13 @@ function refusedCopy(event: LensRefused): { banner: string; body: string } {
       return { banner: 'REFUSED: not the paired lens.', body: 'Only the paired lens can approve.' }
     case 'ALREADY_DECIDED': {
       if (request_id === undefined || fields.state === undefined) return { banner: 'REFUSED: already decided.', body: 'This request is already decided.' }
-      const by = fields.decided_by === undefined ? '' : ` by ${fields.decided_by}`
-      const at = fields.decided_at_display === undefined ? '' : ` ${fields.decided_at_display}`
-      return { banner: 'REFUSED: already decided.', body: `${id} ${fields.state}${by}${at}.` }
+      const at = fields.decided_at_display === undefined ? '' : ` ${oneLine(fields.decided_at_display)}`
+      const head = `${id} ${oneLine(fields.state)}`
+      // The name takes what is left of the 40 characters; with no room for a few letters it is left out.
+      const room = 40 - [...`${head} by .${at}`].length
+      const name = fields.decided_by === undefined ? '' : fit(oneLine(fields.decided_by), room)
+      const by = name === '' || room < 4 ? '' : ` by ${name}`
+      return { banner: 'REFUSED: already decided.', body: `${head}${by}${at}.` }
     }
     case 'STALE_TERMS':
       return { banner: 'REFUSED: the terms changed.', body: 'Showing the new terms.' }
