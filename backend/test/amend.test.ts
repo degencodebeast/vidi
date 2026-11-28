@@ -329,7 +329,7 @@ test('S4-17 an amend after approval voids the grant, shows the voided card and l
   assert.notEqual(h.store.grants(1)[0]?.voided_at, null)
   assert.equal(
     lastEdit(h).text,
-    `[VOIDED: 7,800 -> 8,100 USDC] #1 | approval #${termsHash(terms).slice(0, 4)} is void | new terms #${termsHash(amended).slice(0, 4)} | pending again`,
+    `[VOIDED: 7,800 -> 8,100 USDC] #1 | approval #${termsHash(terms).slice(0, 4)} is void | new terms #${termsHash(amended).slice(0, 4)} | pending again\nTest data. No real payments.`,
   )
   assert.equal(h.store.checkGrant({ requestId: 1, termsHash: termsHash(terms) }).state, 'voided_after_edit')
   const view = buildLensView({ store: h.store, paired: true, now: T3 })

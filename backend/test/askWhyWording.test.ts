@@ -5,8 +5,8 @@ import { whyPostText } from '../src/why.ts'
 import type { RequestSnapshot } from '../src/store.ts'
 
 test('§10 the card button reads Ask why?', () => {
-  const buttons = cardButtons({ id: 7, version: 3 } as RequestSnapshot)
-  assert.deepEqual(buttons, [[{ text: 'Hold', callback_data: 'h:7:3' }, { text: 'Ask why?', callback_data: 'w:7:3' }]])
+  const buttons = cardButtons({ id: 7, version: 3, state: 'pending' } as RequestSnapshot)
+  assert.deepEqual(buttons, [[{ text: 'Hold payment', callback_data: 'h:7:3' }, { text: 'Ask why?', callback_data: 'w:7:3' }]])
 })
 
 test('S4-30 the Why post asks for a reply', () => {

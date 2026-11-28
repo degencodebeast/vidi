@@ -24,17 +24,41 @@ export function whyCallbackData(requestId: number, version: number): string {
   return `w:${requestId}:${version}`
 }
 
+export const HOLD_LABEL = 'Hold payment'
+export const WHY_LABEL = 'Ask why?'
+
+type ButtonName = 'hold' | 'why'
+
+/** TC50: the buttons of each card state. There is no Approve button in any state. */
+export const buttonsPerState: Record<CardState, readonly ButtonName[]> = {
+  pending: ['hold', 'why'],
+  approved: ['hold', 'why'],
+  held: ['why'],
+  held_before_spend: ['why'],
+  consumed: [],
+  voided: [],
+  refused: [],
+}
+
 /** §12 W2: digits only, so a free-text payee or reason never enters `callback_data`. */
-export function cardButtons(request: RequestSnapshot): InlineKeyboardButton[][] {
-  return [
-    [
-      { text: 'Hold', callback_data: holdCallbackData(request.id, request.version) },
-      { text: 'Ask why?', callback_data: whyCallbackData(request.id, request.version) },
-    ],
-  ]
+function buttonFor(name: ButtonName, request: RequestSnapshot): InlineKeyboardButton {
+  return name === 'hold'
+    ? { text: HOLD_LABEL, callback_data: holdCallbackData(request.id, request.version) }
+    : { text: WHY_LABEL, callback_data: whyCallbackData(request.id, request.version) }
+}
+
+export function cardButtons(
+  request: RequestSnapshot,
+  grants: readonly GrantRecord[] = [],
+  versions: readonly RequestVersion[] = [],
+): InlineKeyboardButton[][] {
+  const names = buttonsPerState[cardState(request, grants, versions)]
+  return names.length === 0 ? [] : [names.map((name) => buttonFor(name, request))]
 }
 
 export type CardKind = 'pending' | 'approved' | 'consumed' | 'held' | 'held_before_spend' | 'refused'
+/** A card kind, plus `voided`: the text after an amend voided an approval (S4-17). */
+export type CardState = CardKind | 'voided'
 
 export function cardKind(request: RequestSnapshot, grants: readonly GrantRecord[]): CardKind {
   if (request.state === 'approving') return 'pending'
@@ -45,6 +69,15 @@ export function cardKind(request: RequestSnapshot, grants: readonly GrantRecord[
       : 'held'
   }
   return request.state
+}
+
+export function cardState(
+  request: RequestSnapshot,
+  grants: readonly GrantRecord[],
+  versions: readonly RequestVersion[],
+): CardState {
+  const kind = cardKind(request, grants)
+  return kind === 'pending' && voidedText({ request, grants, versions }) !== null ? 'voided' : kind
 }
 
 export type CardOverride = {
@@ -89,28 +122,28 @@ export function renderCard({
     }
     case 'approved': {
       const grant = activeGrant(request, grants)
-      return `[APPROVED] #${id} | ${amount} -> ${payee} | by ${shownPlain(grant?.decided_by ?? request.requesterName)} ${clock(grant?.decided_at ?? request.createdAt)} | terms #${terms}`
+      return `[APPROVED] #${id} | ${amount} -> ${payee} | by ${shownPlain(grant?.decided_by ?? request.requesterName)} ${clock(grant?.decided_at ?? request.createdAt)} | terms #${terms}\n${TEST_DATA_LINE}`
     }
     case 'consumed': {
       const grant = grants.findLast(
         (row) => row.version === request.version && row.consumed_at !== null,
       )
-      return `[APPROVED, SPENT] #${id} | ${amount} -> ${payee} | grant used ${clock(grant?.consumed_at ?? request.createdAt)}`
+      return `[APPROVED, SPENT] #${id} | ${amount} -> ${payee} | grant used ${clock(grant?.consumed_at ?? request.createdAt)}\n${TEST_DATA_LINE}`
     }
     case 'held': {
       // The holder's display name and the hold time come from the stored record, so a later
       // refresh (for example a stale button) cannot rewrite them as "the approver" and the clock.
       const heldBy = request.heldBy ?? override.heldBy ?? 'the approver'
       const heldAt = request.heldAt ?? override.now?.toISOString() ?? request.createdAt
-      return `[HELD] #${id} | ${amount} -> ${payee} | by ${shownPlain(heldBy)} ${clock(heldAt)}`
+      return `[HELD] #${id} | ${amount} -> ${payee} | by ${shownPlain(heldBy)} ${clock(heldAt)}\n${TEST_DATA_LINE}`
     }
     case 'held_before_spend': {
       const grant = revokedGrant(request, grants)
       const revokedAt = grant?.revoked_at ?? override.now?.toISOString() ?? request.createdAt
-      return `[HELD BEFORE SPEND] #${id} | ${amount} | approval withdrawn ${clock(revokedAt)}`
+      return `[HELD BEFORE SPEND] #${id} | ${amount} | approval withdrawn ${clock(revokedAt)}\n${TEST_DATA_LINE}`
     }
     case 'refused':
-      return `[REFUSED] #${id} | ${amount} -> ${payee} | terms #${terms}`
+      return `[REFUSED] #${id} | ${amount} -> ${payee} | terms #${terms}\n${TEST_DATA_LINE}`
   }
 }
 
@@ -168,7 +201,7 @@ function voidedText({
       : changedFields({ request, versions })
           .map((part) => part.split(' ')[0])
           .join(' and ') + ' changed'
-  return `[VOIDED: ${header}] #${request.id} | approval #${termsId(grant.terms_hash)} is void | new terms #${termsId(request.termsHash)} | pending again`
+  return `[VOIDED: ${header}] #${request.id} | approval #${termsId(grant.terms_hash)} is void | new terms #${termsId(request.termsHash)} | pending again\n${TEST_DATA_LINE}`
 }
 
 function revokedGrant(request: RequestSnapshot, grants: readonly GrantRecord[]): GrantRecord | undefined {
@@ -185,9 +218,14 @@ function activeGrant(request: RequestSnapshot, grants: readonly GrantRecord[]): 
   )
 }
 
-/** `Hold`/`Why` stay on the card while an action is still possible; final cards drop the keyboard. */
-export function cardKeyboard(request: RequestSnapshot): InlineKeyboardButton[][] | undefined {
-  return request.state === 'consumed' || request.state === 'refused' ? undefined : cardButtons(request)
+/** The keyboard of a card edit; a card with no buttons carries none. */
+export function cardKeyboard(
+  request: RequestSnapshot,
+  grants: readonly GrantRecord[] = [],
+  versions: readonly RequestVersion[] = [],
+): InlineKeyboardButton[][] | undefined {
+  const buttons = cardButtons(request, grants, versions)
+  return buttons.length === 0 ? undefined : buttons
 }
 
 export const cardRefusalText = {
@@ -363,7 +401,7 @@ export function createCardService({
   function editCard(request: RequestSnapshot, enqueue: Enqueue, override?: CardOverride): void {
     // A card that is not sent yet has no message id; `cardSent` edits it once it is sent.
     if (request.cardMessageId === null) return
-    const buttons = cardKeyboard(request)
+    const buttons = cardKeyboard(request, store.grants(request.id), store.versions(request.id))
     enqueue({
       kind: 'telegram_edit',
       chatId: request.chatId,
@@ -502,7 +540,7 @@ export function createCardService({
       kind: 'telegram_send',
       chatId: request.chatId,
       text: cardText(request),
-      buttons: cardButtons(request),
+      buttons: cardButtons(request, store.grants(request.id), store.versions(request.id)),
       cardRequestId: requestId,
       ...(replyToMessageId === undefined ? {} : { replyToMessageId }),
     })
@@ -516,7 +554,7 @@ export function createCardService({
       // A hold or amend that committed before the card went out could not edit it; do it now.
       const request = store.get(requestId)
       if (request === null || request.cardMessageId !== messageId) return
-      const buttons = cardKeyboard(request)
+      const buttons = cardKeyboard(request, store.grants(request.id), store.versions(request.id))
       const text = cardText(request)
       if (text === item.text && JSON.stringify(buttons ?? []) === JSON.stringify(item.buttons ?? [])) return
       enqueue({
