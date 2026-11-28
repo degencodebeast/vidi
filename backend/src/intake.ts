@@ -1,5 +1,5 @@
 import { createAmendService, parseAmendCommand, type AmendOutcome } from './amend.ts'
-import { createCardService, displayName, parseHoldCommand, type Enqueue } from './card.ts'
+import { createCardService, displayName, parseHoldCommand, type CardService, type Enqueue } from './card.ts'
 import type { Config } from './config.ts'
 import { log } from './log.ts'
 import { formatAmount } from './money.ts'
@@ -25,6 +25,8 @@ const STALE_SECONDS = 60
 export type Intake = {
   handle(update: TgUpdate): Promise<IntakeOutcome>
   activeChatId(): number
+  /** The card service, shared with the lens routes so a lens decision edits the same card. */
+  cards?: CardService
 }
 
 const DUPLICATE = { kind: 'ignored', why: 'duplicate update' } as const
@@ -229,6 +231,7 @@ export function createIntake({
   }
 
   return {
+    cards,
     activeChatId: () => chatId,
     async handle(update) {
       const query = update.callback_query

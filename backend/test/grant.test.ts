@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { RefusalRecord } from '../src/contract.ts'
 import { guarded, startHttp } from '../src/http.ts'
-import { DecisionStore, Store, type DecisionResult } from '../src/store.ts'
+import { DecisionStore, type DecisionResult } from '../src/store.ts'
 import { termsHash, type Terms } from '../src/terms.ts'
 
 const GROUP = -100
@@ -41,8 +41,7 @@ type Fixture = { store: DecisionStore; base: string; port: number; dir: string; 
 async function openServer(): Promise<Fixture> {
   const dir = mkdtempSync(join(tmpdir(), 'aoh-grant-'))
   const store = new DecisionStore(':memory:', { refusalsPath: join(dir, 'refusals.log') })
-  const legacy = new Store(':memory:')
-  const server = startHttp({ store: legacy, decisionStore: store, port: 0 })
+  const server = startHttp({ store, port: 0 })
   await once(server, 'listening')
   const address = server.address()
   assert.ok(address !== null && typeof address === 'object')
@@ -53,7 +52,6 @@ async function openServer(): Promise<Fixture> {
     dir,
     close: async () => {
       await new Promise<void>((resolve) => server.close(() => resolve()))
-      legacy.close()
       store.close()
     },
   }
@@ -937,6 +935,16 @@ test('W5 an absolute-form target is matched by its path', async (t) => {
   })
 })
 
+test('W5 a dot segment that resolves to /api/lens answers 400', async (t) => {
+  await withServer(t, async ({ port }) => {
+    for (const path of ['/api/requests/1/../../lens', '/api/x/../lens', '/api/%2e%2E/api/lens', '/api/./lens', '/x/../api/health']) {
+      assert.deepEqual({ path, ...(await rawRequest(port, 'GET', path)) }, { path, status: 400, body: { state: 'bad_request' } })
+    }
+    // The plain path still answers.
+    assert.equal((await rawRequest(port, 'GET', '/api/lens')).status, 200)
+  })
+})
+
 test('W5 GET // answers 400 and the server answers the next request', async (t) => {
   await withServer(t, async ({ port }) => {
     // Each of these targets makes `new URL` throw "Invalid URL".
@@ -948,14 +956,22 @@ test('W5 GET // answers 400 and the server answers the next request', async (t) 
 })
 
 test('W5 an async rejection answers 500 and the server answers the next request', async (t) => {
-  // A sync throw from the lens store goes through the same guard as an async rejection.
-  const throwing = { pending: () => { throw new Error('lens store failed') } }
-  const lens = startHttp({ store: throwing, port: 0 })
-  t.after(() => new Promise<void>((resolve) => lens.close(() => resolve())))
-  await once(lens, 'listening')
-  const lensPort = (lens.address() as { port: number }).port
-  assert.equal((await rawRequest(lensPort, 'GET', '/api/lens')).status, 500)
-  assert.deepEqual(await rawRequest(lensPort, 'GET', '/api/health'), { status: 200, body: { ok: true } })
+  // A store that throws on every write: the decision route answers its own 503 (a store error is
+  // "try again", never a spend) and the server answers the next request. The guard below answers
+  // any error a route does not handle itself with 500.
+  const failing = (): never => {
+    throw new Error('store failed')
+  }
+  const throwing = { recordNotPaired: failing, read: failing, lensSignals: failing } as unknown as DecisionStore
+  const routes = startHttp({ store: throwing, port: 0 })
+  t.after(() => new Promise<void>((resolve) => routes.close(() => resolve())))
+  await once(routes, 'listening')
+  const routesPort = (routes.address() as { port: number }).port
+  assert.deepEqual(await rawRequest(routesPort, 'POST', '/api/requests/1/decision', '{}'), {
+    status: 503,
+    body: { state: 'unavailable' },
+  })
+  assert.deepEqual(await rawRequest(routesPort, 'GET', '/api/health'), { status: 200, body: { ok: true } })
 
   const server = createServer(
     guarded(async (req, res) => {

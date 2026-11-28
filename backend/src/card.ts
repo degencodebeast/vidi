@@ -278,6 +278,13 @@ export type CardService = {
   reply(input: { requestId: number; text: string }, enqueue: Enqueue): void
   handleHoldCommand(message: TgMessage, enqueue: Enqueue): CardOutcome
   handleCallback(query: TgCallbackQuery, enqueue: Enqueue, now: Date): CardOutcome
+  /**
+   * A decision from the paired lens (§8), queued in the lens decision's own transaction: a hold
+   * gets the same HELD thread reply and card edit as a Telegram hold (S4-13, S4-20), an approve
+   * edits the card to its approved state. A refusal or a why queues nothing here: the lens shows
+   * the refusal itself, and the "Why?" thread post belongs to the why flow.
+   */
+  afterLensDecision(input: { action: 'approve' | 'hold' | 'why' | 'cancel'; result: DecisionResult }, enqueue: Enqueue): void
   /** The outbox listener: keeps a sent card's message id and catches the card up if it changed. */
   cardSent: OutboxSentListener
 }
@@ -558,5 +565,26 @@ export function createCardService({
     return finishWhy(enqueue, { result, requestId: callback.requestId, chatId, cardMessageId })
   }
 
-  return { postCard, refresh, reply, handleHoldCommand, handleCallback, cardSent }
+  function afterLensDecision(
+    { action, result }: { action: 'approve' | 'hold' | 'why' | 'cancel'; result: DecisionResult },
+    enqueue: Enqueue,
+  ): void {
+    if (result.code !== null || !result.applied) return
+    const request = store.get(result.requestId)
+    if (request === null) return
+    if (action === 'hold' && result.state === 'held') {
+      // The lens sends no reason, so the reply uses the same default as a bare Telegram Hold.
+      replyInThread(enqueue, {
+        chatId: request.chatId,
+        cardMessageId: request.cardMessageId,
+        requestId: request.id,
+        text: `HELD #${request.id} ${request.payee}: not now`,
+      })
+      editCard(request, enqueue)
+      return
+    }
+    if (action === 'approve' && result.state === 'approved') editCard(request, enqueue)
+  }
+
+  return { postCard, refresh, reply, handleHoldCommand, handleCallback, afterLensDecision, cardSent }
 }
