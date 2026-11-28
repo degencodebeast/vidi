@@ -17,6 +17,7 @@ Tested in the simulator only (Even Hub simulator 0.9.5, SDK 0.0.16). Not tested 
 ## Known limits
 
 - The lens follows the backend with a long poll (`fetch`), not a window timer. SDK 0.0.16 replaces window timers with shadow timers, which the host must tick, and the simulator does not tick them. Shadow timers exist so timers keep running while the Even app is in the background. How a phone treats a held 20-second `fetch` with the Even app in the background is not tested.
+- NOT CHECKED HERE: strict time order across a Telegram line (no test covers this; see README Known limits)
 
 ## Prior work and outside material
 

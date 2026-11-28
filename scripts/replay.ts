@@ -779,6 +779,10 @@ await check('§9-at', "every refusal line has an ISO 'at' inside the run, never 
   }
 })
 
+// A fact this replay does not check; the run never ends with a bare ALL PASS while one remains.
+const NOT_CHECKED = ['NOT CHECKED HERE: strict time order across a Telegram line (no test covers this; see README Known limits)']
+for (const line of NOT_CHECKED) process.stdout.write(`${line}\n`)
+
 // ------------------------------------------------------------------ stop the backend
 
 server.closeAllConnections()
@@ -786,7 +790,7 @@ await new Promise<void>((done) => server.close(() => done()))
 store.close()
 if (failures === 0) {
   rmSync(dir, { recursive: true, force: true })
-  process.stdout.write('ALL PASS\n')
+  process.stdout.write(`PASS (${NOT_CHECKED.length} not checked by replay)\n`)
 } else {
   // Keep the store, the backend log, refusals.log and the receipts for a failed run.
   process.stdout.write(`${failures} FAIL (store, logs and receipts kept in ${dir})\n`)

@@ -176,7 +176,7 @@ for (const mutation of MUTATIONS) {
       assert.ok(fail !== undefined, `no FAIL ${mutation.row} line\n${stdout}`)
       if (mutation.reason !== undefined) assert.match(fail, mutation.reason)
       assert.match(stdout.trimEnd().split('\n').at(-1) ?? '', /^\d+ FAIL /)
-      assert.doesNotMatch(stdout, /^ALL PASS$/m)
+      assert.doesNotMatch(stdout, /^PASS \(\d+ not checked by replay\)$/m)
       const kept = /^replay: temp folder (.+)$/m.exec(stderr)?.[1]
       if (kept !== undefined) rmSync(kept, { recursive: true, force: true })
     } finally {
