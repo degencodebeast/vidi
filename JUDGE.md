@@ -1,6 +1,6 @@
 # Judge guide
 
-GlanceGate is a spend gate. A Telegram request becomes a card. One approver clears it on the Even Realities G2 lens. This page shows how to check each claim in about five minutes. You need Node 24 and this repository. You need no keys, no network and no `.env` file. All data is made-up test data. No real payments happen.
+GlanceGate turns spend requests from AI agents and teammates in Telegram into a gate on your paired glasses: one tap grants one spend, saying hold stops it, and any edit voids it. This page shows how to check each claim in about five minutes. You need Node 24 and this repository. You need no keys, no network and no `.env` file. All data is made-up test data. No real payments happen.
 
 Tested in the simulator only. Not tested on G2 hardware.
 
@@ -58,9 +58,7 @@ Helper tests for the simulator driver (one test is skipped on purpose):
 node --test .claude/skills/verify/helpers/sim.test.mjs .claude/skills/verify/helpers/opening.test.mjs
 ```
 
-To pack the lens app into an `.ehpk` file, run `bash scripts/pack.sh <path outside this repository>`. The packed app needs a local backend on localhost:8787.
-
-This repo builds and keeps no .ehpk file. Packing is a manual step: `bash scripts/pack.sh <path outside the repo>`.
+To pack the lens app into an `.ehpk` file, run `bash scripts/pack.sh <path outside this repository>`. The packed app needs a local backend on localhost:8787. This repo builds and keeps no .ehpk file.
 
 ## 3. Check each claim
 

@@ -1,15 +1,30 @@
 # GlanceGate
 
-A spend gate you clear in one glance.
+GlanceGate turns spend requests from AI agents and teammates in Telegram into a gate on your paired glasses: one tap grants one spend, saying hold stops it, and any edit voids it.
 
-Team spend requests arrive in a Telegram group. One approver clears them on the Even Realities G2 glasses. An approval is bound to the exact amount, currency, payee and reason; any change after approval voids it.
+## What is new
 
-Status: walking skeleton. A `/request` in the test group becomes a request card in the group and a card on the G2 lens in the simulator. Test data only. No real payments.
+- You approve on the lens you wear. One tap grants one spend.
+- The lens shows the same amount, payee and reason as the Telegram card.
+- The agent cannot approve itself. The Telegram card has no approve button: people in the thread can only hold or ask why.
+- Any edit voids the approval. Hold works until the spend happens.
 
-Tested in the simulator only (Even Hub simulator 0.9.5, SDK 0.0.16). Not tested on G2 hardware or with the Even app in the background.
+Tested in the simulator only (Even Hub simulator 0.9.5, SDK 0.0.16). Not tested on G2 hardware or with the Even app in the background. Test data only. The one optional transfer uses test USDC on Arc Testnet; no mainnet, no real money.
+
+## Folder map
+
+- `app/`: the lens app for the Even Realities G2 (Even Hub).
+- `backend/`: the gate. Telegram intake, the signed agent hook, decisions, the grant and consume routes, and the card thread.
+- `scripts/`: the stand-in spender, the Claude agent script, the replay check, the refusal count, the Arc transfer and packing.
+- `evidence/`: screens and logs for each claim. `evidence/README.md` lists them.
+- `JUDGE.md`: a five-minute path to check each claim.
 
 ## How it works
 
+- A teammate posts `/request` in the Telegram group, or an AI agent sends a signed request to the backend hook. The backend posts a card in the group and shows the same card on the paired lens.
+- The card has two buttons: Hold and Ask why?. Only a tap on the paired lens approves.
+- An approval is bound to the exact amount, currency, payee and reason. An edit voids it, and the card waits for a new decision.
+- The spender polls the gate until it is granted, then spends once. A second spend, a spend after an edit and a spend after a hold are refused. Each refusal posts one line in the card thread and shows "SPEND BLOCKED." on the lens for a few seconds.
 - With `--arc`, after a `200` consume and only then, the spender sends the granted amount as one test USDC transfer on Arc Testnet: `node scripts/spender.ts consume <id> --arc --terms "<terms>"`.
 - When the send returns a tx hash, the spender reports it to the backend (`POST /api/requests/:id/transfer-note`, signed with its own secret `GG_SPENDER_SECRET`). The backend posts one card-thread line reported by the spender, with the explorer link and no amount. The backend does not check the chain.
 
@@ -42,10 +57,10 @@ The demo names (Northwind Hosting, Quillstack Design, Parkline Domains) are inve
 
 - A packed `.ehpk` app needs a local backend on localhost:8787 until the backend is hosted.
 - This repo builds and keeps no .ehpk file. Packing is a manual step: `bash scripts/pack.sh <path outside the repo>`.
-
 - The lens follows the backend with a long poll (`fetch`), not a window timer. SDK 0.0.16 replaces window timers with shadow timers, which the host must tick, and the simulator does not tick them. Shadow timers exist so timers keep running while the Even app is in the background. How a phone treats a held 20-second `fetch` with the Even app in the background is not tested.
 - The payee and reason text rule still accepts some rare invisible or stacking characters: accent marks stacked on one letter, a few rare joining letters that attach to the next character, hidden variation marks after Chinese or Japanese characters, hidden tag characters, and the object replacement character U+FFFC.
-- NOT CHECKED HERE: strict time order across a Telegram line (no test covers this; see README Known limits)
+- Strict time order across Telegram lines is not checked: no test covers it. The replay prints this as its one "not checked" line.
+- The demo seed script (`scripts/seed-known-payee.ts`) writes one used approval of test data, with no lens tap, so that a payee is known before the take. It is an offline step, not a route.
 - The Claude agent script's budget guard locks on the cost log's real path. Use one path for `AOH_ACTIONS_LOG` and make no hard link to that file: two hard links to one log get two locks, so two runs started at the same moment could each make one paid call.
 - If every timer on the device fails, the lens stops reading until it is restarted.
 - A demo cap (`AOH_CAP_USDC`) applies to new and amended requests only. A request created before a restart with a lower cap keeps its terms, and its "% of cap" can show more than 100%.
@@ -59,7 +74,8 @@ The demo names (Northwind Hosting, Quillstack Design, Parkline Domains) are inve
 
 - Name the agent's budget lock after the cost log's file identity (device and inode), so that hard links to the log share one lock.
 - A rate cap on refusal-log lines from the agent hook. The hook listens on 127.0.0.1 only, so each refusal keeps its one line today.
-
+- A Telegram message to the approver when a second device tries to pair. Today the alert shows on the lens only.
+- A key on the lens that cannot be copied out (WebCrypto `crypto.subtle`), if the Even WebView supports it. Not tested.
 - Voice approve and a short cancel window after an approve are planned. They are not in this build: an approve on the lens commits at once.
 
 ## Prior work and outside material
