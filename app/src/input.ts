@@ -75,6 +75,20 @@ export function menuChoiceTarget(seen: Target | null | undefined, drawnNow: Targ
   return seen === undefined ? drawnNow : seen
 }
 
+/**
+ * While a long-press target is stored (`!== undefined`) the menu is open: tap and swipe do nothing, so
+ * neither approves nor moves the card under the menu. A menu choice, a new long press and a double press go through.
+ */
+export function menuBlocks(gesture: Gesture, menuTarget: Target | null | undefined): boolean {
+  return menuTarget !== undefined && (gesture.kind === 'tap' || gesture.kind === 'swipe')
+}
+
+/** The stored menu target after a gesture: a long press stores the card drawn, a menu choice clears it, the rest leave it. */
+export function menuTargetAfter(menuTarget: Target | null | undefined, gesture: Gesture, drawnNow: Target | null): Target | null | undefined {
+  if (gesture.kind === 'long_press') return drawnNow
+  return gesture.kind === 'menu' ? undefined : menuTarget
+}
+
 export const menuGesture = (itemID: number): Gesture => ({ kind: 'menu', itemID })
 
 /** The part of an Even Hub event this reads, so a test can pass a plain object. */

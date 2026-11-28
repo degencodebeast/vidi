@@ -7,7 +7,7 @@ import {
   MenuContainerProperty,
   MenuItemProperty,
 } from '@evenrealities/even_hub_sdk'
-import { MENU_ITEMS, actionFor, drawnTarget, gestureOf, menuChoiceTarget, sendDecision, type Target } from './input.ts'
+import { MENU_ITEMS, actionFor, drawnTarget, gestureOf, menuBlocks, menuChoiceTarget, menuTargetAfter, sendDecision, type Target } from './input.ts'
 import { lensViewFrom, type LensState } from './lensCopy.ts'
 import { CONTAINERS, clampIndex, paneChanges, screenFor, type PaneKey, type Screen } from './screens.ts'
 import { PAIR_MESSAGES, authedFetch, codeFromSearch, loadToken, pairingPageNeeded, submitCode } from './pairing.ts'
@@ -192,10 +192,11 @@ const unsubscribe = bridge.onEvenHubEvent(event => {
   }
   const gesture = gestureOf(event)
   if (gesture === null) return
-  // A menu choice acts on the card the long press opened it on; every other gesture on the card drawn now.
+  // While the menu is open, tap and swipe do nothing; a menu choice acts on the card the long press saw.
+  if (menuBlocks(gesture, menuTarget)) return
   const target = gesture.kind === 'menu' ? menuChoiceTarget(menuTarget, drawn) : drawn
   const action = actionFor(gesture, target)
-  if (gesture.kind !== 'long_press') menuTarget = undefined
+  menuTarget = menuTargetAfter(menuTarget, gesture, drawn)
   switch (action.kind) {
     case 'decide':
       // TC44: the approve window is cut, so a tap commits at once. No cancel, no window.
@@ -209,7 +210,6 @@ const unsubscribe = bridge.onEvenHubEvent(event => {
       }
       break
     case 'open_menu':
-      menuTarget = action.target
       break
     case 'exit':
       void bridge.shutDownPageContainer(1)
