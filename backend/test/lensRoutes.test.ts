@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { existsSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs'
-import { request } from 'node:http'
+import { request, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -12,7 +12,7 @@ import { loadConfig } from '../src/config.ts'
 import { startHttp } from '../src/http.ts'
 import { createIntake } from '../src/intake.ts'
 import { buildLensView } from '../src/lensView.ts'
-import { createPairing, type Pairing } from '../src/pairing.ts'
+import { createPairing, handlePairCommand, type Pairing } from '../src/pairing.ts'
 import { DecisionStore } from '../src/store.ts'
 import type { TelegramPort } from '../src/telegram.ts'
 import { termsHash, type Terms } from '../src/terms.ts'
@@ -50,6 +50,8 @@ type Fixture = {
   cards: NonNullable<ReturnType<typeof createIntake>['cards']>
   store: DecisionStore
   pairing: Pairing
+  server: Server
+  config: ReturnType<typeof loadConfig>
   dbPath: string
   logPath: string
   /** Moves the backend clock (decisions and lens views) by this many milliseconds. */
@@ -70,14 +72,15 @@ async function open({
   const now = (): Date => new Date(Date.now() + offset)
   const store = new DecisionStore(dbPath, { refusalsPath: logPath, outbox: { clock: () => now().getTime() } })
   const telegram = fakeTelegram()
+  const config = loadConfig({
+    TELEGRAM_BOT_TOKEN: 'test-token',
+    TELEGRAM_BOT_USERNAME: 'aoh_test_team_bot',
+    TELEGRAM_GROUP_CHAT_ID: String(CHAT),
+    TELEGRAM_APPROVER_USER_ID: APPROVER,
+    TELEGRAM_TEST_TEAMMATE_USER_ID: '22',
+  })
   const intake = createIntake({
-    config: loadConfig({
-      TELEGRAM_BOT_TOKEN: 'test-token',
-      TELEGRAM_BOT_USERNAME: 'aoh_test_team_bot',
-      TELEGRAM_GROUP_CHAT_ID: String(CHAT),
-      TELEGRAM_APPROVER_USER_ID: APPROVER,
-      TELEGRAM_TEST_TEAMMATE_USER_ID: '22',
-    }),
+    config,
     store,
     telegram: telegram.port,
     startedAt: now(),
@@ -91,7 +94,8 @@ async function open({
     generateToken: () => TOKEN,
   })
   if (paired) {
-    pairing.issueCode({ now: now() })
+    // The display name comes from the approver's own `/pair` message (§10 names).
+    pairing.issueCode({ now: now(), approverName: 'Magic' })
     const result = pairing.pair({ code: '123456' })
     assert.equal(result.status, 200)
   }
@@ -99,7 +103,6 @@ async function open({
     store,
     pairing,
     approvers,
-    approverName: 'Magic',
     ...(intake.cards === undefined ? {} : { cards: intake.cards }),
     port: 0,
     now,
@@ -114,6 +117,8 @@ async function open({
     cards: intake.cards as NonNullable<typeof intake.cards>,
     store,
     pairing,
+    server,
+    config,
     dbPath,
     logPath,
     shift: (ms) => {
@@ -817,5 +822,88 @@ test('§4 Telegram has no approve route: only the lens decision route calls the 
   for (const name of ['telegram.ts', 'intake.ts']) {
     const text = readFileSync(join(src, name), 'utf8')
     assert.doesNotMatch(text, /approve(?!r)/i, name)
+  }
+})
+
+// ---------------------------------------------------------------- names and shutdown
+
+test('§8 the lens already-decided screen shows the approver display name', async () => {
+  const fixture = await open()
+  try {
+    const approved = createRequest(fixture)
+    await decide(fixture, approved, { action: 'approve', terms_hash: HASH_A })
+    assert.equal(fixture.store.grants(approved)[0]?.decided_by, 'Magic')
+    await decide(fixture, approved, { action: 'approve', terms_hash: HASH_A })
+    const first = await pairedLens(fixture)
+    assert.equal(first.last_event?.kind, 'refused')
+    if (first.last_event?.kind === 'refused') {
+      assert.equal(first.last_event.fields.state, 'approved')
+      assert.equal(first.last_event.fields.decided_by, 'Magic')
+    }
+
+    const held = createRequest(fixture, VENDOR_A_MORE)
+    const heldHash = termsHash(VENDOR_A_MORE)
+    await decide(fixture, held, { action: 'hold', terms_hash: heldHash })
+    await decide(fixture, held, { action: 'approve', terms_hash: heldHash })
+    const second = await pairedLens(fixture)
+    assert.equal(second.last_event?.kind, 'refused')
+    if (second.last_event?.kind === 'refused') {
+      assert.equal(second.last_event.fields.state, 'held')
+      assert.equal(second.last_event.fields.decided_by, 'Magic')
+    }
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('§8 the paired device keeps the display name from the approver /pair message', async () => {
+  const fixture = await open({ paired: false })
+  try {
+    const outcome = await handlePairCommand({
+      message: {
+        message_id: 1,
+        date: Math.floor(fixture.now().getTime() / 1000),
+        chat: { id: Number(APPROVER), type: 'private' },
+        from: { id: Number(APPROVER), is_bot: false, first_name: 'Magic' },
+        text: '/pair',
+      },
+      config: fixture.config,
+      telegram: fixture.telegram.port,
+      pairing: fixture.pairing,
+      now: fixture.now(),
+    })
+    assert.equal(outcome.kind, 'code')
+    const paired = fixture.pairing.pair({ code: '123456' })
+    assert.equal(paired.status, 200)
+    assert.equal(fixture.pairing.device(TOKEN)?.approverName, 'Magic')
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('§8 an open long poll at shutdown does not crash the process', async () => {
+  const fixture = await open()
+  const crashes: unknown[] = []
+  const onCrash = (error: unknown): void => {
+    crashes.push(error)
+  }
+  process.on('uncaughtException', onCrash)
+  try {
+    const current = await pairedLens(fixture)
+    const poll = fetch(`${fixture.base}/api/lens?after=${current.version}`, { headers: { 'x-device-token': TOKEN } }).then(
+      async (res) => ({ status: res.status, body: (await res.json()) as unknown }),
+      (error: unknown) => ({ status: 0, body: String(error) }),
+    )
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    // The order main.ts stop() uses: stop accepting, then close the store under the open poll.
+    const closed = new Promise<void>((resolve) => fixture.server.close(() => resolve()))
+    fixture.store.close()
+    const answer = await poll
+    await closed
+    await new Promise((resolve) => setTimeout(resolve, 600))
+    assert.deepEqual(answer, { status: 503, body: { state: 'unavailable' } })
+    assert.deepEqual(crashes, [])
+  } finally {
+    process.off('uncaughtException', onCrash)
   }
 })

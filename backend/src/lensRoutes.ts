@@ -24,7 +24,7 @@ export type LensRoutesContext = {
   pairing: Pairing
   /** Telegram user ids on the approver allowlist, as the pairing stores them. */
   approvers: readonly string[]
-  /** The approver's display name on the card and the grant (§10); the lens knows only the token. */
+  /** The name for a device whose pairing has no display name (paired before names were kept). */
   approverName: string
   /** Queues the card's thread reply and edit for a lens decision; absent with no Telegram wired. */
   cards?: CardService
@@ -157,7 +157,8 @@ async function serveDecision(context: LensRoutesContext, req: IncomingMessage, r
         termsHash: body.termsHash,
         approver: auth.approver,
         actor: auth.device.approver,
-        actorName: approverName,
+        // §10: the display name the approver paired with; the configured fallback only when unknown.
+        actorName: auth.device.approverName ?? approverName,
         now: now(),
       },
       cards === undefined ? undefined : (decided, enqueue) => cards.afterLensDecision({ action: body.action, result: decided }, enqueue),

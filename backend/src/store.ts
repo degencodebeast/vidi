@@ -281,7 +281,18 @@ export const PAIR_CODE_WRONG_LIMIT = 5
 export type PairedDevice = {
   deviceToken: string
   approver: string
+  /** The approver's Telegram display name from their own `/pair` message (§10), when known. */
+  approverName?: string
   pairedAt: string
+}
+
+function toPairedDevice(row: { device_token: string; approver: string; approver_name: string | null; paired_at: string }): PairedDevice {
+  return {
+    deviceToken: row.device_token,
+    approver: row.approver,
+    ...(row.approver_name === null ? {} : { approverName: row.approver_name }),
+    pairedAt: row.paired_at,
+  }
 }
 
 export type PairDeviceResult =
@@ -428,6 +439,11 @@ export class DecisionStore {
     if (!pairColumns.has('wrong_attempts')) {
       this.#db.exec('ALTER TABLE pair_codes ADD COLUMN wrong_attempts INTEGER NOT NULL DEFAULT 0')
     }
+    if (!pairColumns.has('approver_name')) this.#db.exec('ALTER TABLE pair_codes ADD COLUMN approver_name TEXT')
+    const pairingColumns = new Set(
+      (this.#db.prepare('PRAGMA table_info(pairing)').all() as { name: string }[]).map((column) => column.name),
+    )
+    if (!pairingColumns.has('approver_name')) this.#db.exec('ALTER TABLE pairing ADD COLUMN approver_name TEXT')
     // §8 short-lived lens slots. Each holds one JSON payload until its `expires_at` (TC29: read lazily).
     this.#db.exec(`CREATE TABLE IF NOT EXISTS lens_signals (
       slot TEXT PRIMARY KEY CHECK (slot IN ('last_event', 'heard')),
@@ -1030,9 +1046,11 @@ export class DecisionStore {
         fields.decided_by = grant.decidedBy
         fields.decided_at_display = clock(grant.decidedAt)
       } else {
-        const row = this.#db.prepare('SELECT last_decision_at FROM requests WHERE id = ?').get(before.requestId) as
-          | { last_decision_at: string | null }
+        const row = this.#db.prepare('SELECT held_by, last_decision_at FROM requests WHERE id = ?').get(before.requestId) as
+          | { held_by: string | null; last_decision_at: string | null }
           | undefined
+        // §10: a held request names the holder as the hold stored it (the display name).
+        if (before.state === 'held' && row?.held_by) fields.decided_by = row.held_by
         if (row?.last_decision_at) fields.decided_at_display = clock(row.last_decision_at)
       }
     }
@@ -1204,10 +1222,20 @@ export class DecisionStore {
   // Pairing (§8, §9): the same writer records the code, the one paired device and the refusal line.
   // -------------------------------------------------------------------------------------------
 
-  createPairCode({ code, approver, expiresAt }: { code: string; approver: string; expiresAt: string }): void {
+  createPairCode({
+    code,
+    approver,
+    approverName,
+    expiresAt,
+  }: {
+    code: string
+    approver: string
+    approverName?: string
+    expiresAt: string
+  }): void {
     this.#db
-      .prepare('INSERT INTO pair_codes (code, approver, expires_at, used_at) VALUES (?, ?, ?, NULL)')
-      .run(code, approver, expiresAt)
+      .prepare('INSERT INTO pair_codes (code, approver, approver_name, expires_at, used_at) VALUES (?, ?, ?, ?, NULL)')
+      .run(code, approver, approverName ?? null, expiresAt)
   }
 
   /**
@@ -1230,26 +1258,16 @@ export class DecisionStore {
 
   pairedDevice(): PairedDevice | null {
     const row = this.#db.prepare('SELECT * FROM pairing ORDER BY paired_at, rowid LIMIT 1').get() as
-      | { device_token: string; approver: string; paired_at: string }
+      | { device_token: string; approver: string; approver_name: string | null; paired_at: string }
       | undefined
-    if (row === undefined) return null
-    return {
-      deviceToken: row.device_token,
-      approver: row.approver,
-      pairedAt: row.paired_at,
-    }
+    return row === undefined ? null : toPairedDevice(row)
   }
 
   deviceByToken(deviceToken: string): PairedDevice | null {
     const row = this.#db.prepare('SELECT * FROM pairing WHERE device_token = ?').get(deviceToken) as
-      | { device_token: string; approver: string; paired_at: string }
+      | { device_token: string; approver: string; approver_name: string | null; paired_at: string }
       | undefined
-    if (row === undefined) return null
-    return {
-      deviceToken: row.device_token,
-      approver: row.approver,
-      pairedAt: row.paired_at,
-    }
+    return row === undefined ? null : toPairedDevice(row)
   }
 
   /**
@@ -1285,12 +1303,16 @@ export class DecisionStore {
       if (usable && current.code === code) {
         const pairedAt = now.toISOString()
         this.#db.prepare('UPDATE pair_codes SET used_at = ? WHERE code = ?').run(pairedAt, code)
+        const nameRow = this.#db.prepare('SELECT approver_name FROM pair_codes WHERE code = ?').get(code) as
+          | { approver_name: string | null }
+          | undefined
+        const approverName = nameRow?.approver_name ?? null
         this.#db
-          .prepare('INSERT INTO pairing (device_token, approver, paired_at) VALUES (?, ?, ?)')
-          .run(deviceToken, current.approver, pairedAt)
+          .prepare('INSERT INTO pairing (device_token, approver, approver_name, paired_at) VALUES (?, ?, ?, ?)')
+          .run(deviceToken, current.approver, approverName, pairedAt)
         return {
           paired: true,
-          device: { deviceToken, approver: current.approver, pairedAt },
+          device: toPairedDevice({ device_token: deviceToken, approver: current.approver, approver_name: approverName, paired_at: pairedAt }),
         } as const
       }
 

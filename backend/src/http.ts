@@ -44,7 +44,7 @@ export function startHttp({
   pairing: Pairing
   /** Telegram user ids on the approver allowlist; a paired token outside it gets `403 NOT_APPROVER`. */
   approvers: readonly string[]
-  /** The approver's display name for lens decisions on the card (§10). */
+  /** The name for a lens decision when the paired device has no display name (§10). */
   approverName?: string
   /** The Telegram card service, so a lens hold or approve edits the card through the outbox. */
   cards?: CardService
