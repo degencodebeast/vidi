@@ -52,6 +52,19 @@ export function signHook({ secret, timestamp, body }: { secret: string; timestam
   return `sha256=${hmac(secret, timestamp, [bytes]).toString('hex')}`
 }
 
+/** §6: a timestamp of digits, at most 5 minutes from `now`, and a `sha256=<64 lower hex>` header. */
+function headersValid(timestamp: string | undefined, signature: string | undefined, now: Date): boolean {
+  if (timestamp === undefined || signature === undefined || !TIMESTAMP.test(timestamp)) return false
+  if (Math.abs(Math.floor(now.getTime() / 1000) - Number(timestamp)) > HOOK_WINDOW_SECONDS) return false
+  return SIGNATURE.test(signature)
+}
+
+/** Constant-time compare of the header's digest with the digest of the bytes received. */
+function digestMatches(signature: string, digest: Buffer): boolean {
+  const hex = SIGNATURE.exec(signature)?.[1]
+  return hex !== undefined && timingSafeEqual(Buffer.from(hex, 'hex'), digest)
+}
+
 /**
  * §6: true only for a well-formed signature that matches the raw body bytes, with a timestamp at
  * most 5 minutes from `now`. The digest compare is constant-time.
@@ -66,15 +79,11 @@ export function verifyHookSignature({
   secret: string
   timestamp: string | undefined
   signature: string | undefined
-  rawBody: Buffer | readonly Buffer[]
+  rawBody: Buffer
   now: Date
 }): boolean {
-  if (timestamp === undefined || signature === undefined || !TIMESTAMP.test(timestamp)) return false
-  if (Math.abs(Math.floor(now.getTime() / 1000) - Number(timestamp)) > HOOK_WINDOW_SECONDS) return false
-  const hex = SIGNATURE.exec(signature)?.[1]
-  if (hex === undefined) return false
-  const expected = hmac(secret, timestamp, Buffer.isBuffer(rawBody) ? [rawBody] : rawBody)
-  return timingSafeEqual(Buffer.from(hex, 'hex'), expected)
+  if (!headersValid(timestamp, signature, now)) return false
+  return digestMatches(signature as string, hmac(secret, timestamp as string, [rawBody]))
 }
 
 export type HookBody =
@@ -113,16 +122,23 @@ export function parseHookBody(raw: string): HookBody {
   }
 }
 
-/** The raw body bytes, HMAC'd as they arrive. Bytes past the limit are hashed but not kept. */
-function readSigned(req: IncomingMessage): Promise<{ chunks: Buffer[]; tooLarge: boolean }> {
+/**
+ * Reads the body once: every chunk goes into the HMAC as it arrives, and only the first
+ * MAX_HOOK_BODY bytes are kept. A larger body is hashed to the end and then dropped, so an
+ * unsigned body of any size never sits in memory before the signature check.
+ */
+function readSigned(req: IncomingMessage, secret: string, timestamp: string): Promise<{ digest: Buffer; body: string | null }> {
   return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = []
+    const mac = createHmac('sha256', secret).update(`${timestamp}.`, 'utf8')
+    let kept: Buffer[] = []
     let size = 0
     req.on('data', (chunk: Buffer) => {
+      mac.update(chunk)
       size += chunk.length
-      chunks.push(chunk)
+      if (size <= MAX_HOOK_BODY) kept.push(chunk)
+      else kept = []
     })
-    req.on('end', () => resolve({ chunks, tooLarge: size > MAX_HOOK_BODY }))
+    req.on('end', () => resolve({ digest: mac.digest(), body: size <= MAX_HOOK_BODY ? Buffer.concat(kept).toString('utf8') : null }))
     req.on('error', reject)
   })
 }
@@ -206,23 +222,31 @@ export function handleHookRequest(context: HookContext, req: IncomingMessage, re
     json(res, 503, { state: 'unavailable' })
     return true
   }
-  readSigned(req)
-    .then(({ chunks, tooLarge }) => {
-      const now = context.now()
-      const signed = verifyHookSignature({
-        secret: hook.secret,
-        timestamp: header(req, 'x-aoh-timestamp'),
-        signature: header(req, 'x-aoh-signature'),
-        rawBody: chunks,
-        now,
+  const timestamp = header(req, 'x-aoh-timestamp')
+  const signature = header(req, 'x-aoh-signature')
+  const badSignature = (now: Date): void => {
+    store.recordBadSignature({ at: now })
+    log('info', 'hook.refused', { code: 'BAD_SIGNATURE' })
+    const answer = refused(401, 'BAD_SIGNATURE')
+    json(res, answer.status, answer.body)
+  }
+  const reading = headersValid(timestamp, signature, context.now())
+    ? readSigned(req, hook.secret, timestamp as string)
+    : // Bad headers: nothing to check the body against, so it is drained and never kept.
+      new Promise<null>((resolve, reject) => {
+        req.on('end', () => resolve(null))
+        req.on('error', reject)
+        req.resume()
       })
-      if (!signed) {
-        store.recordBadSignature({ at: now })
-        log('info', 'hook.refused', { code: 'BAD_SIGNATURE' })
-        const answer = refused(401, 'BAD_SIGNATURE')
-        return json(res, answer.status, answer.body)
+  reading
+    .then((read) => {
+      const now = context.now()
+      // §6: the window is checked again after the body, so a slow upload cannot outlive it.
+      if (read === null || !headersValid(timestamp, signature, now) || !digestMatches(signature as string, read.digest)) {
+        return badSignature(now)
       }
-      const answer = decide({ store, hook, now }, tooLarge ? '' : Buffer.concat(chunks).toString('utf8'))
+      // A signed body over the size limit is BAD_FORMAT, like any body that does not parse.
+      const answer = decide({ store, hook, now }, read.body ?? '')
       json(res, answer.status, answer.body)
     })
     .catch((error: unknown) => {

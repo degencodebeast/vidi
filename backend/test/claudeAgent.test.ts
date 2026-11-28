@@ -1,7 +1,7 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -257,9 +257,16 @@ test('agent: a valid plan makes one call, one pending request and one paid-call 
     assert.deepEqual(client.calls[0], messagesRequest())
     assert.equal(store.get(1)?.amountMinor, 80)
     const lines = readFileSync(actionsLog, 'utf8').trim().split('\n')
-    assert.equal(lines.length, 1)
-    assert.match(lines[0] ?? '', /^2026-11-28 10:00 \| claude-agent \| paid Claude call, model=claude-haiku-5-5 input_tokens=420 output_tokens=60 cost_usd=0\.000072 \| api\.anthropic\.com /)
-    assert.ok(!(lines[0] ?? '').includes(KEY))
+    assert.equal(lines.length, 2, 'a started line before the call, a cost line after it')
+    const run = /run=([a-z0-9]+) /.exec(lines[0] ?? '')?.[1]
+    assert.ok(run !== undefined)
+    assert.equal(lines[0], `2026-11-28 10:00 | claude-agent | paid Claude call started, run=${run} model=claude-haiku-5-5 | api.anthropic.com | operator run`)
+    assert.equal(
+      lines[1],
+      `2026-11-28 10:00 | claude-agent | paid Claude call, run=${run} model=claude-haiku-5-5 input_tokens=420 output_tokens=60 cost_usd=0.000072 | api.anthropic.com | operator run`,
+    )
+    assert.equal(loggedSpendUsd(lines.join('\n')), 0.000072)
+    assert.ok(!lines.join('\n').includes(KEY))
   })
 })
 
@@ -322,8 +329,10 @@ test('agent: a non-200, a time-out or a network error means no request, one log 
     assert.equal(hookCalls.length, 0)
     assert.equal(requestCount(), 0)
     const logged = readFileSync(actionsLog, 'utf8').trim().split('\n')
-    assert.equal(logged.length, 4, 'every call attempt is logged, as it may be billed')
-    assert.ok(logged.every((line) => line.includes('input_tokens=unknown') && line.includes(`cost_usd=${worstCaseRunUsd().toFixed(6)}`)))
+    const costLines = logged.filter((line) => line.includes('| paid Claude call, '))
+    assert.equal(logged.length, 8, 'a started line and a cost line for every call attempt, as it may be billed')
+    assert.equal(costLines.length, 4)
+    assert.ok(costLines.every((line) => line.includes('input_tokens=unknown') && line.includes(`cost_usd=${worstCaseRunUsd().toFixed(6)}`)))
   })
 })
 
@@ -373,4 +382,39 @@ test('agent --check-key prints only present or missing', () => {
   assert.equal(checkKeyLine({ ANTHROPIC_API_KEY: KEY }), 'ANTHROPIC_API_KEY: present')
   assert.equal(checkKeyLine({ ANTHROPIC_API_KEY: '  ' }), 'ANTHROPIC_API_KEY: missing')
   assert.equal(checkKeyLine({}), 'ANTHROPIC_API_KEY: missing')
+})
+
+test('agent an unwritable actions log means no paid call', async (t) => {
+  await withBackend(t, async ({ env, fetchImpl, dir, hookCalls }) => {
+    const readOnly = join(dir, 'read-only.log')
+    writeFileSync(readOnly, '')
+    chmodSync(readOnly, 0o444)
+    for (const path of [join(dir, 'no-such-folder', 'ACTIONS.log'), readOnly, dir]) {
+      const client = fakeClaude(toolReply(PLAN))
+      const { result, lines } = await captureStderr(() =>
+        runClaudeAgent({ env: { ...env, AOH_ACTIONS_LOG: path }, clientFor: () => client, fetchImpl, now: () => NOW }),
+      )
+      assert.deepEqual(result, { kind: 'no_request', why: 'no_actions_log' }, path)
+      assert.equal(client.calls.length, 0, `no paid call when ${path} cannot take the started line`)
+      assert.equal(agentLines(lines).length, 1)
+    }
+    assert.equal(hookCalls.length, 0)
+    // A started line with no cost line (the cost write failed, or the run stopped) counts as the worst case.
+    const started = '2026-11-28 10:00 | claude-agent | paid Claude call started, run=abc12345 model=claude-haiku-5-5 | api.anthropic.com | operator run'
+    const costed = '2026-11-28 10:00 | claude-agent | paid Claude call, run=abc12345 model=claude-haiku-5-5 input_tokens=420 output_tokens=60 cost_usd=0.000072 | api.anthropic.com | operator run'
+    assert.equal(loggedSpendUsd(`${started}\n`), worstCaseRunUsd())
+    assert.equal(loggedSpendUsd(`${started}\n${costed}\n`), 0.000072)
+    // The guard then stops at the cap even when no cost line was ever written.
+    const log = join(dir, 'ACTIONS.log')
+    writeFileSync(log, `${started.replace('abc12345', 'x1')}\n${started.replace('abc12345', 'x2')}\n`)
+    const client = fakeClaude(toolReply(PLAN))
+    const result = await runClaudeAgent({
+      env: { ...env, AOH_ACTIONS_LOG: log, AOH_AGENT_BUDGET_USD: (worstCaseRunUsd() * 2.5).toFixed(6) },
+      clientFor: () => client,
+      fetchImpl,
+      now: () => NOW,
+    })
+    assert.deepEqual(result, { kind: 'no_request', why: 'over_budget' })
+    assert.equal(client.calls.length, 0)
+  })
 })

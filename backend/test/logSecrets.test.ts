@@ -222,7 +222,7 @@ test('log secrets never print ANTHROPIC_API_KEY', async () => {
   assert.match(output, /"event":"agent.no_request"/, 'the runs wrote log lines to check')
   assert.match(output, /ANTHROPIC_API_KEY: present/)
   const logged = readFileSync(actionsLog, 'utf8')
-  assert.equal(logged.trim().split('\n').length, 3, 'one line per call')
+  assert.equal(logged.trim().split('\n').length, 6, 'a started line and a cost line per call')
   for (const [where, text] of [
     ['a log line', output],
     ['ACTIONS.log', logged],

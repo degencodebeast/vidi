@@ -1,6 +1,9 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
+import { request as httpRequest } from 'node:http'
+import { setFlagsFromString } from 'node:v8'
+import { runInNewContext } from 'node:vm'
 import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -339,5 +342,60 @@ test('§6 stand-in agent: it signs and posts one request and reads the 201 answe
     assert.equal(answer.status, 201)
     assert.equal(answer.body.state, 'pending')
     assert.equal(store.get(1)?.requestKey, 'stand-in-1')
+  })
+})
+
+test('§6 an oversized unsigned body is never held in memory', async (t) => {
+  setFlagsFromString('--expose-gc')
+  const gc = runInNewContext('gc') as () => void
+  await withHook(t, async ({ base, store, refusals }) => {
+    const MB = 1024 * 1024
+    const TOTAL = 64
+    const port = Number(new URL(base).port)
+    gc()
+    const before = process.memoryUsage().arrayBuffers
+    let held = 0
+    const status = await new Promise<number>((resolve, reject) => {
+      const req = httpRequest(
+        { host: '127.0.0.1', port, path: HOOK_PATH, method: 'POST', headers: { 'x-aoh-timestamp': NOW_S, 'x-aoh-signature': `sha256=${'0'.repeat(64)}` } },
+        (res) => {
+          res.resume()
+          res.on('end', () => resolve(res.statusCode ?? 0))
+        },
+      )
+      req.on('error', reject)
+      // One reused 1 MB chunk on the sending side, so only the server's copies count.
+      const chunk = Buffer.alloc(MB, 0x61)
+      let sent = 0
+      const pump = (): void => {
+        while (sent < TOTAL) {
+          sent += 1
+          if (!req.write(chunk)) {
+            req.once('drain', pump)
+            return
+          }
+        }
+        // All bytes sent, the answer not yet given: what the server still holds now is kept memory.
+        setTimeout(() => {
+          gc()
+          held = process.memoryUsage().arrayBuffers - before
+          req.end()
+        }, 200)
+      }
+      pump()
+    })
+    assert.equal(status, 401)
+    assert.ok(held < 8 * MB, `the server held ${Math.round(held / MB)} MB of an unsigned ${TOTAL} MB body`)
+    // The §9 rule is unchanged: one BAD_SIGNATURE row for the refused call.
+    assert.deepEqual(refusals().map((line) => line.code), ['BAD_SIGNATURE'])
+    void store
+  })
+})
+
+test('§6 a signed body over the size limit is BAD_FORMAT and creates nothing', async (t) => {
+  await withHook(t, async ({ store, post }) => {
+    const answer = await post(valid({ reason: 'r'.repeat(5_000) }))
+    assert.deepEqual(answer, { status: 422, body: { state: 'refused', code: 'BAD_FORMAT' } })
+    assert.equal(requestCount(store), 0)
   })
 })

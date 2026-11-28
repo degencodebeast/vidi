@@ -12,6 +12,7 @@ import {
   messagesRequest,
   paidCallLine,
   planFromResponse,
+  startedCallLine,
   usageOf,
   worstCaseRunUsd,
   type MessagesRequest,
@@ -92,12 +93,22 @@ function budgetUsd(env: Env): number | null {
   return value <= AGENT_BUDGET_USD ? value : null
 }
 
-function readLog(path: string): string {
+/** The log text, or null when it cannot be read (then no paid call). A missing file reads as empty. */
+function readLog(path: string): string | null {
   try {
     return readFileSync(path, 'utf8')
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return ''
-    throw error
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? '' : null
+  }
+}
+
+/** Appends one line; false when the log cannot take it. */
+function appendLine(path: string, line: string): boolean {
+  try {
+    appendFileSync(path, `${line}\n`, 'utf8')
+    return true
+  } catch {
+    return false
   }
 }
 
@@ -137,18 +148,25 @@ export async function runClaudeAgent({
   if (task.trim() === '' || task.length > MAX_TASK_LENGTH) return stop('bad_task')
   const budget = budgetUsd(env)
   if (budget === null) return stop('bad_budget')
-  const spent = loggedSpendUsd(readLog(actionsLog))
-  if (spent + worstCaseRunUsd() > budget) return stop('over_budget')
+  const logged = readLog(actionsLog)
+  if (logged === null) return stop('no_actions_log')
+  if (loggedSpendUsd(logged) + worstCaseRunUsd() > budget) return stop('over_budget')
 
-  // The one paid call of this run. Every attempt is logged: an error or a time-out may be billed.
+  // The started line goes in before the paid call: a log that cannot take it means no call. Until
+  // this run's cost line lands, the guard counts the run at its worst case.
+  const run = randomUUID().replaceAll('-', '').slice(0, 12)
+  if (!appendLine(actionsLog, startedCallLine({ at: now(), run }))) return stop('no_actions_log')
+
+  // The one paid call of this run. Every attempt gets a cost line: an error or a time-out may be billed.
   let answer: ClaudeAnswer
   try {
     answer = await clientFor(apiKey)({ body: messagesRequest(task), timeoutMs })
   } catch (error) {
-    appendFileSync(actionsLog, `${paidCallLine({ at: now(), usage: null })}\n`, 'utf8')
+    appendLine(actionsLog, paidCallLine({ at: now(), run, usage: null }))
     return stop(isTimeout(error) ? 'timeout' : 'call_failed')
   }
-  appendFileSync(actionsLog, `${paidCallLine({ at: now(), usage: answer.status === 200 ? usageOf(answer.body) : null })}\n`, 'utf8')
+  // If this line fails to land, the started line above still counts the run at its worst case.
+  appendLine(actionsLog, paidCallLine({ at: now(), run, usage: answer.status === 200 ? usageOf(answer.body) : null }))
   if (answer.status !== 200) return stop('http_status', { status: answer.status })
 
   const plan = planFromResponse(answer.body)

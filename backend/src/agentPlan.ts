@@ -138,30 +138,63 @@ export function worstCaseRunUsd(): number {
   return costUsd({ inputTokens: MAX_INPUT_TOKENS, outputTokens: AGENT_MAX_TOKENS })
 }
 
-/** Marks this agent's own lines in the actions log; the budget guard sums only these. */
+/** Marks this agent's own lines in the actions log; the budget guard reads only these. */
 const PAID_CALL = ' | claude-agent | paid Claude call, '
+const PAID_CALL_STARTED = ' | claude-agent | paid Claude call started, '
+const RUN_ID = /^[a-z0-9]{1,32}$/
+const RUN_FIELD = /\brun=([a-z0-9]{1,32}) /
+
+function minute(at: Date): string {
+  return at.toISOString().slice(0, 16).replace('T', ' ')
+}
+
+/**
+ * Written before the paid call. If it cannot be written, there is no call. A started line with no
+ * cost line for the same run counts as the worst case, so a cost line that fails to land (or a run
+ * that dies mid-call) still counts against the budget.
+ */
+export function startedCallLine({ at, run }: { at: Date; run: string }): string {
+  if (!RUN_ID.test(run)) throw new Error('bad run id')
+  return `${minute(at)}${PAID_CALL_STARTED}run=${run} model=${AGENT_MODEL} | api.anthropic.com | operator run`
+}
 
 /**
  * One actions-log line per call: time, model and tokens, never the key. Unknown usage (an error
  * or a time-out, which may still be billed) is charged at the worst case, so the guard stays safe.
  */
-export function paidCallLine({ at, usage }: { at: Date; usage: Usage | null }): string {
-  const time = at.toISOString().slice(0, 16).replace('T', ' ')
+export function paidCallLine({ at, run, usage }: { at: Date; run: string; usage: Usage | null }): string {
+  if (!RUN_ID.test(run)) throw new Error('bad run id')
   const tokens =
     usage === null ? 'input_tokens=unknown output_tokens=unknown' : `input_tokens=${usage.inputTokens} output_tokens=${usage.outputTokens}`
   const cost = usage === null ? worstCaseRunUsd() : costUsd(usage)
-  return `${time}${PAID_CALL}model=${AGENT_MODEL} ${tokens} cost_usd=${cost.toFixed(6)} | api.anthropic.com | operator run`
+  return `${minute(at)}${PAID_CALL}run=${run} model=${AGENT_MODEL} ${tokens} cost_usd=${cost.toFixed(6)} | api.anthropic.com | operator run`
 }
 
-/** The sum of `cost_usd` over this agent's paid-call lines. Other lines are ignored. */
+/**
+ * The spend the log shows: the sum of `cost_usd` over this agent's cost lines, plus the worst case
+ * for each started run that has no cost line. Other lines are ignored.
+ */
 export function loggedSpendUsd(log: string): number {
   let micros = 0
+  const started = new Set<string>()
+  const costed = new Set<string>()
   for (const line of log.split('\n')) {
+    if (line.includes(PAID_CALL_STARTED)) {
+      const run = RUN_FIELD.exec(line)?.[1]
+      // A started line whose run cannot be read counts as a whole budget, so the guard refuses.
+      if (run === undefined) return Number.POSITIVE_INFINITY
+      started.add(run)
+      continue
+    }
     if (!line.includes(PAID_CALL)) continue
     const cost = /cost_usd=(\d+)\.(\d{6})\b/.exec(line)
     // A paid-call line whose cost cannot be read counts as a whole budget, so the guard refuses.
     if (cost === null) return Number.POSITIVE_INFINITY
     micros += Number(cost[1]) * 1_000_000 + Number(cost[2])
+    const run = RUN_FIELD.exec(line)?.[1]
+    if (run !== undefined) costed.add(run)
   }
+  const worstMicros = Math.round(worstCaseRunUsd() * 1_000_000)
+  for (const run of started) if (!costed.has(run)) micros += worstMicros
   return micros / 1_000_000
 }
