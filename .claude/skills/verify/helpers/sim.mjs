@@ -315,6 +315,11 @@ const STUB_BODIES = {
       { ...CARD, kind: 'agent', id: 15, amount_display: '0.10 USD', payee: 'Test Vendor B', reason: 'page check budget', requester: 'pagelog-stand-in', created_at_display: '14:33', payee_status: 'known', payee_last_amount_display: '0.05', cap_share_pct: 10 },
     ],
   },
+  // An agent card with a 40-grapheme payee and a long reason, to see the line fit at the real font.
+  agent: {
+    paired: true, queue_count: 1, window: null, heard: null, last_event: null, last_decision: null, server_time: '2026-11-28T14:33:00Z', version: 'stub-agent',
+    cards: [{ ...CARD, kind: 'agent', id: 15, amount_display: 'USD 0.10', payee: 'Northwind Page Monitoring Services Group', reason: 'Renew the page check budget for the weekly price watch', requester: 'pagelog-stand-in', created_at_display: '14:33', payee_status: 'known', payee_last_amount_display: 'USD 0.05', cap_share_pct: 10 }],
+  },
   idle: { paired: true, queue_count: 0, cards: [], window: null, heard: null, last_event: null, last_decision: { request_id: 12, state: 'approved', decided_at_display: '14:32' }, server_time: '2026-11-28T14:30:00Z', version: 'stub-idle' },
   unpaired: { paired: false, version: 'stub-unpaired' },
   // L4: the held request has left the queue; the result screen reads only the event's own fields.
@@ -460,7 +465,7 @@ function parseArgs(argv) {
   return { flags, rest }
 }
 
-const USAGE = 'usage: sim.mjs --self-test [--out png] | stub [--port n] [--body three|idle|unpaired|held|why] | doctor | lock|unlock --owner "<who> <job>" | input <action> | shot <png> | take <timeline.json> <dir> | render <dir> <mp4> [--clip file]'
+const USAGE = 'usage: sim.mjs --self-test [--out png] | stub [--port n] [--body three|idle|unpaired|held|why|agent] | doctor | lock|unlock --owner "<who> <job>" | input <action> | shot <png> | take <timeline.json> <dir> | render <dir> <mp4> [--clip file]'
 
 async function main(argv, env) {
   const { flags, rest } = parseArgs(argv)
@@ -488,7 +493,7 @@ async function main(argv, env) {
     console.log(releaseLock({ path, owner }) ? 'lock released' : 'no lock of this owner to release')
     return 0
   }
-  if (mode === 'stub') { // serves made-up lens data on 127.0.0.1 until stopped: sim.mjs stub [--port 8787] [--body three|idle|unpaired|held|why]
+  if (mode === 'stub') { // serves made-up lens data on 127.0.0.1 until stopped: sim.mjs stub [--port 8787] [--body three|idle|unpaired|held|why|agent]
     const port = Number(flags.port ?? 8787), name = flags.body ?? 'three'
     await startStubBackend(port, name)
     console.log(`stand-in lens "${name}" on 127.0.0.1:${port}`)
