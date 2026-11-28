@@ -304,24 +304,37 @@ export async function renderTake({ takeDir, out, clip, fps = 30 }) {
 
 // ---------- live self-test ----------
 
-/** Skeleton lens view served by a local stand-in backend. Test data only. */
-const SKELETON = {
-  pending_count: 1, index: 1, version: 'skeleton-1',
-  card: { id: 1, amount_display: '7,800 USDC', payee: 'Test Vendor A', reason: 'Q4 hosting', requester: 'Test teammate', created_at_display: '10:00' },
+/** Stand-in lens bodies (contract section 8). Test data only. Default: three pending cards. */
+const CARD = { state: 'pending', terms_hash: 'a'.repeat(64), why_asked: false }
+const STUB_BODIES = {
+  three: {
+    paired: true, queue_count: 3, window: null, heard: null, last_event: null, last_decision: null, server_time: '2026-11-28T14:30:00Z', version: 'stub-three',
+    cards: [
+      { ...CARD, kind: 'human', id: 12, amount_display: '7,800 USDC', payee: 'Test Vendor A', reason: 'Q4 hosting', requester: 'Test requester', created_at_display: '14:30', payee_status: 'known', payee_last_amount_display: '2,400', cap_share_pct: 78 },
+      { ...CARD, kind: 'human', id: 13, amount_display: '2,150 USDC', payee: 'Test Vendor C', reason: 'Booth rental', requester: 'Test requester', created_at_display: '14:31', payee_status: 'new', cap_share_pct: 22 },
+      { ...CARD, kind: 'agent', id: 15, amount_display: '0.10 USD', payee: 'Test Vendor B', reason: 'page check budget', requester: 'pagelog-stand-in', created_at_display: '14:33', payee_status: 'known', payee_last_amount_display: '0.05', cap_share_pct: 10 },
+    ],
+  },
+  idle: { paired: true, queue_count: 0, cards: [], window: null, heard: null, last_event: null, last_decision: { request_id: 12, state: 'approved', decided_at_display: '14:32' }, server_time: '2026-11-28T14:30:00Z', version: 'stub-idle' },
+  unpaired: { paired: false, version: 'stub-unpaired' },
 }
+export const STUB_NAMES = Object.keys(STUB_BODIES)
 
-function startStubBackend(port) {
+export function startStubBackend(port, name = 'three') {
+  const payload = STUB_BODIES[name]
+  if (!payload) throw new Error(`unknown stand-in body "${name}"; use one of ${STUB_NAMES.join(', ')}`)
   const state = { lensFetched: false }
-  const sockets = new Set()
   const server = createServer((req, res) => {
     const u = new URL(req.url, 'http://x')
     res.setHeader('access-control-allow-origin', '*')
+    res.setHeader('access-control-allow-headers', 'content-type, x-device-token')
     if (req.method === 'OPTIONS') { res.writeHead(204).end(); return }
     if (u.pathname !== '/api/lens') { res.writeHead(404).end(); return }
     state.lensFetched = true
-    const body = JSON.stringify(SKELETON), send = () => { if (!res.writableEnded) res.writeHead(200, { 'content-type': 'application/json' }).end(body) }
-    if (u.searchParams.get('after') === SKELETON.version) { const t = setTimeout(send, 20_000); res.on('close', () => clearTimeout(t)) } else send()
+    const body = JSON.stringify(payload), send = () => { if (!res.writableEnded) res.writeHead(200, { 'content-type': 'application/json' }).end(body) }
+    if (u.searchParams.get('after') === payload.version) { const t = setTimeout(send, 20_000); res.on('close', () => clearTimeout(t)) } else send()
   })
+  const sockets = new Set()
   server.on('connection', s => { sockets.add(s); s.on('close', () => sockets.delete(s)) })
   return new Promise((res, rej) => {
     server.once('error', rej)
@@ -339,7 +352,7 @@ export async function runLive({ out, env = process.env }) {
     if ((await ping(env)) !== null) throw new Error(`a simulator already answers at ${simUrl(env)}; stop it first (one simulator only)`)
     const vite = join(appDir(), 'node_modules', '.bin', 'vite')
     if (!existsSync(vite)) throw new Error('app dev server not found: app/node_modules is missing')
-    const stub = await startStubBackend(stubPort)
+    const stub = await startStubBackend(stubPort, env.AOH_STUB_BODY || 'three')
     const app = startGroup(vite, ['--port', String(appPort), '--strictPort', '--host', '127.0.0.1'], { cwd: appDir(), env: { ...env, VITE_AOH_BACKEND_URL: `http://127.0.0.1:${stubPort}` } })
     let simulator = null
     try {
@@ -389,7 +402,7 @@ function parseArgs(argv) {
   return { flags, rest }
 }
 
-const USAGE = 'usage: sim.mjs --self-test [--out png] | doctor | lock|unlock --owner "<who> <job>" | input <action> | shot <png> | take <timeline.json> <dir> | render <dir> <mp4> [--clip file]'
+const USAGE = 'usage: sim.mjs --self-test [--out png] | stub [--port n] [--body three|idle|unpaired] | doctor | lock|unlock --owner "<who> <job>" | input <action> | shot <png> | take <timeline.json> <dir> | render <dir> <mp4> [--clip file]'
 
 async function main(argv, env) {
   const { flags, rest } = parseArgs(argv)
@@ -416,6 +429,12 @@ async function main(argv, env) {
     }
     console.log(releaseLock({ path, owner }) ? 'lock released' : 'no lock of this owner to release')
     return 0
+  }
+  if (mode === 'stub') { // serves made-up lens data on 127.0.0.1 until stopped: sim.mjs stub [--port 8787] [--body three|idle|unpaired]
+    const port = Number(flags.port ?? 8787), name = flags.body ?? 'three'
+    await startStubBackend(port, name)
+    console.log(`stand-in lens "${name}" on 127.0.0.1:${port}`)
+    await new Promise(() => {})
   }
   if (mode === 'input') { requireLock(env, flags); const s = await sendInput(rest[1], env); console.log(`input ${rest[1]}: ${s}`); return s === 200 ? 0 : 1 }
   if (mode === 'shot') {
