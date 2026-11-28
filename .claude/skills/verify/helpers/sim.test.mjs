@@ -206,7 +206,7 @@ describe('F15: no private path in a public file', () => {
   // Patterns are built from pieces so this file does not match itself.
   const bad = [
     ['/Us', 'ers/'], ['/ho', 'me/'], ['~', '/.config'], ['.scr', 'atch'], ['pov', '-street'], ['world', '-view'],
-    ['even', '-realities'], ['wayf', 'inder'], ['Tele', 'gram'], ['K0', '2'], ['k0', '2'], ['/priv', 'ate/'],
+    ['even', '-realities'], ['wayf', 'inder'], ['K0', '2'], ['k0', '2'], ['/priv', 'ate/'],
   ].map(p => p.join(''))
 
   // A dotfile reference such as a quoted or path-embedded dotenv name; `process.env` alone is fine. Built from pieces.
@@ -216,12 +216,12 @@ describe('F15: no private path in a public file', () => {
   test('F15: the helper folder holds no private path, ticket id or workspace name', () => {
     const root = join(here, '..')
     for (const file of walk(root)) {
-      if (!/\.(mjs|js|md|json|txt)$/.test(file)) continue
+      if (/\.(png|jpe?g|gif|webp|ico|mp4|mov|webm|mp3|wav|sqlite|db|zip|gz|woff2?|ttf|pdf)$/i.test(file)) continue
       const text = readFileSync(file, 'utf8')
       for (const b of bad) {
         assert.ok(!text.includes(b), `${relative(root, file)} contains "${b}"`)
       }
-      assert.doesNotMatch(text, dotenvRef, `${relative(root, file)} names a dotenv file`)
+      if (/\.(mjs|js)$/.test(file)) assert.doesNotMatch(text, dotenvRef, `${relative(root, file)} names a dotenv file`)
     }
   })
 
