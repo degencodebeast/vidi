@@ -78,6 +78,10 @@ export function menuChoiceTarget(seen: Target | null | undefined, drawnNow: Targ
 /**
  * While a long-press target is stored (`!== undefined`) the menu is open: tap and swipe do nothing, so
  * neither approves nor moves the card under the menu. A menu choice, a new long press and a double press go through.
+ *
+ * This fails safe: an approve moves money, so if the firmware closes the menu with no choice event, the lens
+ * ignores taps rather than approving the card under a menu the person may not see. A stuck menu costs a
+ * recovery, never a spend. To recover: long press, then Back.
  */
 export function menuBlocks(gesture: Gesture, menuTarget: Target | null | undefined): boolean {
   return menuTarget !== undefined && (gesture.kind === 'tap' || gesture.kind === 'swipe')

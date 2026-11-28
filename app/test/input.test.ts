@@ -320,3 +320,16 @@ test('S4-07 a menu choice (Hold, Ask why?, Back) closes the menu; a long press s
   assert.equal(menuBlocks({ kind: 'menu', itemID: 1 }, T12), false)
   assert.equal(menuBlocks({ kind: 'long_press' }, T12), false)
 })
+
+test('S4-07 after a stuck menu, a long press then Back makes tap work again', () => {
+  // A long press stored a target and the firmware closed the menu with no event: tap is ignored (fails safe).
+  const stuck = menuTargetAfter(undefined, { kind: 'long_press' }, T12)
+  assert.equal(menuBlocks({ kind: 'tap' }, stuck), true)
+  // Recovery: a new long press, then Back.
+  const reopened = menuTargetAfter(stuck, { kind: 'long_press' }, T12)
+  assert.equal(menuBlocks({ kind: 'tap' }, reopened), true)
+  const closed = menuTargetAfter(reopened, { kind: 'menu', itemID: MENU_ITEMS[2].itemID }, T12)
+  assert.equal(closed, undefined)
+  assert.equal(menuBlocks({ kind: 'tap' }, closed), false)
+  assert.deepEqual(actionFor({ kind: 'tap' }, T12), { kind: 'decide', action: 'approve', target: T12 })
+})
