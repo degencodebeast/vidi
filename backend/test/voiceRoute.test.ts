@@ -33,9 +33,10 @@ const TRANSCRIPTS = [
   { text: ' Hold.', sentences: [{ text: 'Hold.', confidence: 0.94 }] },
   { text: ' Approve.', sentences: [{ text: 'Approve.', confidence: 0.91 }] },
   { text: ' Approve now.', sentences: [{ text: 'Approve now.', confidence: 0.88 }] },
+  { text: ' Hold payment.', sentences: [{ text: 'Hold payment.', confidence: 0.9 }] },
 ] as const
-type Clip = 'hold' | 'approve' | 'approve now'
-const CLIP_INDEX: Record<Clip, number> = { hold: 0, approve: 1, 'approve now': 2 }
+type Clip = 'hold' | 'approve' | 'approve now' | 'hold payment'
+const CLIP_INDEX: Record<Clip, number> = { hold: 0, approve: 1, 'approve now': 2, 'hold payment': 3 }
 
 /** A 0.1 s s16le clip whose first byte names its transcript. */
 function clip(word: Clip, bytes = 3_200): Uint8Array {
@@ -287,6 +288,26 @@ test('S4-20 a voice hold after approval revokes the grant and the lens shows hel
     const view = await pairedLens(fixture)
     assert.equal(view.last_event?.kind, 'held_before_spend')
     if (view.last_event?.kind === 'held_before_spend') assert.equal(view.last_event.source, 'voice')
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('TC50 a voice "hold payment" holds like "hold"', async () => {
+  const fixture = await open()
+  try {
+    const id = createRequest(fixture)
+    const answer = await voice(fixture, { requestId: id, pcm: clip('hold payment') })
+
+    assert.equal(answer.status, 200)
+    assert.equal(answer.body.text, 'Hold payment.')
+    assert.equal(answer.body.action, 'hold')
+    assert.deepEqual(answer.body.decision, { state: 'held', request_id: id })
+    assert.equal(fixture.store.get(id)?.state, 'held')
+    const view = await pairedLens(fixture)
+    assert.equal(view.heard?.action, 'hold')
+    if (view.last_event?.kind === 'held') assert.equal(view.last_event.source, 'voice')
+    else assert.fail(`last_event ${view.last_event?.kind}`)
   } finally {
     await fixture.close()
   }

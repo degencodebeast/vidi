@@ -77,6 +77,13 @@ export function pcmToWav(pcm: Uint8Array): Uint8Array {
   return wav
 }
 
+/** The exact phrases a voice command may be, after the normalising in `matchCommand` (TC50). */
+const VOICE_WORDS: ReadonlyMap<string, Exclude<VoiceAction, 'none'>> = new Map([
+  ['approve', 'approve'],
+  ['hold', 'hold'],
+  ['hold payment', 'hold'],
+])
+
 export function matchCommand(text: string): VoiceAction {
   const normalized = text
     .normalize('NFKC')
@@ -85,9 +92,7 @@ export function matchCommand(text: string): VoiceAction {
     .replace(/^[^\p{L}\p{N}]+/u, '')
     .replace(/[^\p{L}\p{N}]+$/u, '')
     .replace(/\s+/g, ' ')
-  if (normalized === 'approve') return 'approve'
-  if (normalized === 'hold') return 'hold'
-  return 'none'
+  return VOICE_WORDS.get(normalized) ?? 'none'
 }
 
 export async function measuredSpeech({
