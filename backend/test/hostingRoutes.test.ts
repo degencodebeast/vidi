@@ -200,8 +200,8 @@ function argValue(dockerfile: string, name: string): string {
   return (lines[0] ?? '').slice(`ARG ${name}=`.length)
 }
 
-test('dockerfile pins whisper tag and model checksum', () => {
-  const dockerfile = readFileSync(`${DEPLOY}Dockerfile`, 'utf8')
+/** Throws unless the Dockerfile pins the official whisper.cpp tag and model and gates the model step. */
+function checkDockerfile(dockerfile: string): void {
   const code = dockerfile.split('\n').filter((line) => !line.trimStart().startsWith('#')).join('\n')
 
   // Every stage starts from node:24-slim.
@@ -219,15 +219,27 @@ test('dockerfile pins whisper tag and model checksum', () => {
   assert.equal(argValue(code, 'WHISPER_MODEL_SHA256'), 'a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002')
   assert.equal(argValue(code, 'WHISPER_MODEL_SIZE'), '147964211')
   assert.match(code, /https:\/\/huggingface\.co\/ggerganov\/whisper\.cpp\/resolve\/main\/\$\{WHISPER_MODEL_FILE\}/)
-  // The check runs in the same step as the download, so no unchecked model is ever kept.
+  // The model step is four gates joined by `&&`, so the step (and the build) fails on any one.
   // A format guard refuses anything but 64 hex digits before the download, because some
-  // sha256sum builds only warn on a malformed line and exit 0. A wrong size fails the step too.
-  const download = code.split(/\nRUN /).find((step) => step.includes('huggingface.co')) ?? ''
-  assert.match(download, /^echo "\$\{WHISPER_MODEL_SHA256\}" \| grep -Eqx '\[0-9a-f\]\{64\}' \\\n && curl /)
-  assert.match(download, /&& test "\$\(stat -c %s "\$\{WHISPER_MODEL_FILE\}"\)" = "\$\{WHISPER_MODEL_SIZE\}" /)
-  assert.ok(download.indexOf('stat -c %s') > download.indexOf('huggingface.co'), 'the size check comes after the download')
-  assert.match(download, /echo "\$\{WHISPER_MODEL_SHA256\}  \$\{WHISPER_MODEL_FILE\}" \| sha256sum --strict -c -/)
-  assert.ok(download.indexOf('sha256sum --strict -c') > download.indexOf('huggingface.co'), 'the check comes after the download')
+  // sha256sum builds only warn on a malformed line and exit 0. The URL names "main", so the
+  // size and the sha256 are both checked, after the download, in the same step.
+  const steps = code.split(/\nRUN /).filter((step) => step.includes('huggingface.co'))
+  assert.equal(steps.length, 1, 'one model step')
+  const step = (steps[0] ?? '').split(/\n(?! )/)[0]?.replace(/ \\\n /g, ' ') ?? ''
+  assert.equal(step.includes('\n'), false, 'the step is one command with line continuations')
+  assert.equal(step.includes('||'), false, 'no || in the model step: a failed gate must fail the build')
+  assert.equal(step.includes(';'), false, 'no ; in the model step: a failed gate must fail the build')
+  const gates = step.split(' && ')
+  // curl fails on an HTTP error (-f) and never skips the TLS check (-k, --insecure).
+  const curl = (gates.find((gate) => gate.startsWith('curl ')) ?? '').split(' ')
+  assert.ok(curl.some((flag) => /^-[A-Za-z]*f[A-Za-z]*$/.test(flag)), 'curl has -f')
+  assert.equal(curl.some((flag) => /^-[A-Za-z]*k[A-Za-z]*$/.test(flag) || flag === '--insecure'), false, 'curl has no -k or --insecure')
+  assert.deepEqual(gates, [
+    `echo "\${WHISPER_MODEL_SHA256}" | grep -Eqx '[0-9a-f]{64}'`,
+    'curl -fsSL --retry 3 -o "${WHISPER_MODEL_FILE}" "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/${WHISPER_MODEL_FILE}"',
+    'test "$(stat -c %s "${WHISPER_MODEL_FILE}")" = "${WHISPER_MODEL_SIZE}"',
+    'echo "${WHISPER_MODEL_SHA256}  ${WHISPER_MODEL_FILE}" | sha256sum --strict -c -',
+  ])
 
   // Runtime: production deps only, a non-root user, state on the /data volume.
   assert.match(code, /npm ci --omit=dev/)
@@ -245,4 +257,25 @@ test('dockerfile pins whisper tag and model checksum', () => {
   }
   const copies = code.split('\n').filter((line) => line.startsWith('COPY '))
   for (const copy of copies) assert.doesNotMatch(copy, /^COPY (\.|\.\/) /, 'no copy of the whole folder')
+}
+
+test('dockerfile pins whisper tag and model checksum', () => {
+  const dockerfile = readFileSync(`${DEPLOY}Dockerfile`, 'utf8')
+  checkDockerfile(dockerfile)
+
+  // The check has teeth: each copy with a gate that no longer fails the build is refused.
+  const sha = 'sha256sum --strict -c -'
+  const size = 'test "$(stat -c %s "${WHISPER_MODEL_FILE}")" = "${WHISPER_MODEL_SIZE}"'
+  const broken: Record<string, string> = {
+    'sha256sum || true': dockerfile.replace(sha, `${sha} || true`),
+    'a ; true chain': dockerfile.replace(sha, `${sha}; true`),
+    'a size test that ends || true': dockerfile.replace(size, `${size} || true`),
+    'curl -k': dockerfile.replace('curl -fsSL', 'curl -fsSLk'),
+    'curl --insecure': dockerfile.replace('curl -fsSL', 'curl -fsSL --insecure'),
+    'curl with no -f': dockerfile.replace('curl -fsSL', 'curl -sSL'),
+  }
+  for (const [name, copy] of Object.entries(broken)) {
+    assert.notEqual(copy, dockerfile, `${name}: the change applies`)
+    assert.throws(() => checkDockerfile(copy), Error, name)
+  }
 })
