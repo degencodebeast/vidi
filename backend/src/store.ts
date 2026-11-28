@@ -21,6 +21,7 @@ import {
   type RequestState as DecisionRequestState,
 } from './decision.ts'
 import { isCurrency, type Currency } from './money.ts'
+import { Outbox, type OutboxEnqueue, type OutboxOptions } from './outbox.ts'
 import { RefusalLog, refusalRecord, type RefusalLogInput } from './refusals.ts'
 import { createSchema } from './schema.ts'
 import { termsHash, type Terms } from './terms.ts'
@@ -242,9 +243,19 @@ type RefusalRow = {
 export type DecisionStoreOptions = {
   /** `refusals.log` (§9). Without it the refusal rows stay in SQLite only. */
   refusalsPath?: string | null
+  /** The outbox sender's ports (TC23). K10 wires the real Telegram client and the log path. */
+  outbox?: OutboxOptions
 }
 
 export type DecisionResult = Outcome & { requestId: number }
+
+/** One Telegram update: its claim, its command and its replies commit together (§7 S7-06, TC23). */
+export type UpdateBatch = {
+  updateId: number
+  now: Date
+  /** Replies and card edits queued before the work runs; the work can enqueue more. */
+  outbox?: readonly OutboxEnqueue[]
+}
 
 export type CreateRequestInput = {
   chatId: number
@@ -445,6 +456,8 @@ function toAttempt(row: AttemptRow): ApproveAttempt {
 export class DecisionStore {
   readonly #db: DatabaseSync
   readonly #refusals: RefusalLog
+  readonly #outbox: Outbox
+  #depth = 0
 
   constructor(path: string, options: DecisionStoreOptions = {}) {
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true })
@@ -452,6 +465,11 @@ export class DecisionStore {
     createSchema(this.#db)
     this.#migrate()
     this.#refusals = new RefusalLog(options.refusalsPath ?? null)
+    const outboxOptions: OutboxOptions = { ...options.outbox }
+    if (outboxOptions.appendLog === undefined && options.refusalsPath != null) {
+      outboxOptions.appendLog = (record) => this.#refusals.append(record)
+    }
+    this.#outbox = new Outbox(this.#db, outboxOptions)
   }
 
   /** Keep a database created by K04's schema usable: add the lens flags and the attempt actor in place. */
@@ -475,24 +493,36 @@ export class DecisionStore {
     }
   }
 
-  #transaction<T>(work: (defer: (record: RefusalRecord) => void) => T): T {
-    const toAppend: RefusalRecord[] = []
-    let committed = false
+  /**
+   * Every decision, its refusal row and its outbox rows commit together (TC23). The sender drains
+   * after the commit, so a file append or a Telegram send can never see a rollback, and a crash
+   * after the commit leaves the work in the outbox for the next drain.
+   *
+   * The transaction is reentrant so `runUpdate` can wrap a command and its replies without a
+   * nested BEGIN: only the outermost call commits and drains.
+   */
+  #transaction<T>(now: Date, work: (enqueue: (item: OutboxEnqueue) => number) => T): T {
+    const enqueue = (item: OutboxEnqueue): number => this.#outbox.enqueue(item, now)
+    if (this.#depth > 0) return work(enqueue)
+
     this.#db.exec('BEGIN IMMEDIATE')
+    this.#depth = 1
+    let result: T
     try {
-      const result = work((record) => {
-        toAppend.push(record)
-      })
+      result = work(enqueue)
       this.#db.exec('COMMIT')
-      committed = true
-      // §9: only a refusal row that committed gets a line, so a failed COMMIT cannot leave the log
-      // with a line the database never wrote.
-      for (const record of toAppend) this.#refusals.append(record)
-      return result
     } catch (error) {
-      if (!committed) this.#db.exec('ROLLBACK')
+      try {
+        this.#db.exec('ROLLBACK')
+      } catch {
+        // A failed COMMIT may already have closed the transaction.
+      }
       throw error
+    } finally {
+      this.#depth = 0
     }
+    void this.#outbox.drain(now)
+    return result
   }
 
   #load(requestId: number): Gate {
@@ -639,12 +669,13 @@ export class DecisionStore {
     }
   }
 
-  #recordRefusal(input: RefusalLogInput, defer: (record: RefusalRecord) => void): void {
+  #recordRefusal(input: RefusalLogInput, enqueue: (item: OutboxEnqueue) => number): void {
     const record = refusalRecord(input)
-    this.#db
+    const { lastInsertRowid } = this.#db
       .prepare('INSERT INTO refusals (at, code, http_status, request_id, actor, source) VALUES (?, ?, ?, ?, ?, ?)')
       .run(record.at, record.code, record.http_status, record.request_id ?? null, record.actor, record.source)
-    defer(record)
+    // §9: the line carries the row id and is written through the outbox in this transaction.
+    enqueue({ kind: 'refusal_log', record: { id: Number(lastInsertRowid), ...record } })
   }
 
   #decide(
@@ -653,7 +684,7 @@ export class DecisionStore {
     context: CommandContext,
     terms?: Terms,
   ): DecisionResult {
-    return this.#transaction((defer) => {
+    return this.#transaction(context.now, (enqueue) => {
       const before = this.#load(requestId)
       const { gate: after, outcome } = reduce(before, event)
       this.#persist(before, after, { now: context.now, by: context.actor, ...(terms === undefined ? {} : { terms }) })
@@ -667,7 +698,7 @@ export class DecisionStore {
             actor: context.actor,
             source: context.source,
           },
-          defer,
+          enqueue,
         )
       }
       return { ...outcome, requestId }
@@ -679,7 +710,7 @@ export class DecisionStore {
     const hash = input.terms === null ? '' : termsHash(input.terms)
 
     if (!input.valid) {
-      return this.#transaction((defer) => {
+      return this.#transaction(input.now, (enqueue) => {
         const { outcome } = reduce(emptyGate(), {
           type: 'create',
           requestId: 0,
@@ -696,7 +727,7 @@ export class DecisionStore {
               actor: input.actor,
               source: input.source,
             },
-            defer,
+            enqueue,
           )
         }
         return { ...outcome, requestId: 0 }
@@ -704,7 +735,7 @@ export class DecisionStore {
     }
 
     const terms = input.terms as Terms
-    return this.#transaction(() => {
+    return this.#transaction(input.now, () => {
       const { lastInsertRowid } = this.#db
         .prepare(
           `INSERT INTO requests (requester, requester_kind, amount_minor, currency, payee, reason, terms_hash, state, chat_id, request_message_id, request_key, created_at)
@@ -825,7 +856,7 @@ export class DecisionStore {
   }
 
   timer(input: TimerInput): DecisionResult {
-    return this.#transaction(() => {
+    return this.#transaction(input.now, () => {
       const before = this.#load(input.requestId)
       const { gate, outcome } = reduce(before, {
         type: 'timer',
@@ -857,8 +888,48 @@ export class DecisionStore {
     )
   }
 
+  /** The sender's read side. Routes answer from the committed decision, never from an outbox row. */
+  get outbox(): Outbox {
+    return this.#outbox
+  }
+
+  /**
+   * §7 S7-06: claim a Telegram update and queue its replies in one transaction. A duplicate is
+   * dropped before any send and queues nothing, while the first reply still goes out once. The
+   * caller moves `offset` only after this commits.
+   */
+  claimUpdate(
+    updateId: number,
+    items: readonly OutboxEnqueue[] = [],
+    now: Date = new Date(),
+  ): { claimed: boolean; ids: number[] } {
+    const ids: number[] = []
+    const { claimed } = this.runUpdate({ updateId, now }, (enqueue) => {
+      for (const item of items) ids.push(enqueue(item))
+    })
+    return { claimed, ids }
+  }
+
+  /**
+   * §7 S7-06, TC23: one Telegram update, its command and its replies in a single transaction. The
+   * work runs only for the first delivery; a duplicate changes nothing and queues nothing. Replies
+   * the work enqueues after it knows the decision commit with that decision, so `offset` can move
+   * only after this returns.
+   */
+  runUpdate<T>(
+    batch: UpdateBatch,
+    work: (enqueue: (item: OutboxEnqueue) => number) => T,
+  ): { claimed: boolean; result: T | null } {
+    return this.#transaction(batch.now, (enqueue) => {
+      const { changes } = this.#db.prepare('INSERT OR IGNORE INTO processed_updates (update_id) VALUES (?)').run(batch.updateId)
+      if (Number(changes) === 0) return { claimed: false, result: null }
+      for (const item of batch.outbox ?? []) enqueue(item)
+      return { claimed: true, result: work(enqueue) }
+    })
+  }
+
   setCardMessageId({ requestId, cardMessageId }: { requestId: number; cardMessageId: number }): void {
-    this.#transaction(() => {
+    this.#transaction(new Date(), () => {
       const row = this.#db.prepare('SELECT state FROM requests WHERE id = ?').get(requestId) as { state: string } | undefined
       // §12 W4: a consumed or refused record is final; these card-housekeeping writes never edit it.
       if (row === undefined || isFinalState(row.state)) return
@@ -867,7 +938,7 @@ export class DecisionStore {
   }
 
   setTeammateReply({ requestId, reply }: { requestId: number; reply: string | null }): void {
-    this.#transaction(() => {
+    this.#transaction(new Date(), () => {
       const row = this.#db
         .prepare('SELECT state, why_asked FROM requests WHERE id = ?')
         .get(requestId) as { state: string; why_asked: number } | undefined
@@ -1006,10 +1077,10 @@ export class DecisionStore {
     actor: string
     now: Date
   }): PairDeviceResult {
-    return this.#transaction((defer) => {
+    return this.#transaction(now, (enqueue) => {
       const locked = this.pairedDevice()
       if (locked !== null) {
-        this.#recordRefusal({ at: now.toISOString(), code: 'PAIR_LOCKED', actor, source: 'pair' }, defer)
+        this.#recordRefusal({ at: now.toISOString(), code: 'PAIR_LOCKED', actor, source: 'pair' }, enqueue)
         return { paired: false, code: 'PAIR_LOCKED' } as const
       }
 
@@ -1036,7 +1107,7 @@ export class DecisionStore {
       if (usable && current.code !== code) {
         this.#db.prepare('UPDATE pair_codes SET wrong_attempts = wrong_attempts + 1 WHERE code = ?').run(current.code)
       }
-      this.#recordRefusal({ at: now.toISOString(), code: 'BAD_PAIR_CODE', actor, source: 'pair' }, defer)
+      this.#recordRefusal({ at: now.toISOString(), code: 'BAD_PAIR_CODE', actor, source: 'pair' }, enqueue)
       return { paired: false, code: 'BAD_PAIR_CODE' } as const
     })
   }
@@ -1056,8 +1127,8 @@ export class DecisionStore {
     actor: string
     source: RefusalSource
   }): void {
-    this.#transaction((defer) => {
-      this.#recordRefusal({ at: at.toISOString(), code, actor, source }, defer)
+    this.#transaction(at, (enqueue) => {
+      this.#recordRefusal({ at: at.toISOString(), code, actor, source }, enqueue)
     })
   }
 

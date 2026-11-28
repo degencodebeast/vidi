@@ -1,0 +1,326 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { Outbox, type OutboxRefusalLine, type OutboxTelegram } from '../src/outbox.ts'
+import { DecisionStore } from '../src/store.ts'
+import type { Terms } from '../src/terms.ts'
+
+const GROUP = -100
+const T0 = new Date('2026-11-27T10:00:00.000Z')
+const T1 = new Date(T0.getTime() + 1_000)
+const T2 = new Date(T0.getTime() + 2_000)
+
+const USDC = (amountMinor: number, payee = 'Test Vendor A', reason = 'Q4 hosting'): Terms => ({
+  amountMinor,
+  currency: 'USDC',
+  payee,
+  reason,
+})
+
+type Sent = { chatId: number; text: string; replyToMessageId?: number }
+type Edited = { chatId: number; messageId: number; text: string }
+
+/** A fake Telegram port whose next failure can be queued, so each retry rule is deterministic. */
+function fakeTelegram() {
+  const sent: Sent[] = []
+  const edited: Edited[] = []
+  const sendErrors: unknown[] = []
+  const editErrors: unknown[] = []
+  let sendAttempts = 0
+  let editAttempts = 0
+  const port: OutboxTelegram = {
+    async sendMessage(input) {
+      sendAttempts += 1
+      const error = sendErrors.shift()
+      if (error !== undefined) throw error
+      sent.push(input)
+      return { messageId: 1000 + sent.length }
+    },
+    async editMessageText(input) {
+      editAttempts += 1
+      const error = editErrors.shift()
+      if (error !== undefined) throw error
+      edited.push(input)
+      return {}
+    },
+  }
+  return {
+    port,
+    sent,
+    edited,
+    sendErrors,
+    editErrors,
+    sendAttempts: () => sendAttempts,
+    editAttempts: () => editAttempts,
+  }
+}
+
+function refusalInput(now: Date) {
+  return {
+    chatId: GROUP,
+    requester: '22',
+    requesterKind: 'human' as const,
+    requestMessageId: 5,
+    terms: USDC(24_000_000_000),
+    now,
+    valid: false,
+    refusal: 'OVER_CAP' as const,
+    actor: '22',
+    source: 'telegram' as const,
+  }
+}
+
+// ---------------------------------------------------------------- S4-13
+
+test('S4-13 a failed reply send is sent on the next drain', async () => {
+  const store = new DecisionStore(':memory:')
+  const tg = fakeTelegram()
+  tg.sendErrors.push({ status: 0, description: 'network timeout' })
+  store.outbox.configure({ telegram: tg.port })
+
+  const { claimed, ids } = store.claimUpdate(
+    1,
+    [
+      { kind: 'telegram_send', chatId: GROUP, text: 'HELD #1 Test Vendor A: not now', replyToMessageId: 5 },
+      { kind: 'telegram_edit', chatId: GROUP, messageId: 100, text: '[HELD] #1 Test Vendor A' },
+    ],
+    T0,
+  )
+  assert.equal(claimed, true)
+  assert.equal(ids.length, 2)
+
+  // The transaction's own drain tried the reply once and failed; the edit still went out.
+  await store.outbox.drain(T0)
+  assert.equal(tg.sent.length, 0)
+  assert.equal(tg.edited.length, 1)
+  assert.equal(store.outbox.status(ids[0] ?? 0), 'pending')
+  assert.equal(store.outbox.attempts(ids[0] ?? 0), 1)
+  assert.equal(store.outbox.status(ids[1] ?? 0), 'done')
+
+  await store.outbox.drain(T1)
+  assert.equal(tg.sent.length, 1)
+  assert.equal(tg.sent[0]?.text, 'HELD #1 Test Vendor A: not now')
+  assert.equal(tg.sent[0]?.replyToMessageId, 5)
+  assert.equal(tg.edited.length, 1)
+  assert.equal(store.outbox.status(ids[0] ?? 0), 'done')
+  store.close()
+})
+
+test('S4-13 a hold, its replies and its update claim commit in one transaction', async () => {
+  const store = new DecisionStore(':memory:')
+  const tg = fakeTelegram()
+  store.outbox.configure({ telegram: tg.port })
+  const created = store.create({
+    chatId: GROUP,
+    requester: '22',
+    requesterKind: 'human',
+    requestMessageId: 5,
+    terms: USDC(7_800_000_000),
+    now: T0,
+    valid: true,
+    actor: '22',
+    source: 'telegram',
+  })
+  const id = created.requestId
+
+  const { claimed, result } = store.runUpdate({ updateId: 9, now: T1 }, (enqueue) => {
+    const held = store.hold({ requestId: id, approver: true, actor: '11', source: 'telegram', now: T1 })
+    if (held.applied) {
+      enqueue({ kind: 'telegram_send', chatId: GROUP, text: 'HELD #1 Test Vendor A: not now', replyToMessageId: 5 })
+      enqueue({ kind: 'telegram_edit', chatId: GROUP, messageId: 100, text: '[HELD] #1 Test Vendor A' })
+    }
+    return held
+  })
+  assert.equal(claimed, true)
+  assert.equal(result?.state, 'held')
+
+  await store.outbox.drain(T1)
+  assert.equal(tg.sent.length, 1)
+  assert.equal(tg.edited.length, 1)
+
+  let ran = false
+  const duplicate = store.runUpdate({ updateId: 9, now: T1 }, () => {
+    ran = true
+    return null
+  })
+  assert.equal(duplicate.claimed, false)
+  assert.equal(ran, false)
+  store.close()
+})
+
+// ---------------------------------------------------------------- S7-06
+
+test('S7-06 a redelivered update is dropped and its reply goes out once', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'aoh-outbox-dedupe-'))
+  const dbPath = join(dir, 'aoh.db')
+  const first = new DecisionStore(dbPath)
+  const firstClaim = first.claimUpdate(
+    42,
+    [{ kind: 'telegram_send', chatId: GROUP, text: 'Refused: bad format.', replyToMessageId: 5 }],
+    T0,
+  )
+  assert.equal(firstClaim.claimed, true)
+
+  const duplicate = first.claimUpdate(
+    42,
+    [{ kind: 'telegram_send', chatId: GROUP, text: 'Refused: bad format.', replyToMessageId: 5 }],
+    T0,
+  )
+  assert.equal(duplicate.claimed, false)
+  assert.deepEqual(duplicate.ids, [])
+  first.close()
+
+  const tg = fakeTelegram()
+  const reopened = new DecisionStore(dbPath)
+  reopened.outbox.configure({ telegram: tg.port })
+  assert.equal(reopened.claimUpdate(42, [], T0).claimed, false)
+  await reopened.outbox.drain(T0)
+  assert.equal(tg.sent.length, 1)
+  assert.equal(tg.sent[0]?.text, 'Refused: bad format.')
+
+  await reopened.outbox.drain(T1)
+  assert.equal(tg.sent.length, 1)
+  reopened.close()
+})
+
+// ---------------------------------------------------------------- §9
+
+test('§9 a failed log append is written on the next drain with its refusal id', async () => {
+  const lines: OutboxRefusalLine[] = []
+  let fail = true
+  const store = new DecisionStore(':memory:', {
+    outbox: {
+      appendLog: (line) => {
+        if (fail) throw new Error('disk full')
+        lines.push(line)
+      },
+    },
+  })
+
+  const refused = store.create(refusalInput(T0))
+  assert.equal(refused.status, 422)
+  assert.equal(refused.code, 'OVER_CAP')
+  await store.outbox.drain(T0)
+  assert.equal(lines.length, 0, 'the first append failed and the item stayed pending')
+
+  fail = false
+  await store.outbox.drain(T1)
+  assert.equal(lines.length, 1)
+  const line = lines[0]
+  assert.equal(line?.code, 'OVER_CAP')
+  assert.equal(typeof line?.id, 'number')
+  const row = store.read((db) => db.prepare('SELECT id FROM refusals ORDER BY id LIMIT 1').get() as { id: number })
+  assert.equal(line?.id, Number(row.id))
+  store.close()
+})
+
+// ---------------------------------------------------------------- TC23
+
+test('TC23 stop after commit before drain, restart, line and reply appear once', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'aoh-outbox-restart-'))
+  const dbPath = join(dir, 'aoh.db')
+  const logPath = join(dir, 'refusals.log')
+
+  // Committed but never drained: no port and no log path on this handle.
+  const first = new DecisionStore(dbPath)
+  first.create(refusalInput(T0))
+  first.claimUpdate(7, [{ kind: 'telegram_send', chatId: GROUP, text: 'Refused: over the cap.', replyToMessageId: 5 }], T0)
+  first.close()
+
+  const tg = fakeTelegram()
+  const second = new DecisionStore(dbPath, { refusalsPath: logPath, outbox: { telegram: tg.port } })
+  await second.outbox.drain(T0)
+
+  const log = readFileSync(logPath, 'utf8').trim()
+  assert.equal(log.split('\n').filter((line) => line.trim() !== '').length, 1)
+  const line = JSON.parse(log) as { id: number; code: string }
+  assert.equal(line.code, 'OVER_CAP')
+  assert.equal(tg.sent.length, 1)
+  assert.equal(tg.sent[0]?.text, 'Refused: over the cap.')
+
+  const row = second.read((db) => db.prepare('SELECT id FROM refusals ORDER BY id LIMIT 1').get() as { id: number })
+  assert.equal(line.id, Number(row.id))
+
+  await second.outbox.drain(T1)
+  assert.equal(readFileSync(logPath, 'utf8').trim().split('\n').filter((text) => text.trim() !== '').length, 1)
+  assert.equal(tg.sent.length, 1)
+  second.close()
+})
+
+test('TC23 429 waits for retry_after', async () => {
+  const db = new DatabaseSync(':memory:')
+  const tg = fakeTelegram()
+  tg.sendErrors.push({ status: 429, description: 'Too Many Requests', retry_after: 5 })
+  const outbox = new Outbox(db, { telegram: tg.port })
+  const id = outbox.enqueue({ kind: 'telegram_send', chatId: GROUP, text: 'HELD #1', replyToMessageId: 5 }, T0)
+
+  await outbox.drain(T0)
+  assert.equal(tg.sendAttempts(), 1)
+  assert.equal(tg.sent.length, 0)
+  assert.equal(outbox.status(id), 'pending')
+
+  await outbox.drain(new Date(T0.getTime() + 4_000))
+  assert.equal(tg.sendAttempts(), 1, 'no retry before retry_after')
+
+  await outbox.drain(new Date(T0.getTime() + 5_000))
+  assert.equal(tg.sendAttempts(), 2)
+  assert.equal(tg.sent.length, 1)
+  assert.equal(outbox.status(id), 'done')
+  db.close()
+})
+
+test('TC23 a permanent 400 marks the item failed and is not retried', async () => {
+  const db = new DatabaseSync(':memory:')
+  const tg = fakeTelegram()
+  tg.editErrors.push({ status: 400, description: 'Bad Request: message to edit not found' })
+  const outbox = new Outbox(db, { telegram: tg.port })
+  const id = outbox.enqueue({ kind: 'telegram_edit', chatId: GROUP, messageId: 100, text: '[HELD] #1' }, T0)
+
+  await outbox.drain(T0)
+  assert.equal(outbox.status(id), 'failed')
+  assert.equal(tg.editAttempts(), 1)
+  assert.match(outbox.lastError(id) ?? '', /message to edit not found/)
+
+  await outbox.drain(T1)
+  assert.equal(tg.editAttempts(), 1)
+  assert.equal(outbox.status(id), 'failed')
+  db.close()
+})
+
+test('TC23 a 403 marks the item failed and is not retried', async () => {
+  const db = new DatabaseSync(':memory:')
+  const tg = fakeTelegram()
+  tg.sendErrors.push({ status: 403, description: 'Forbidden: bot was blocked by the user' })
+  const outbox = new Outbox(db, { telegram: tg.port })
+  const id = outbox.enqueue({ kind: 'telegram_send', chatId: GROUP, text: 'HELD #1', replyToMessageId: 5 }, T0)
+
+  await outbox.drain(T0)
+  assert.equal(outbox.status(id), 'failed')
+  assert.equal(tg.sendAttempts(), 1)
+
+  await outbox.drain(T1)
+  assert.equal(tg.sendAttempts(), 1)
+  assert.equal(outbox.status(id), 'failed')
+  db.close()
+})
+
+test('TC23 message is not modified counts as done', async () => {
+  const db = new DatabaseSync(':memory:')
+  const tg = fakeTelegram()
+  tg.editErrors.push({ status: 400, description: 'Bad Request: message is not modified' })
+  const outbox = new Outbox(db, { telegram: tg.port })
+  const id = outbox.enqueue({ kind: 'telegram_edit', chatId: GROUP, messageId: 100, text: '[HELD] #1' }, T0)
+
+  await outbox.drain(T0)
+  assert.equal(outbox.status(id), 'done')
+  assert.equal(tg.editAttempts(), 1)
+  assert.equal(tg.edited.length, 0)
+
+  await outbox.drain(T2)
+  assert.equal(tg.editAttempts(), 1)
+  assert.equal(outbox.status(id), 'done')
+  db.close()
+})

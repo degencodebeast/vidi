@@ -1,0 +1,444 @@
+import type { DatabaseSync } from 'node:sqlite'
+import { REFUSAL_CODES, REFUSAL_SOURCES, type RefusalCode, type RefusalRecord, type RefusalSource } from './contract.ts'
+import { log } from './log.ts'
+
+export type OutboxKind = 'telegram_send' | 'telegram_edit' | 'refusal_log'
+export type OutboxStatus = 'pending' | 'done' | 'failed'
+
+/** §9: a log line carries the `refusals` row `id`, so the count can be unique ids. */
+export type OutboxRefusalLine = RefusalRecord & { id: number }
+
+/** What a decision transaction may queue. One row of each becomes one outbox row in that transaction. */
+export type OutboxEnqueue =
+  | { kind: 'telegram_send'; chatId: number; text: string; replyToMessageId?: number }
+  | { kind: 'telegram_edit'; chatId: number; messageId: number; text: string }
+  | { kind: 'refusal_log'; record: OutboxRefusalLine }
+
+export type OutboxTelegram = {
+  sendMessage(input: { chatId: number; text: string; replyToMessageId?: number }): Promise<{ messageId: number }>
+  editMessageText(input: { chatId: number; messageId: number; text: string }): Promise<unknown>
+}
+
+export type OutboxLogAppender = (record: OutboxRefusalLine) => void
+
+export type OutboxOptions = {
+  telegram?: OutboxTelegram
+  appendLog?: OutboxLogAppender
+}
+
+export type OutboxDrainResult = {
+  done: number
+  failed: number
+  retried: number
+  skipped: number
+}
+
+const EMPTY_RESULT: OutboxDrainResult = { done: 0, failed: 0, retried: 0, skipped: 0 }
+
+function addResults(a: OutboxDrainResult, b: OutboxDrainResult): OutboxDrainResult {
+  return {
+    done: a.done + b.done,
+    failed: a.failed + b.failed,
+    retried: a.retried + b.retried,
+    skipped: a.skipped + b.skipped,
+  }
+}
+
+type OutboxRow = {
+  id: number
+  kind: string
+  payload: string
+  status: string
+  attempts: number
+  due_at: string
+  last_error: string | null
+  created_at: string
+  done_at: string | null
+  failed_at: string | null
+}
+
+const OUTBOX_TABLE = `
+  CREATE TABLE IF NOT EXISTS outbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL CHECK (kind IN ('telegram_send', 'telegram_edit', 'refusal_log')),
+    payload TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'done', 'failed')),
+    attempts INTEGER NOT NULL DEFAULT 0,
+    due_at TEXT NOT NULL,
+    last_error TEXT,
+    created_at TEXT NOT NULL,
+    done_at TEXT,
+    failed_at TEXT
+  );
+
+  CREATE INDEX IF NOT EXISTS outbox_pending_due ON outbox (status, due_at);
+`
+
+/** The decision store calls this before it writes its first outbox row; the schema stays its own. */
+export function createOutboxTable(db: DatabaseSync): void {
+  db.exec(OUTBOX_TABLE)
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : null
+}
+
+function numberField(source: Record<string, unknown>, key: string): number | null {
+  const value = source[key]
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+function messageOf(error: unknown): string {
+  if (error instanceof Error) return error.message
+  const record = asRecord(error)
+  if (record !== null && typeof record.description === 'string') return record.description
+  return String(error)
+}
+
+type FailureAction = 'retry' | 'failed' | 'done'
+
+type FailureClass = {
+  action: FailureAction
+  status: number | null
+  retryAfterMs: number | null
+  reason: string
+}
+
+/**
+ * Telegram failure rules (TC23): a 429 waits for `retry_after`; a 400 that names a permanent
+ * error is never retried; a 403 or an unknown result is never retried; "message is not modified"
+ * on a card edit counts as done. Everything else (network, 5xx, an unnamed 400) stays pending.
+ */
+function classifyTelegramFailure(error: unknown): FailureClass {
+  const record = asRecord(error)
+  const status =
+    record === null ? null : (numberField(record, 'status') ?? numberField(record, 'statusCode'))
+  const description = messageOf(error)
+  const lower = description.toLowerCase()
+  const parameters = record === null ? null : asRecord(record.parameters)
+  const retrySeconds =
+    (record === null ? null : (numberField(record, 'retry_after') ?? numberField(record, 'retryAfter'))) ??
+    (parameters === null ? null : numberField(parameters, 'retry_after'))
+
+  if (lower.includes('message is not modified')) {
+    return { action: 'done', status, retryAfterMs: null, reason: description }
+  }
+  if (status === 429) {
+    return { action: 'retry', status, retryAfterMs: (retrySeconds ?? 1) * 1_000, reason: description }
+  }
+  if (status === 400) {
+    const permanent = lower.includes('message to edit not found') || lower.includes('chat not found')
+    return { action: permanent ? 'failed' : 'retry', status, retryAfterMs: 1_000, reason: description }
+  }
+  if (status === 403 || status === null || status === 401 || status === 404) {
+    return { action: 'failed', status, retryAfterMs: null, reason: description }
+  }
+  if (status === 0 || status >= 500) {
+    return { action: 'retry', status, retryAfterMs: 1_000, reason: description }
+  }
+  return { action: 'retry', status, retryAfterMs: 1_000, reason: description }
+}
+
+function payloadOf(item: OutboxEnqueue): Record<string, unknown> {
+  switch (item.kind) {
+    case 'telegram_send':
+      return {
+        chatId: item.chatId,
+        text: item.text,
+        ...(item.replyToMessageId === undefined ? {} : { replyToMessageId: item.replyToMessageId }),
+      }
+    case 'telegram_edit':
+      return { chatId: item.chatId, messageId: item.messageId, text: item.text }
+    case 'refusal_log':
+      return { ...item.record }
+  }
+}
+
+function parseRefusalLine(record: Record<string, unknown>): OutboxRefusalLine | null {
+  const { id, at, code, http_status, request_id, actor, source } = record
+  if (typeof id !== 'number' || typeof at !== 'string' || typeof code !== 'string') return null
+  if (!(REFUSAL_CODES as readonly string[]).includes(code)) return null
+  if (typeof http_status !== 'number' || typeof actor !== 'string' || typeof source !== 'string') return null
+  if (!(REFUSAL_SOURCES as readonly string[]).includes(source)) return null
+  const refusalCode = code as RefusalCode
+  const refusalSource = source as RefusalSource
+  if (typeof request_id === 'number') {
+    return { id, at, code: refusalCode, http_status, request_id, actor, source: refusalSource }
+  }
+  return { id, at, code: refusalCode, http_status, actor, source: refusalSource }
+}
+
+function parsePayload(row: OutboxRow): OutboxEnqueue | null {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(row.payload)
+  } catch {
+    return null
+  }
+  const record = asRecord(parsed)
+  if (record === null) return null
+
+  if (row.kind === 'telegram_send') {
+    const chatId = numberField(record, 'chatId')
+    const text = record.text
+    if (chatId === null || typeof text !== 'string') return null
+    const replyToMessageId = numberField(record, 'replyToMessageId')
+    return {
+      kind: 'telegram_send',
+      chatId,
+      text,
+      ...(replyToMessageId === null ? {} : { replyToMessageId }),
+    }
+  }
+  if (row.kind === 'telegram_edit') {
+    const chatId = numberField(record, 'chatId')
+    const messageId = numberField(record, 'messageId')
+    const text = record.text
+    if (chatId === null || messageId === null || typeof text !== 'string') return null
+    return { kind: 'telegram_edit', chatId, messageId, text }
+  }
+  if (row.kind === 'refusal_log') {
+    const line = parseRefusalLine(record)
+    return line === null ? null : { kind: 'refusal_log', record: line }
+  }
+  return null
+}
+
+/**
+ * The outbox (§7, §9, §4 S4-13, §12 W1, TC23). Decision transactions only enqueue; this sender
+ * drains after each commit (the store), every second and at start-up (`start`). A failed send
+ * stays pending and is tried again, except the permanent answers above. No route reads a result
+ * from here: a route answers from the committed decision.
+ */
+export class Outbox {
+  readonly #db: DatabaseSync
+  #telegram: OutboxTelegram | undefined
+  #appendLog: OutboxLogAppender | undefined
+  #draining: Promise<OutboxDrainResult> | null = null
+
+  constructor(db: DatabaseSync, options: OutboxOptions = {}) {
+    this.#db = db
+    createOutboxTable(db)
+    this.#telegram = options.telegram
+    this.#appendLog = options.appendLog
+  }
+
+  /** K10 wires the real port and the log after the store exists; tests use this to install fakes. */
+  configure(options: OutboxOptions): void {
+    if (options.telegram !== undefined) this.#telegram = options.telegram
+    if (options.appendLog !== undefined) this.#appendLog = options.appendLog
+  }
+
+  /** Called inside the decision transaction. The row commits or rolls back with the decision. */
+  enqueue(item: OutboxEnqueue, now: Date): number {
+    const at = now.toISOString()
+    const { lastInsertRowid } = this.#db
+      .prepare('INSERT INTO outbox (kind, payload, status, attempts, due_at, created_at) VALUES (?, ?, ?, 0, ?, ?)')
+      .run(item.kind, JSON.stringify(payloadOf(item)), 'pending', at, at)
+    return Number(lastInsertRowid)
+  }
+
+  enqueueMany(items: readonly OutboxEnqueue[], now: Date): number[] {
+    return items.map((item) => this.enqueue(item, now))
+  }
+
+  /** Read back the row for tests and the report; never used to answer a route. */
+  status(id: number): OutboxStatus | null {
+    const row = this.#db.prepare('SELECT status FROM outbox WHERE id = ?').get(id) as { status: string } | undefined
+    if (row === undefined) return null
+    return row.status as OutboxStatus
+  }
+
+  attempts(id: number): number | null {
+    const row = this.#db.prepare('SELECT attempts FROM outbox WHERE id = ?').get(id) as { attempts: number } | undefined
+    return row === undefined ? null : Number(row.attempts)
+  }
+
+  lastError(id: number): string | null {
+    const row = this.#db.prepare('SELECT last_error FROM outbox WHERE id = ?').get(id) as { last_error: string | null } | undefined
+    return row === undefined ? null : row.last_error
+  }
+
+  pending(now: Date = new Date()): number {
+    const row = this.#db.prepare("SELECT count(*) AS n FROM outbox WHERE status = 'pending' AND due_at <= ?").get(now.toISOString()) as
+      | { n: number }
+      | undefined
+    return Number(row?.n ?? 0)
+  }
+
+  /**
+   * One pass. The local log is written synchronously, so a caller right after a commit sees its
+   * line. Telegram rows are sent on a chained pass: a caller that arrives while a pass is running
+   * waits for it and then runs its own, so a row committed during a send is not skipped and no two
+   * passes send the same row.
+   */
+  drain(now: Date = new Date()): Promise<OutboxDrainResult> {
+    let refusals: OutboxDrainResult
+    try {
+      refusals = this.#drainRefusals(now)
+    } catch (error) {
+      log('error', 'outbox.drain_failed', { message: messageOf(error) })
+      refusals = EMPTY_RESULT
+    }
+    if (this.#telegram === undefined) return Promise.resolve(refusals)
+
+    let due = 0
+    try {
+      const row = this.#db
+        .prepare(
+          "SELECT count(*) AS n FROM outbox WHERE status = 'pending' AND due_at <= ? AND kind IN ('telegram_send', 'telegram_edit')",
+        )
+        .get(now.toISOString()) as { n: number } | undefined
+      due = Number(row?.n ?? 0)
+    } catch (error) {
+      log('error', 'outbox.select_failed', { message: messageOf(error) })
+      return Promise.resolve(refusals)
+    }
+    if (due === 0) return Promise.resolve(refusals)
+
+    const previous = this.#draining ?? Promise.resolve<OutboxDrainResult>(EMPTY_RESULT)
+    const run = previous
+      .then(() => this.#drainTelegram(now))
+      .catch((error: unknown) => {
+        log('error', 'outbox.drain_failed', { message: messageOf(error) })
+        return EMPTY_RESULT
+      })
+    let tracked: Promise<OutboxDrainResult>
+    tracked = run.finally(() => {
+      if (this.#draining === tracked) this.#draining = null
+    })
+    this.#draining = tracked
+    return tracked.then((sent) => addResults(refusals, sent))
+  }
+
+  /** Start-up drain plus a one-second loop (TC23). Returns the stop function. */
+  start({ intervalMs = 1_000 }: { intervalMs?: number } = {}): () => void {
+    const timer = setInterval(() => {
+      void this.drain()
+    }, intervalMs)
+    timer.unref()
+    void this.drain()
+    let stopped = false
+    return () => {
+      if (stopped) return
+      stopped = true
+      clearInterval(timer)
+    }
+  }
+
+  #drainRefusals(now: Date): OutboxDrainResult {
+    const result: OutboxDrainResult = { ...EMPTY_RESULT }
+    if (this.#appendLog === undefined) return result
+    let rows: OutboxRow[]
+    try {
+      rows = this.#db
+        .prepare("SELECT * FROM outbox WHERE status = 'pending' AND due_at <= ? AND kind = 'refusal_log' ORDER BY id")
+        .all(now.toISOString()) as OutboxRow[]
+    } catch (error) {
+      log('error', 'outbox.select_failed', { message: messageOf(error) })
+      return result
+    }
+    for (const row of rows) {
+      const item = parsePayload(row)
+      if (item === null || item.kind !== 'refusal_log') {
+        this.#markFailed(row.id, now, 'unreadable outbox payload')
+        result.failed += 1
+        continue
+      }
+      try {
+        this.#appendLog(item.record)
+      } catch (error) {
+        this.#markRetry(row.id, new Date(now.getTime() + 1_000), messageOf(error))
+        result.retried += 1
+        log('warn', 'outbox.retry', { id: row.id, kind: row.kind, reason: messageOf(error) })
+        continue
+      }
+      this.#markDone(row.id, now)
+      result.done += 1
+    }
+    return result
+  }
+
+  async #drainTelegram(now: Date): Promise<OutboxDrainResult> {
+    const result: OutboxDrainResult = { ...EMPTY_RESULT }
+    const telegram = this.#telegram
+    if (telegram === undefined) return result
+    let rows: OutboxRow[]
+    try {
+      rows = this.#db
+        .prepare(
+          "SELECT * FROM outbox WHERE status = 'pending' AND due_at <= ? AND kind IN ('telegram_send', 'telegram_edit') ORDER BY id",
+        )
+        .all(now.toISOString()) as OutboxRow[]
+    } catch (error) {
+      log('error', 'outbox.select_failed', { message: messageOf(error) })
+      return result
+    }
+
+    for (const row of rows) {
+      const item = parsePayload(row)
+      if (item === null || item.kind === 'refusal_log') {
+        this.#markFailed(row.id, now, 'unreadable outbox payload')
+        result.failed += 1
+        continue
+      }
+      try {
+        if (item.kind === 'telegram_send') {
+          await telegram.sendMessage({
+            chatId: item.chatId,
+            text: item.text,
+            ...(item.replyToMessageId === undefined ? {} : { replyToMessageId: item.replyToMessageId }),
+          })
+        } else {
+          await telegram.editMessageText({ chatId: item.chatId, messageId: item.messageId, text: item.text })
+        }
+      } catch (error) {
+        const failure = classifyTelegramFailure(error)
+        if (failure.action === 'done') {
+          this.#markDone(row.id, now)
+          result.done += 1
+          continue
+        }
+        if (failure.action === 'failed') {
+          this.#markFailed(row.id, now, failure.reason)
+          result.failed += 1
+          log('error', 'outbox.failed', {
+            id: row.id,
+            kind: row.kind,
+            status: failure.status ?? 'unknown',
+            reason: failure.reason,
+          })
+          continue
+        }
+        this.#markRetry(row.id, new Date(now.getTime() + (failure.retryAfterMs ?? 0)), failure.reason)
+        result.retried += 1
+        log('warn', 'outbox.retry', {
+          id: row.id,
+          kind: row.kind,
+          status: failure.status ?? 'unknown',
+          reason: failure.reason,
+        })
+        continue
+      }
+      this.#markDone(row.id, now)
+      result.done += 1
+    }
+    return result
+  }
+
+  #markDone(id: number, now: Date): void {
+    this.#db.prepare("UPDATE outbox SET status = 'done', done_at = ?, last_error = NULL WHERE id = ?").run(now.toISOString(), id)
+  }
+
+  #markFailed(id: number, now: Date, reason: string): void {
+    this.#db
+      .prepare("UPDATE outbox SET status = 'failed', failed_at = ?, attempts = attempts + 1, last_error = ? WHERE id = ?")
+      .run(now.toISOString(), reason, id)
+  }
+
+  #markRetry(id: number, dueAt: Date, reason: string): void {
+    this.#db
+      .prepare('UPDATE outbox SET attempts = attempts + 1, due_at = ?, last_error = ? WHERE id = ?')
+      .run(dueAt.toISOString(), reason, id)
+  }
+}
