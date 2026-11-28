@@ -6,6 +6,7 @@ Files:
 
 - `Dockerfile`: the backend image. node:24-slim, whisper.cpp built from a pinned release tag, the ggml base.en model checked by size and sha256, production packages only, the non-root `node` user, state on the `/data` volume.
 - `Dockerfile.dockerignore`: the build context. Only `package.json`, `package-lock.json`, `backend/src/` and `deploy/start.sh` go to the builder.
+- `../.dockerignore` (repo root): for the legacy builder, which does not read `Dockerfile.dockerignore`. It leaves out `.env` files, `.worktrees`, `node_modules`, `evidence`, local data and `.git`, so no settings file is sent to the Docker daemon.
 - `start.sh`: starts whisper-server on 127.0.0.1 inside the container, then the backend.
 - `glancegate.traefik.yaml`: the Traefik v3 file-provider routes. `backend/test/hostingRoutes.test.ts` checks it.
 
@@ -79,7 +80,7 @@ docker run -d --name glancegate \
 
 - `--network coolify`: Traefik reaches the container as `http://glancegate:8787`.
 - `-p 127.0.0.1:8787:8787`: the port is open on the VPS loopback only, for the SSH tunnel. No public port.
-- `--init`: a small init process stops whisper-server and the backend cleanly.
+- `--init`: tini runs as process 1. On `docker stop` it passes the stop signal to the backend, its one child, and the backend stops cleanly. whisper-server gets no signal; it ends when the container stops.
 
 Then copy the Traefik file into the proxy's dynamic folder (Coolify's default is `/data/coolify/proxy/dynamic`; `docker inspect coolify-proxy --format '{{json .Mounts}}'` shows it). Traefik reads it without a restart:
 

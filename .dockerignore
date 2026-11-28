@@ -1,0 +1,14 @@
+# For the legacy Docker builder, which ignores deploy/Dockerfile.dockerignore.
+# Keeps local settings, private data and large folders out of the build context.
+.env
+.env.*
+**/.env
+**/.env.*
+.worktrees
+node_modules
+**/node_modules
+evidence
+data
+*.sqlite
+*.sqlite-*
+.git
