@@ -130,6 +130,7 @@ function hold(store: DecisionStore, requestId: number, hash: string, now = T3): 
     version: 1,
     approver: true,
     actor: APPROVER,
+    actorName: APPROVER,
     source: 'telegram',
     now,
   })

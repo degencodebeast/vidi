@@ -2,9 +2,12 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { handleGrantRequest } from './grantRoutes.ts'
 import { CORS, json, readBody } from './httpShared.ts'
 import { log } from './log.ts'
-import { lensVersion, lensView } from './lensView.ts'
+import { lensVersion, lensView, type LensPendingRequest } from './lensView.ts'
 import type { Pairing } from './pairing.ts'
-import type { DecisionStore, Store } from './store.ts'
+import type { DecisionStore } from './store.ts'
+
+/** The lens needs only the pending queue; the legacy `Store` and `DecisionStore` both provide it. */
+type LensStore = { pending(): readonly LensPendingRequest[] }
 
 const MAX_PAIR_BODY = 4_096
 
@@ -18,7 +21,7 @@ const CHECK_MS = 250
  * on this request: the answer comes at once when the view differs from `after`, else after a change
  * or after HOLD_MS.
  */
-function serveLens({ store, req, res, after }: { store: Store; req: IncomingMessage; res: ServerResponse; after: string | null }): void {
+function serveLens({ store, req, res, after }: { store: LensStore; req: IncomingMessage; res: ServerResponse; after: string | null }): void {
   const current = () => {
     const view = lensView({ pending: store.pending(), now: new Date() })
     return { ...view, version: lensVersion(view) }
@@ -65,7 +68,7 @@ export function startHttp({
   pairing,
   port,
 }: {
-  store: Store
+  store: LensStore
   decisionStore?: DecisionStore
   pairing?: Pairing
   port: number

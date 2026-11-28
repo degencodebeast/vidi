@@ -190,6 +190,7 @@ function toCurrency(value: string): Currency {
 type RequestRow = {
   id: number
   requester: string
+  requester_name: string | null
   requester_kind: string
   amount_minor: number
   currency: string
@@ -245,7 +246,7 @@ type RefusalRow = {
 export type DecisionStoreOptions = {
   /** `refusals.log` (§9). Without it the refusal rows stay in SQLite only. */
   refusalsPath?: string | null
-  /** The outbox sender's ports (TC23). K10 wires the real Telegram client and the log path. */
+  /** The outbox sender's ports (TC23). Intake wires the real Telegram client; this sets the log path. */
   outbox?: OutboxOptions
 }
 
@@ -262,6 +263,8 @@ export type UpdateBatch = {
 export type CreateRequestInput = {
   chatId: number
   requester: string
+  /** Telegram display name, read from the account (§10). Falls back to `requester` when absent. */
+  requesterName?: string
   requesterKind: RequesterKind
   requestMessageId?: number | null
   requestKey?: string | null
@@ -303,6 +306,8 @@ export type HoldInput = {
   version?: number
   approver: boolean
   actor: string
+  /** The approver's Telegram display name, stored with the hold (§10). */
+  actorName?: string
   source: RefusalSource
   now: Date
 }
@@ -368,6 +373,8 @@ export type PairDeviceResult =
 export type RequestSnapshot = {
   id: number
   requester: string
+  /** Telegram display name (§10); the id is the fallback when no name was captured. */
+  requesterName: string
   requesterKind: RequesterKind
   chatId: number
   amountMinor: number
@@ -382,6 +389,7 @@ export type RequestSnapshot = {
   requestKey: string | null
   whyAsked: boolean
   teammateReply: string | null
+  /** The approver's Telegram display name and the moment of the hold that put the card here (§10). */
   heldBy: string | null
   heldAt: string | null
   approveAttemptId: string | null
@@ -496,10 +504,13 @@ export class DecisionStore {
     )
     if (!columns.has('why_asked')) this.#db.exec('ALTER TABLE requests ADD COLUMN why_asked INTEGER NOT NULL DEFAULT 0')
     if (!columns.has('teammate_reply')) this.#db.exec('ALTER TABLE requests ADD COLUMN teammate_reply TEXT')
-    if (!columns.has('held_by')) this.#db.exec('ALTER TABLE requests ADD COLUMN held_by TEXT')
-    if (!columns.has('held_at')) this.#db.exec('ALTER TABLE requests ADD COLUMN held_at TEXT')
     if (!columns.has('last_decision_state')) this.#db.exec('ALTER TABLE requests ADD COLUMN last_decision_state TEXT')
     if (!columns.has('last_decision_at')) this.#db.exec('ALTER TABLE requests ADD COLUMN last_decision_at TEXT')
+    // The card and the lens show the Telegram display name (§10), so keep it with the request.
+    if (!columns.has('requester_name')) this.#db.exec('ALTER TABLE requests ADD COLUMN requester_name TEXT')
+    // A held card keeps the holder's display name and the stored hold time on every refresh.
+    if (!columns.has('held_by')) this.#db.exec('ALTER TABLE requests ADD COLUMN held_by TEXT')
+    if (!columns.has('held_at')) this.#db.exec('ALTER TABLE requests ADD COLUMN held_at TEXT')
     const attemptColumns = new Set(
       (this.#db.prepare('PRAGMA table_info(approve_attempts)').all() as { name: string }[]).map((column) => column.name),
     )
@@ -514,6 +525,19 @@ export class DecisionStore {
       (this.#db.prepare('PRAGMA table_info(refusals)').all() as { name: string }[]).map((column) => column.name),
     )
     if (!refusalColumns.has('terms_hash')) this.#db.exec('ALTER TABLE refusals ADD COLUMN terms_hash TEXT')
+    // Every sent copy of a request card (§7 S7-05): a resent card has more than one message id,
+    // and a reply to any copy holds that card. The latest row is the copy that card edits target.
+    this.#db.exec(`
+      CREATE TABLE IF NOT EXISTS card_messages (
+        chat_id INTEGER NOT NULL,
+        message_id INTEGER NOT NULL,
+        request_id INTEGER NOT NULL REFERENCES requests(id),
+        PRIMARY KEY (chat_id, message_id)
+      );
+      CREATE INDEX IF NOT EXISTS card_messages_request ON card_messages (request_id);
+      INSERT OR IGNORE INTO card_messages (chat_id, message_id, request_id)
+        SELECT chat_id, card_message_id, id FROM requests WHERE card_message_id IS NOT NULL ORDER BY id;
+    `)
   }
 
   /**
@@ -592,7 +616,7 @@ export class DecisionStore {
   }
 
   /** Writes only the difference between two gates, and never touches a gate the reducer left alone. */
-  #persist(before: Gate, after: Gate, options: { now: Date; terms?: Terms; by?: string }): void {
+  #persist(before: Gate, after: Gate, options: { now: Date; terms?: Terms; by?: string; heldBy?: string }): void {
     if (!before.exists || before === after) return
     const at = options.now.toISOString()
     const requestId = after.requestId
@@ -606,12 +630,16 @@ export class DecisionStore {
         after.liveAttempt?.attemptId ?? null,
         requestId,
       )
-    if (!after.whyAsked) this.#db.prepare('UPDATE requests SET teammate_reply = NULL WHERE id = ?').run(requestId)
+    // A held card quotes the holder's display name and the stored hold time, never the clock
+    // of a later refresh. An amend away from held clears both so the next hold writes its own.
     if (after.state === 'held' && before.state !== 'held') {
       this.#db
         .prepare('UPDATE requests SET held_by = ?, held_at = ? WHERE id = ?')
-        .run(options.by ?? 'unknown', at, requestId)
+        .run(options.heldBy ?? null, at, requestId)
+    } else if (after.state !== 'held') {
+      this.#db.prepare('UPDATE requests SET held_by = NULL, held_at = NULL WHERE id = ?').run(requestId)
     }
+    if (!after.whyAsked) this.#db.prepare('UPDATE requests SET teammate_reply = NULL WHERE id = ?').run(requestId)
 
     // §8 `last_decision`: the newest approval, hold or spend. A hold from pending has no grant
     // row, so the store keeps the time and state here, in the same transaction as the decision.
@@ -754,11 +782,17 @@ export class DecisionStore {
     event: DecisionEvent,
     context: CommandContext,
     terms?: Terms,
+    options: { heldBy?: string } = {},
   ): DecisionResult {
     return this.#transaction(context.now, (enqueue) => {
       const before = this.#load(requestId)
       const { gate: after, outcome } = reduce(before, event)
-      this.#persist(before, after, { now: context.now, by: context.actor, ...(terms === undefined ? {} : { terms }) })
+      this.#persist(before, after, {
+        now: context.now,
+        by: context.actor,
+        ...(terms === undefined ? {} : { terms }),
+        ...(options.heldBy === undefined ? {} : { heldBy: options.heldBy }),
+      })
       const code = outcome.code ?? (event.type === 'consume' ? consumeRefusalCode(outcome.state) : null)
       if (code !== null) {
         this.#recordRefusal(
@@ -809,11 +843,12 @@ export class DecisionStore {
     return this.#transaction(input.now, () => {
       const { lastInsertRowid } = this.#db
         .prepare(
-          `INSERT INTO requests (requester, requester_kind, amount_minor, currency, payee, reason, terms_hash, state, chat_id, request_message_id, request_key, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
+          `INSERT INTO requests (requester, requester_name, requester_kind, amount_minor, currency, payee, reason, terms_hash, state, chat_id, request_message_id, request_key, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
         )
         .run(
           input.requester,
+          input.requesterName ?? input.requester,
           input.requesterKind,
           terms.amountMinor,
           terms.currency,
@@ -891,6 +926,8 @@ export class DecisionStore {
         at: input.now.toISOString(),
       },
       { now: input.now, actor: input.actor, source: input.source },
+      undefined,
+      input.actorName === undefined ? {} : { heldBy: input.actorName },
     )
   }
 
@@ -999,12 +1036,26 @@ export class DecisionStore {
     })
   }
 
+  /**
+   * Synchronous work and the outbox rows it queues, in one transaction, for a write that no
+   * Telegram update carries (the card listener after a card's first send). No await inside.
+   */
+  runQueued<T>(now: Date, work: (enqueue: (item: OutboxEnqueue) => number) => T): T {
+    return this.#transaction(now, work)
+  }
+
+  /**
+   * Links one sent card message to its request. Card housekeeping only: it writes `card_messages`
+   * and never a decision field, so it runs for a consumed or refused record too (§12 W4), and a
+   * card sent after its request is final still answers a reply /hold (§4 evaluation order).
+   */
   setCardMessageId({ requestId, cardMessageId }: { requestId: number; cardMessageId: number }): void {
     this.#transaction(new Date(), () => {
-      const row = this.#db.prepare('SELECT state FROM requests WHERE id = ?').get(requestId) as { state: string } | undefined
-      // §12 W4: a consumed or refused record is final; these card-housekeeping writes never edit it.
-      if (row === undefined || isFinalState(row.state)) return
-      this.#db.prepare('UPDATE requests SET card_message_id = ? WHERE id = ?').run(cardMessageId, requestId)
+      const row = this.#db.prepare('SELECT chat_id FROM requests WHERE id = ?').get(requestId) as { chat_id: number } | undefined
+      if (row === undefined) return
+      this.#db
+        .prepare('INSERT OR IGNORE INTO card_messages (chat_id, message_id, request_id) VALUES (?, ?, ?)')
+        .run(row.chat_id, cardMessageId, requestId)
     })
   }
 
@@ -1031,6 +1082,7 @@ export class DecisionStore {
     return {
       id: row.id,
       requester: row.requester,
+      requesterName: row.requester_name ?? row.requester,
       requesterKind: toRequesterKind(row.requester_kind),
       chatId: Number(row.chat_id),
       amountMinor: Number(row.amount_minor),
@@ -1040,7 +1092,7 @@ export class DecisionStore {
       termsHash: row.terms_hash,
       state: toDecisionState(row.state),
       version: Number(versionRow?.version ?? 1),
-      cardMessageId: row.card_message_id,
+      cardMessageId: this.#latestCardMessage(requestId),
       requestMessageId: row.request_message_id,
       requestKey: row.request_key,
       whyAsked: Number(row.why_asked) === 1,
@@ -1050,6 +1102,30 @@ export class DecisionStore {
       approveAttemptId: row.approve_attempt_id,
       createdAt: row.created_at,
     }
+  }
+
+  /** Requests the lens draws: `pending` or `approving`, oldest first (§8). */
+  pending(): RequestSnapshot[] {
+    const rows = this.#db
+      .prepare("SELECT id FROM requests WHERE state IN ('pending', 'approving') ORDER BY created_at, id")
+      .all() as { id: number }[]
+    return rows.map((row) => this.get(row.id)).filter((row): row is RequestSnapshot => row !== null)
+  }
+
+  /** The latest sent copy of the request's card: the one a card edit targets (§4 S4-13). */
+  #latestCardMessage(requestId: number): number | null {
+    const row = this.#db
+      .prepare('SELECT message_id FROM card_messages WHERE request_id = ? ORDER BY rowid DESC LIMIT 1')
+      .get(requestId) as { message_id: number } | undefined
+    return row === undefined ? null : Number(row.message_id)
+  }
+
+  /** Resolves a `/hold` sent as a reply to any sent copy of the bot's card (§7 S7-05). */
+  requestIdByCardMessage({ chatId, cardMessageId }: { chatId: number; cardMessageId: number }): number | null {
+    const row = this.#db
+      .prepare('SELECT request_id FROM card_messages WHERE chat_id = ? AND message_id = ?')
+      .get(chatId, cardMessageId) as { request_id: number } | undefined
+    return row === undefined ? null : Number(row.request_id)
   }
 
   grants(requestId: number): GrantRecord[] {
@@ -1197,6 +1273,26 @@ export class DecisionStore {
   }: {
     at: Date
     code: 'NOT_APPROVER' | 'PAIR_LOCKED'
+    actor: string
+    source: RefusalSource
+  }): void {
+    this.#transaction(at, (enqueue) => {
+      this.#recordRefusal({ at: at.toISOString(), code, actor, source }, enqueue)
+    })
+  }
+
+  /**
+   * Records a refusal a Telegram command decided before a request was reached (for example a
+   * `/hold` with no id). The code is limited so this path can never log a decision code.
+   */
+  recordCommandRefusal({
+    at,
+    code,
+    actor,
+    source,
+  }: {
+    at: Date
+    code: 'BAD_FORMAT'
     actor: string
     source: RefusalSource
   }): void {
