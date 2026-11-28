@@ -113,6 +113,7 @@ export const REFUSAL_CODES = [
   'VOIDED_AFTER_EDIT',
   'HELD_AFTER_APPROVAL',
   'NOTE_NOT_ALLOWED',
+  'TRANSFER_MISMATCH',
 ] as const
 export type RefusalCode = (typeof REFUSAL_CODES)[number]
 
@@ -133,6 +134,9 @@ export const REFUSAL_HTTP_STATUS: Record<RefusalCode, number> = {
   VOIDED_AFTER_EDIT: 409,
   HELD_AFTER_APPROVAL: 409,
   NOTE_NOT_ALLOWED: 409,
+  // §9 TC83: no answer carries it (the note route still answers 201); the line names a conflict
+  // between the reported transfer and the approval.
+  TRANSFER_MISMATCH: 409,
 }
 
 export type RefusalRecord = {

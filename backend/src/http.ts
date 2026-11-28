@@ -7,7 +7,7 @@ import { handleLensRequest, LENS_HOLD_MS } from './lensRoutes.ts'
 import { log } from './log.ts'
 import type { Pairing } from './pairing.ts'
 import type { DecisionStore } from './store.ts'
-import { handleTransferNote, type SpenderNoteOptions } from './transferNote.ts'
+import { handleTransferNote, type SpenderNoteOptions, type TransferChecks } from './transferNote.ts'
 import { createSpeechToText, type SpeechOptions } from './stt.ts'
 import { SPEECH_LIMIT_MS } from './speech.ts'
 import { createVoiceEngine, handleVoiceRequest, warmUpVoiceEngine } from './voiceRoute.ts'
@@ -83,6 +83,7 @@ export function startHttp({
   warmUp = false,
   hook,
   spender,
+  transferChecks,
 }: {
   /** The decision module: the lens, decision, grant and consume routes all use it (§12 W1). */
   store: DecisionStore
@@ -107,6 +108,8 @@ export function startHttp({
   hook?: HookOptions
   /** §9 TC72 `POST /api/requests/:id/transfer-note`. Without it the note route answers 503. */
   spender?: SpenderNoteOptions
+  /** §9 TC83: the chain check of a transfer note, run after the answer. Without it, no check. */
+  transferChecks?: TransferChecks
 }): Server {
   const lens = { store, pairing, approvers, approverName, ...(cards === undefined ? {} : { cards }), now, holdMs: lensHoldMs }
   const engine = createVoiceEngine({ speech: createSpeechToText(speech), limitMs: speechLimitMs })
@@ -129,7 +132,7 @@ export function startHttp({
     if (handleVoiceRequest(voice, req, res)) return
     if (handleHookRequest({ store, hook, now }, req, res)) return
     // Before the grant routes, so its path is never taken for a malformed gate path.
-    if (handleTransferNote({ store, spender, cards, now }, req, res)) return
+    if (handleTransferNote({ store, spender, cards, now, transferChecks }, req, res)) return
     if (
       handleGrantRequest({
         decisionStore: store,

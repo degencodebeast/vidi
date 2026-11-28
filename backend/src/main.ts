@@ -1,3 +1,4 @@
+import { arcCheckFromEnv } from './arcCheck.ts'
 import { loadConfig, warnSpenderSecret } from './config.ts'
 import { startHttp } from './http.ts'
 import { createIntake, handleUpdates, logOutcome } from './intake.ts'
@@ -5,6 +6,7 @@ import { log } from './log.ts'
 import { createPairing } from './pairing.ts'
 import { DecisionStore } from './store.ts'
 import { TelegramApiError, TelegramClient } from './telegram.ts'
+import { createTransferChecks } from './transferNote.ts'
 
 const config = loadConfig(process.env)
 // §9 TC72: a missing or weak spender secret turns the note route off (503) and is logged once.
@@ -23,6 +25,16 @@ const telegram = new TelegramClient(config.botToken)
 // every second, so a reply that failed or never left before a crash is sent (TC23).
 const intake = createIntake({ config, store: decisionStore, telegram, startedAt: new Date(), pairing })
 const stopOutbox = decisionStore.outbox.start()
+// §9 TC83: the read-only Arc Testnet check of a transfer note, with the note route and the card
+// service only. A missing or bad GG_ARC_* setting keeps the TC72 "Not checked" line (one warning).
+const transferCheck = config.spenderSecret === null || intake.cards === undefined ? undefined : arcCheckFromEnv(process.env)
+// A note whose check did not end before the last stop is checked again now; with the check off
+// since then, it gets the "Not checked" line.
+const transferChecks =
+  intake.cards === undefined
+    ? undefined
+    : createTransferChecks({ store: decisionStore, cards: intake.cards, check: transferCheck ?? (async () => 'not_checked'), now: () => new Date() })
+transferChecks?.resume()
 // The decision store serves the lens, decision, grant and consume routes.
 const server = startHttp({
   store: decisionStore,
@@ -35,6 +47,7 @@ const server = startHttp({
   port: config.port,
   // §9 TC72: the spender's transfer note runs only with a sound secret of its own (see the warning).
   ...(config.spenderSecret === null ? {} : { spender: { secret: config.spenderSecret } }),
+  ...(transferCheck === undefined || transferChecks === undefined ? {} : { transferChecks }),
   // §6: the agent hook runs only when its shared secret is set; it posts cards like intake.
   ...(config.hookSecret === null
     ? {}
