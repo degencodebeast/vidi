@@ -818,7 +818,8 @@ test('§4 Telegram has no approve route: only the lens decision route calls the 
   const callers = readdirSync(src)
     .filter((name) => name.endsWith('.ts') && name !== 'store.ts')
     .filter((name) => /\.(approve|lensDecision)\(/.test(readFileSync(join(src, name), 'utf8')))
-  assert.deepEqual(callers, ['lensRoutes.ts'])
+  // The seed approves its own labelled test history through the same store command; it is no chat path.
+  assert.deepEqual(callers, ['lensRoutes.ts', 'seedKnownPayee.ts'])
   for (const name of ['telegram.ts', 'intake.ts']) {
     const text = readFileSync(join(src, name), 'utf8')
     assert.doesNotMatch(text, /approve(?!r)/i, name)

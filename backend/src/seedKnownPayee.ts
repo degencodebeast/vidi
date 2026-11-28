@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
-import type { DatabaseSync } from 'node:sqlite'
 import type { Currency } from './contract.ts'
+import type { DecisionStore } from './store.ts'
 import { canonicalPayee, termsHash } from './terms.ts'
 
 export const SEED_REQUESTER = 'seed-test-data'
@@ -23,65 +23,71 @@ export type SeedKnownPayeeResult = {
   labelled: string
 }
 
-/** The highest free id below `nextRequestId`, so the seed never takes the id the demo scene expects. */
-function freeIdBefore(db: DatabaseSync, nextRequestId: number): number | null {
-  const exists = db.prepare('SELECT 1 FROM requests WHERE id = ?')
+/**
+ * Scans the ids below `nextRequestId`, highest first. Returns the request already seeded under
+ * `requestKey`, or else the highest free id, so the seed never takes the id the demo scene expects.
+ */
+function scan(store: DecisionStore, nextRequestId: number, requestKey: string): { existing: number } | { free: number | null } {
+  let free: number | null = null
   for (let id = nextRequestId - 1; id >= 1; id -= 1) {
-    if (exists.get(id) === undefined) return id
+    const found = store.get(id)
+    if (found === null) {
+      free ??= id
+    } else if (found.requestKey === requestKey) {
+      return { existing: id }
+    }
   }
-  return null
+  return { free }
 }
 
 /**
  * Adds one clearly labelled consumed request to `payee` in `chatId`, so a later request to the same
- * payee shows `KNOWN PAYEE`. Safe to run twice per group: the request key includes `chatId`, so each
- * group is idempotent while distinct groups (or a migrated chat id) seed independently.
+ * payee shows `KNOWN PAYEE`. Every write goes through the decision store: create, approve, consume.
+ * Safe to run twice per group: the request key includes `chatId`, so each group is idempotent while
+ * distinct groups (or a migrated chat id) seed independently.
  */
-export function seedKnownPayee(db: DatabaseSync, input: SeedKnownPayeeInput): SeedKnownPayeeResult {
+export function seedKnownPayee(store: DecisionStore, input: SeedKnownPayeeInput): SeedKnownPayeeResult {
   const nextRequestId = input.nextRequestId ?? 12
-  const at = (input.now ?? new Date()).toISOString()
+  const now = input.now ?? new Date()
   const { chatId, payee, amountMinor, currency } = input
   const requestKey = `seed-test-data:known-payee:${chatId}:${canonicalPayee(payee)}:${currency}:${amountMinor}`
 
-  const existing = db.prepare('SELECT id FROM requests WHERE request_key = ?').get(requestKey) as { id: number } | undefined
-  if (existing) {
-    return { requestId: existing.id, created: false, requestKey, labelled: SEED_TEST_LABEL }
+  const found = scan(store, nextRequestId, requestKey)
+  if ('existing' in found) {
+    return { requestId: found.existing, created: false, requestKey, labelled: SEED_TEST_LABEL }
+  }
+  if (found.free === null) {
+    throw new Error(`no free id below #${nextRequestId} for the seeded history; the next live request would not be #${nextRequestId}`)
   }
 
-  const reason = `${SEED_TEST_LABEL} Seeded history for a known payee.`
-  const hash = termsHash({ amountMinor, currency, payee, reason })
+  const terms = { amountMinor, currency, payee, reason: `${SEED_TEST_LABEL} Seeded history for a known payee.` }
+  const hash = termsHash(terms)
   const grantId = createHash('sha256').update(`seed-grant:${requestKey}`).digest('hex').slice(0, 32)
-  const id = freeIdBefore(db, nextRequestId)
+  const common = { actor: SEED_REQUESTER, now }
 
-  db.exec('BEGIN')
-  try {
-    const { lastInsertRowid } =
-      id === null
-        ? db
-            .prepare(
-              `INSERT INTO requests (requester, requester_kind, amount_minor, currency, payee, reason, terms_hash, state, chat_id, request_key, created_at)
-               VALUES (?, 'human', ?, ?, ?, ?, ?, 'consumed', ?, ?, ?)`,
-            )
-            .run(SEED_REQUESTER, amountMinor, currency, payee, reason, hash, chatId, requestKey, at)
-        : db
-            .prepare(
-              `INSERT INTO requests (id, requester, requester_kind, amount_minor, currency, payee, reason, terms_hash, state, chat_id, request_key, created_at)
-               VALUES (?, ?, 'human', ?, ?, ?, ?, ?, 'consumed', ?, ?, ?)`,
-            )
-            .run(id, SEED_REQUESTER, amountMinor, currency, payee, reason, hash, chatId, requestKey, at)
-    const requestId = Number(lastInsertRowid)
-    db.prepare(
-      `INSERT INTO request_versions (request_id, version, amount_minor, currency, payee, reason, terms_hash, at, "by")
-       VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(requestId, amountMinor, currency, payee, reason, hash, at, SEED_REQUESTER)
-    db.prepare(
-      `INSERT INTO grants (grant_id, request_id, version, terms_hash, decided_by, decided_at, consumed_at, receipt_ref)
-       VALUES (?, ?, 1, ?, ?, ?, ?, ?)`,
-    ).run(grantId, requestId, hash, SEED_REQUESTER, at, at, SEED_REQUESTER)
-    db.exec('COMMIT')
-    return { requestId, created: true, requestKey, labelled: SEED_TEST_LABEL }
-  } catch (error) {
-    db.exec('ROLLBACK')
-    throw error
-  }
+  const created = store.create({
+    ...common,
+    chatId,
+    requester: SEED_REQUESTER,
+    requesterKind: 'human',
+    requestKey,
+    requestId: found.free,
+    terms,
+    valid: true,
+    source: 'telegram',
+  })
+  const requestId = created.requestId
+  const approved = store.lensDecision({
+    ...common,
+    requestId,
+    action: 'approve',
+    termsHash: hash,
+    approver: true,
+    actorName: SEED_REQUESTER,
+    grantId,
+  })
+  if (approved.state !== 'approved') throw new Error(`seed approve ended in ${approved.state}`)
+  const consumed = store.consume({ ...common, requestId, grantId, termsHash: hash, receiptRef: SEED_REQUESTER, source: 'consume' })
+  if (consumed.state !== 'consumed') throw new Error(`seed consume ended in ${consumed.state}`)
+  return { requestId, created: true, requestKey, labelled: SEED_TEST_LABEL }
 }
