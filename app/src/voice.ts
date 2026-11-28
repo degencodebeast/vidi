@@ -38,9 +38,11 @@ export type ClipCapture = {
   feed(frame: Uint8Array): Uint8Array | null
   /** A clip is being captured or sent: every frame is ignored. */
   busy(): boolean
-  /** The finished clip was sent (or failed): the next loud frame may start a new one. */
-  release(): void
-  /** Drops a half clip (the mic closed). */
+  /** The clip generation now: a clip's upload keeps it and passes it to `release`. */
+  generation(): number
+  /** The finished clip was sent (or failed): the next loud frame may start a new one. A stale generation does nothing. */
+  release(generation?: number): void
+  /** Drops a half clip (the mic closed) and ends the current generation. */
   reset(): void
 }
 
@@ -49,6 +51,7 @@ export function createClipCapture(): ClipCapture {
   let phase: 'idle' | 'capturing' | 'sending' = 'idle'
   let chunks: Uint8Array[] = []
   let size = 0
+  let generation = 0
   return {
     feed(frame) {
       if (phase === 'sending') return null
@@ -73,10 +76,12 @@ export function createClipCapture(): ClipCapture {
       return clip
     },
     busy: () => phase !== 'idle',
-    release() {
-      phase = 'idle'
+    generation: () => generation,
+    release(forGeneration = generation) {
+      if (forGeneration === generation) phase = 'idle'
     },
     reset() {
+      generation++
       phase = 'idle'
       chunks = []
       size = 0
@@ -116,6 +121,8 @@ export type VoiceBridge = {
 export type LensVoice = {
   /** Call after each state or swipe change: opens or closes the mic by the screen rule. */
   sync(state: LensState, index: number): void
+  /** The app is exiting: closes the mic and keeps it closed. */
+  close(): void
 }
 
 /** Wires the mic to the screen rule and the clip capture. The clip goes with the card that was drawn when it started. */
@@ -123,6 +130,7 @@ export function createLensVoice(input: { bridge: VoiceBridge; backend: string; f
   const { bridge, backend, fetchFn } = input
   const capture = createClipCapture()
   let open = false
+  let closed = false
   let target: Target | null = null
   /** The card drawn at the first loud frame; a swipe during the clip does not change it. */
   let clipTarget: Target | null = null
@@ -132,16 +140,28 @@ export function createLensVoice(input: { bridge: VoiceBridge; backend: string; f
     if (!capture.busy()) clipTarget = target
     const clip = capture.feed(pcm)
     if (clip === null || clipTarget === null) return
-    void uploadClip({ backend, fetchFn, target: clipTarget, pcm: clip }).finally(() => capture.release())
+    const generation = capture.generation()
+    void uploadClip({ backend, fetchFn, target: clipTarget, pcm: clip }).finally(() => capture.release(generation))
   })
+  /** Sets the mic; if the host refuses or fails, the mic counts as unchanged so the next sync retries. */
+  function setMic(wanted: boolean): void {
+    open = wanted
+    if (!wanted) capture.reset()
+    const undo = () => {
+      if (open === wanted) open = !wanted
+    }
+    bridge.audioControl(wanted, wanted ? AudioInputSource.Glasses : undefined).then(ok => ok || undo(), undo)
+  }
   return {
     sync(state, index) {
       target = drawnTarget(state, index)
+      if (closed) return
       const wanted = micWanted(state, index)
-      if (wanted === open) return
-      open = wanted
-      if (!wanted) capture.reset()
-      void bridge.audioControl(wanted, wanted ? AudioInputSource.Glasses : undefined).catch(() => {})
+      if (wanted !== open) setMic(wanted)
+    },
+    close() {
+      closed = true
+      if (open) setMic(false)
     },
   }
 }

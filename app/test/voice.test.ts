@@ -187,3 +187,71 @@ test('D1: frames that arrive with the mic closed start no clip', async () => {
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(count, 0)
 })
+
+test('R2: a late release from an old upload never mixes clips or changes the target', async () => {
+  const fake = fakeBridge()
+  const urls: string[] = []
+  const bodies: number[] = []
+  let releaseFirst: () => void = () => {}
+  const fetchFn = (async (url: unknown, init: RequestInit = {}) => {
+    urls.push(String(url))
+    bodies.push((init.body as Uint8Array).byteLength)
+    if (urls.length === 1) await new Promise<void>(resolve => (releaseFirst = resolve))
+    return new Response('{}', { status: 200 })
+  }) as unknown as typeof fetch
+  const voice = createLensVoice({ bridge: fake.bridge, backend: 'http://x', fetchFn })
+  const tick = () => new Promise(resolve => setImmediate(resolve))
+  voice.sync(stateOf([card(1)]), 0)
+  fake.emit({ audioEvent: { audioPcm: frame(6800, 32_000) } }) // 64,000 bytes: clip 1 starts, hangs
+  voice.sync(stateOf([]), 0) // L0: mic closes
+  voice.sync(stateOf([card(2)]), 0)
+  fake.emit({ audioEvent: { audioPcm: frame(6800, 16_000) } }) // half a clip under card 2
+  releaseFirst() // the old upload ends late
+  await tick()
+  voice.sync(stateOf([card(1)]), 0)
+  fake.emit({ audioEvent: { audioPcm: frame(6800, 16_000) } })
+  await tick()
+  // The one clip after the late release is card 2's own two halves, sent once, whole, for card 2.
+  assert.equal(urls.length, 2)
+  assert.deepEqual(bodies, [64_000, 64_000])
+  assert.match(urls[1] ?? '', /request_id=2&/)
+  voice.sync(stateOf([card(1)]), 0)
+  fake.emit({ audioEvent: { audioPcm: frame(6800, 32_000) } })
+  await tick()
+  assert.equal(urls.length, 3)
+  assert.match(urls[2] ?? '', /request_id=1&/)
+})
+
+test('D1: close() shuts the mic and later syncs do not reopen it', async () => {
+  const fake = fakeBridge()
+  const voice = createLensVoice({ bridge: fake.bridge, backend: 'http://x', fetchFn: (async () => new Response('{}')) as unknown as typeof fetch })
+  voice.sync(stateOf([card(1)]), 0)
+  voice.close()
+  voice.sync(stateOf([card(1)]), 0)
+  assert.deepEqual(fake.opens, [[true, AudioInputSource.Glasses], [false, undefined]])
+})
+
+test('D1: a failed mic open is retried by the next sync', async () => {
+  const opens: boolean[] = []
+  let answer: boolean | 'reject' = false
+  const bridge = {
+    audioControl: async (open: boolean) => {
+      opens.push(open)
+      if (answer === 'reject') throw new Error('no')
+      return answer
+    },
+    onEvenHubEvent: () => () => {},
+  }
+  const voice = createLensVoice({ bridge, backend: 'http://x', fetchFn: (async () => new Response('{}')) as unknown as typeof fetch })
+  const view = stateOf([card(1)])
+  voice.sync(view, 0)
+  await new Promise(resolve => setImmediate(resolve))
+  answer = 'reject'
+  voice.sync(view, 0)
+  await new Promise(resolve => setImmediate(resolve))
+  answer = true
+  voice.sync(view, 0)
+  await new Promise(resolve => setImmediate(resolve))
+  voice.sync(view, 0)
+  assert.deepEqual(opens, [true, true, true])
+})
