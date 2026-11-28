@@ -2,6 +2,7 @@ import type { GrantRecord, RefusalCode, RequestVersion } from './contract.ts'
 import { clock } from './copy.ts'
 import { formatAmount, type Currency } from './money.ts'
 import type { OutboxEnqueue, OutboxSentListener } from './outbox.ts'
+import { shownPlain } from './plainText.ts'
 import type { DecisionResult, DecisionStore, RequestSnapshot } from './store.ts'
 import { isFromBot, type InlineKeyboardButton, type TgCallbackQuery, type TgMessage, type TgUser } from './telegram.ts'
 import { canonicalPayee, canonicalReason, termsId } from './terms.ts'
@@ -67,6 +68,11 @@ export function renderCard({
   const id = request.id
   const terms = termsId(request.termsHash)
   const kind = cardKind(request, grants)
+  // §7: payee and reason show as one line of plain text; a refused stored character shows as "?".
+  const payee = shownPlain(request.payee)
+  const reason = shownPlain(request.reason)
+  // Display names are never refused at intake; they show as plain text the same way.
+  const requesterName = shownPlain(request.requesterName)
 
   switch (kind) {
     case 'pending': {
@@ -74,26 +80,26 @@ export function renderCard({
       if (voided !== null) return voided
       const changes = changedFields({ request, versions })
       if (changes.length > 0) {
-        return `[PENDING, CHANGED] #${id} | ${amount} -> ${request.payee} | ${request.reason} | from ${request.requesterName} ${clock(request.createdAt)} | terms #${terms} (was ${changes.join('; ')})\n${TEST_DATA_LINE}`
+        return `[PENDING, CHANGED] #${id} | ${amount} -> ${payee} | ${reason} | from ${requesterName} ${clock(request.createdAt)} | terms #${terms} (was ${changes.join('; ')})\n${TEST_DATA_LINE}`
       }
-      return `[PENDING] #${id} | ${amount} -> ${request.payee} | ${request.reason} | from ${request.requesterName} ${clock(request.createdAt)} | terms #${terms}\n${TEST_DATA_LINE}`
+      return `[PENDING] #${id} | ${amount} -> ${payee} | ${reason} | from ${requesterName} ${clock(request.createdAt)} | terms #${terms}\n${TEST_DATA_LINE}`
     }
     case 'approved': {
       const grant = activeGrant(request, grants)
-      return `[APPROVED] #${id} | ${amount} -> ${request.payee} | by ${grant?.decided_by ?? request.requesterName} ${clock(grant?.decided_at ?? request.createdAt)} | terms #${terms}`
+      return `[APPROVED] #${id} | ${amount} -> ${payee} | by ${shownPlain(grant?.decided_by ?? request.requesterName)} ${clock(grant?.decided_at ?? request.createdAt)} | terms #${terms}`
     }
     case 'consumed': {
       const grant = grants.findLast(
         (row) => row.version === request.version && row.consumed_at !== null,
       )
-      return `[APPROVED, SPENT] #${id} | ${amount} -> ${request.payee} | grant used ${clock(grant?.consumed_at ?? request.createdAt)}`
+      return `[APPROVED, SPENT] #${id} | ${amount} -> ${payee} | grant used ${clock(grant?.consumed_at ?? request.createdAt)}`
     }
     case 'held': {
       // The holder's display name and the hold time come from the stored record, so a later
       // refresh (for example a stale button) cannot rewrite them as "the approver" and the clock.
       const heldBy = request.heldBy ?? override.heldBy ?? 'the approver'
       const heldAt = request.heldAt ?? override.now?.toISOString() ?? request.createdAt
-      return `[HELD] #${id} | ${amount} -> ${request.payee} | by ${heldBy} ${clock(heldAt)}`
+      return `[HELD] #${id} | ${amount} -> ${payee} | by ${shownPlain(heldBy)} ${clock(heldAt)}`
     }
     case 'held_before_spend': {
       const grant = revokedGrant(request, grants)
@@ -101,7 +107,7 @@ export function renderCard({
       return `[HELD BEFORE SPEND] #${id} | ${amount} | approval withdrawn ${clock(revokedAt)}`
     }
     case 'refused':
-      return `[REFUSED] #${id} | ${amount} -> ${request.payee} | terms #${terms}`
+      return `[REFUSED] #${id} | ${amount} -> ${payee} | terms #${terms}`
   }
 }
 
@@ -121,8 +127,8 @@ function changedFields({ request, versions }: { request: RequestSnapshot; versio
         : formatAmount({ minor: before.amount_minor, currency: before.currency }),
     )
   }
-  if (canonicalPayee(before.payee) !== canonicalPayee(request.payee)) parts.push(`payee ${before.payee}`)
-  if (canonicalReason(before.reason) !== canonicalReason(request.reason)) parts.push(`reason ${before.reason}`)
+  if (canonicalPayee(before.payee) !== canonicalPayee(request.payee)) parts.push(`payee ${shownPlain(before.payee)}`)
+  if (canonicalReason(before.reason) !== canonicalReason(request.reason)) parts.push(`reason ${shownPlain(before.reason)}`)
   return parts
 }
 
@@ -424,7 +430,7 @@ export function createCardService({
       chatId,
       cardMessageId: request?.cardMessageId ?? cardMessageId,
       requestId,
-      text: `HELD #${requestId} ${payee}: ${reason ?? 'not now'}`,
+      text: `HELD #${requestId} ${shownPlain(payee)}: ${shownPlain(reason ?? 'not now')}`,
     })
     if (request !== null) editCard(request, enqueue, { heldBy: actorName, now })
     return { kind: 'applied', action: 'hold', requestId }
@@ -614,7 +620,7 @@ export function createCardService({
         chatId: request.chatId,
         cardMessageId: request.cardMessageId,
         requestId: request.id,
-        text: `HELD #${request.id} ${request.payee}: not now`,
+        text: `HELD #${request.id} ${shownPlain(request.payee)}: not now`,
       })
       editCard(request, enqueue)
       return

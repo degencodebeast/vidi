@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { REFUSAL_CODES, REFUSAL_SOURCES, type RefusalCode, type RefusalRecord, type RefusalSource } from './contract.ts'
 import { log } from './log.ts'
+import { OutboxRows } from './store.ts'
 import type { InlineKeyboardButton } from './telegram.ts'
 
 export type OutboxKind = 'telegram_send' | 'telegram_edit' | 'refusal_log'
@@ -333,6 +334,7 @@ function parsePayload(row: OutboxRow): OutboxEnqueue | null {
  */
 export class Outbox {
   readonly #db: DatabaseSync
+  readonly #rows: OutboxRows
   #telegram: OutboxTelegram | undefined
   #appendLog: OutboxLogAppender | undefined
   #onSent: OutboxSentListener | undefined
@@ -343,6 +345,7 @@ export class Outbox {
   constructor(db: DatabaseSync, options: OutboxOptions = {}) {
     this.#db = db
     createOutboxTable(db)
+    this.#rows = new OutboxRows(db)
     this.#telegram = options.telegram
     this.#appendLog = options.appendLog
     this.#onSent = options.onSent
@@ -361,11 +364,7 @@ export class Outbox {
 
   /** Called inside the decision transaction. The row commits or rolls back with the decision. */
   enqueue(item: OutboxEnqueue, now: Date): number {
-    const at = now.toISOString()
-    const { lastInsertRowid } = this.#db
-      .prepare('INSERT INTO outbox (kind, payload, status, attempts, due_at, created_at) VALUES (?, ?, ?, 0, ?, ?)')
-      .run(item.kind, JSON.stringify(payloadOf(item)), 'pending', at, at)
-    return Number(lastInsertRowid)
+    return this.#rows.insert(item.kind, JSON.stringify(payloadOf(item)), now)
   }
 
   enqueueMany(items: readonly OutboxEnqueue[], now: Date): number[] {
@@ -476,19 +475,19 @@ export class Outbox {
     for (const row of rows) {
       const item = parsePayload(row)
       if (item === null || item.kind !== 'refusal_log') {
-        this.#markFailed(row.id, at(), 'unreadable outbox payload')
+        this.#rows.markFailed(row.id, at(), 'unreadable outbox payload')
         result.failed += 1
         continue
       }
       try {
         this.#appendLog(item.record)
       } catch (error) {
-        this.#markRetry(row.id, new Date(at().getTime() + 1_000), messageOf(error))
+        this.#rows.markRetry(row.id, new Date(at().getTime() + 1_000), messageOf(error))
         result.retried += 1
         log('warn', 'outbox.retry', { id: row.id, kind: row.kind, reason: messageOf(error) })
         continue
       }
-      this.#markDone(row.id, at())
+      this.#rows.markDone(row.id, at())
       result.done += 1
     }
     return result
@@ -513,7 +512,7 @@ export class Outbox {
     for (const row of rows) {
       const parsed = parsePayload(row)
       if (parsed === null || parsed.kind === 'refusal_log') {
-        this.#markFailed(row.id, at(), 'unreadable outbox payload')
+        this.#rows.markFailed(row.id, at(), 'unreadable outbox payload')
         result.failed += 1
         continue
       }
@@ -555,12 +554,12 @@ export class Outbox {
         const failedAt = at()
         const failure = classifyTelegramFailure(error)
         if (failure.action === 'done') {
-          this.#markDone(row.id, failedAt)
+          this.#rows.markDone(row.id, failedAt)
           result.done += 1
           continue
         }
         if (failure.action === 'failed') {
-          this.#markFailed(row.id, failedAt, failure.reason)
+          this.#rows.markFailed(row.id, failedAt, failure.reason)
           result.failed += 1
           log('error', 'outbox.failed', {
             id: row.id,
@@ -573,7 +572,7 @@ export class Outbox {
         // Only an unknown result uses one of the 10 tries; a 429 only waits for `retry_after`.
         const nextAttempt = failure.backoff ? row.attempts + 1 : row.attempts
         if (failure.backoff && nextAttempt >= MAX_TRIES) {
-          this.#markFailed(row.id, failedAt, failure.reason)
+          this.#rows.markFailed(row.id, failedAt, failure.reason)
           result.failed += 1
           log('error', 'outbox.failed', {
             id: row.id,
@@ -585,7 +584,7 @@ export class Outbox {
           continue
         }
         const delayMs = failure.backoff ? backoffDelayMs(nextAttempt) : (failure.retryAfterMs ?? 0)
-        this.#markRetry(row.id, new Date(failedAt.getTime() + delayMs), failure.reason, failure.backoff)
+        this.#rows.markRetry(row.id, new Date(failedAt.getTime() + delayMs), failure.reason, failure.backoff)
         result.retried += 1
         log('warn', 'outbox.retry', {
           id: row.id,
@@ -595,7 +594,7 @@ export class Outbox {
         })
         continue
       }
-      this.#markDone(row.id, at(), sent?.messageId ?? null)
+      this.#rows.markDone(row.id, at(), sent?.messageId ?? null)
       result.done += 1
       if (item.kind === 'telegram_send' && sent !== null) this.#notifySent(row.id, item, sent)
     }
@@ -610,12 +609,6 @@ export class Outbox {
     } catch (error) {
       log('error', 'outbox.on_sent_failed', { id, message: messageOf(error) })
     }
-  }
-
-  #markDone(id: number, now: Date, sentMessageId: number | null = null): void {
-    this.#db
-      .prepare("UPDATE outbox SET status = 'done', done_at = ?, last_error = NULL, sent_message_id = ? WHERE id = ?")
-      .run(now.toISOString(), sentMessageId, id)
   }
 
   /**
@@ -651,18 +644,5 @@ export class Outbox {
     if (cards.some((card) => card.status === 'pending')) return 'wait'
     const sent = cards.find((card) => card.status === 'done' && card.sent_message_id !== null)
     return sent === undefined ? 'plain' : { messageId: Number(sent.sent_message_id) }
-  }
-
-  #markFailed(id: number, now: Date, reason: string): void {
-    this.#db
-      .prepare("UPDATE outbox SET status = 'failed', failed_at = ?, attempts = attempts + 1, last_error = ? WHERE id = ?")
-      .run(now.toISOString(), reason, id)
-  }
-
-  /** `countsAsTry` is false for a 429: `attempts` counts only the tries that the limit covers. */
-  #markRetry(id: number, dueAt: Date, reason: string, countsAsTry = true): void {
-    this.#db
-      .prepare('UPDATE outbox SET attempts = attempts + ?, due_at = ?, last_error = ? WHERE id = ?')
-      .run(countsAsTry ? 1 : 0, dueAt.toISOString(), reason, id)
   }
 }

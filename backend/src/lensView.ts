@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { trustBadges } from './badges.ts'
 import type {
   LensCard,
+  LensEvent,
   LensLastDecision,
   LensPayload,
   LensResponse,
@@ -12,6 +13,7 @@ import type {
 } from './contract.ts'
 import { clock } from './copy.ts'
 import { formatAmount, isCurrency, scaleOf, type Currency } from './money.ts'
+import { shownPlain } from './plainText.ts'
 import type { DecisionStore } from './store.ts'
 
 /**
@@ -58,9 +60,9 @@ export function lensView({ pending, now }: { pending: readonly LensPendingReques
           kind: 'human',
           id: first.id,
           amount_display: formatAmount({ minor: first.amountMinor, currency: first.currency }),
-          payee: first.payee,
-          reason: first.reason,
-          requester: first.requesterName,
+          payee: shownPlain(first.payee),
+          reason: shownPlain(first.reason),
+          requester: shownPlain(first.requesterName),
           created_at: first.createdAt,
           created_at_display: clock(first.createdAt),
           state: 'pending',
@@ -202,9 +204,9 @@ function toCard(db: DatabaseSync, row: CardRow): LensCard {
     kind: cardKind(row.requester_kind),
     id: Number(row.id),
     amount_display: formatAmount({ minor: Number(row.amount_minor), currency }),
-    payee: row.payee,
-    reason: row.reason,
-    requester: row.requester,
+    payee: shownPlain(row.payee),
+    reason: shownPlain(row.reason),
+    requester: shownPlain(row.requester),
     created_at_display: clock(row.created_at),
     state: row.state as (typeof CARD_STATES)[number],
     terms_hash: row.terms_hash,
@@ -262,6 +264,16 @@ export function lensPayloadVersion(view: LensResponse): string {
   return createHash('sha256').update(JSON.stringify(shown)).digest('hex').slice(0, 16)
 }
 
+/** §7: a result screen shows the payee and the decider's name as plain text, as the card does. */
+function shownEvent(event: LensEvent | null): LensEvent | null {
+  if (event === null) return null
+  if ('payee' in event) return { ...event, payee: shownPlain(event.payee) }
+  if (event.kind === 'refused' && event.fields.decided_by !== undefined) {
+    return { ...event, fields: { ...event.fields, decided_by: shownPlain(event.fields.decided_by) } }
+  }
+  return event
+}
+
 export function buildLensView({ store, paired, now }: BuildLensViewInput): LensResponse {
   if (!paired) {
     const unpaired: LensUnpaired = { paired: false, version: '' }
@@ -280,7 +292,7 @@ export function buildLensView({ store, paired, now }: BuildLensViewInput): LensR
     cards: snapshot.cards,
     window: null,
     heard: signals.heard,
-    last_event: signals.lastEvent,
+    last_event: shownEvent(signals.lastEvent),
     last_decision: snapshot.lastDecision,
     server_time: now.toISOString(),
     version: '',
