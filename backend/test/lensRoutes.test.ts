@@ -856,6 +856,38 @@ test('§8 the lens already-decided screen shows the approver display name', asyn
   }
 })
 
+test("S4-13 a lens hold card shows the paired approver's display name", async () => {
+  // Pairs as "Magic" through the approver's own /pair message, then holds from the lens.
+  const fixture = await open({ paired: false })
+  try {
+    await handlePairCommand({
+      message: {
+        message_id: 1,
+        date: Math.floor(fixture.now().getTime() / 1000),
+        chat: { id: Number(APPROVER), type: 'private' },
+        from: { id: Number(APPROVER), is_bot: false, first_name: 'Magic' },
+        text: '/pair',
+      },
+      config: fixture.config,
+      telegram: fixture.telegram.port,
+      pairing: fixture.pairing,
+      now: fixture.now(),
+    })
+    assert.equal(fixture.pairing.pair({ code: '123456' }).status, 200)
+    const id = createRequest(fixture)
+    const cardMessageId = await postCard(fixture, id)
+    const hold = await decide(fixture, id, { action: 'hold', terms_hash: HASH_A })
+    assert.equal(hold.status, 200)
+    await fixture.store.outbox.drain()
+
+    const edit = fixture.telegram.edited.find((row) => row.messageId === cardMessageId)
+    assert.match(edit?.text ?? '', new RegExp(`^\\[HELD\\] #${id} \\| 7,800 USDC -> Test Vendor A \\| by Magic `))
+    assert.equal(fixture.store.get(id)?.heldBy, 'Magic')
+  } finally {
+    await fixture.close()
+  }
+})
+
 test('§8 the paired device keeps the display name from the approver /pair message', async () => {
   const fixture = await open({ paired: false })
   try {
