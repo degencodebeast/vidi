@@ -4,23 +4,25 @@ The backend runs in one Docker container on the VPS, behind the Coolify Traefik 
 
 Files:
 
-- `Dockerfile`: the backend image. node:24-slim, whisper.cpp built from a pinned release tag, the ggml base.en model checked by sha256, production packages only, the non-root `node` user, state on the `/data` volume.
+- `Dockerfile`: the backend image. node:24-slim, whisper.cpp built from a pinned release tag, the ggml base.en model checked by size and sha256, production packages only, the non-root `node` user, state on the `/data` volume.
 - `Dockerfile.dockerignore`: the build context. Only `package.json`, `package-lock.json`, `backend/src/` and `deploy/start.sh` go to the builder.
 - `start.sh`: starts whisper-server on 127.0.0.1 inside the container, then the backend.
 - `glancegate.traefik.yaml`: the Traefik v3 file-provider routes. `backend/test/hostingRoutes.test.ts` checks it.
 
 The Mac setup does not change. With no new settings, the backend listens on 127.0.0.1:8787 and uses Parakeet.
 
-## Before the first build: two pinned values
+## Pinned values
 
-The Dockerfile has two placeholders. The build fails until both hold official values.
+The Dockerfile pins the official values. The build stops when any one of them does not match.
 
-| ARG | Placeholder | Official source |
+| ARG | Value | Source |
 |---|---|---|
-| `WHISPER_CPP_TAG` | `REPLACE_WITH_RELEASE_TAG` | a release tag on github.com/ggml-org/whisper.cpp/releases |
-| `WHISPER_MODEL_SHA256` | `REPLACE_WITH_OFFICIAL_SHA256` | the sha256 of `ggml-base.en.bin` on huggingface.co/ggerganov/whisper.cpp |
+| `WHISPER_CPP_TAG` | `v1.9.6` | release tag on github.com/ggml-org/whisper.cpp |
+| `WHISPER_MODEL_FILE` | `ggml-base.en.bin` | huggingface.co/ggerganov/whisper.cpp, the source of the official download script |
+| `WHISPER_MODEL_SIZE` | `147964211` (bytes) | the same file |
+| `WHISPER_MODEL_SHA256` | `a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002` | the same file |
 
-Put the values in the Dockerfile in a commit. Do not pass them with `--build-arg` only: then the repo does not show what was built.
+The model URL names the `main` branch, not a commit. That is why the build checks both the size and the sha256. To change a value, change it in the Dockerfile in a commit. Do not pass it with `--build-arg` only, because then the repo does not show what was built.
 
 ## Settings on the VPS
 

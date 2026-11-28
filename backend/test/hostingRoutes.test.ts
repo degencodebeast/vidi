@@ -209,22 +209,23 @@ test('dockerfile pins whisper tag and model checksum', () => {
   assert.ok(froms.length >= 1)
   for (const from of froms) assert.match(from, /^FROM node:24-slim( AS [a-z]+)?$/)
 
-  // whisper.cpp from the official repo at one pinned release tag. Until the official tag is
-  // filled in, the placeholder makes the clone fail, so the build stops.
-  const tag = argValue(code, 'WHISPER_CPP_TAG')
-  assert.match(tag, /^(v\d+\.\d+\.\d+|REPLACE_WITH_RELEASE_TAG)$/)
+  // whisper.cpp from the official repo at one pinned release tag.
+  assert.equal(argValue(code, 'WHISPER_CPP_TAG'), 'v1.9.6')
   assert.match(code, /git clone --depth 1 --branch "\$\{WHISPER_CPP_TAG\}" https:\/\/github\.com\/ggml-org\/whisper\.cpp(\.git)? /)
 
   // The official ggml base.en model, one pinned file, checked against one pinned sha256.
   assert.equal(argValue(code, 'WHISPER_MODEL_FILE'), 'ggml-base.en.bin')
-  const sha = argValue(code, 'WHISPER_MODEL_SHA256')
-  assert.match(sha, /^([0-9a-f]{64}|REPLACE_WITH_OFFICIAL_SHA256)$/)
+  // The official values (147964211 bytes). The URL names "main", so both size and hash are checked.
+  assert.equal(argValue(code, 'WHISPER_MODEL_SHA256'), 'a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002')
+  assert.equal(argValue(code, 'WHISPER_MODEL_SIZE'), '147964211')
   assert.match(code, /https:\/\/huggingface\.co\/ggerganov\/whisper\.cpp\/resolve\/main\/\$\{WHISPER_MODEL_FILE\}/)
   // The check runs in the same step as the download, so no unchecked model is ever kept.
-  // The placeholder fails closed: a format guard refuses anything but 64 hex digits before the
-  // download, because some sha256sum builds only warn on a malformed line and exit 0.
+  // A format guard refuses anything but 64 hex digits before the download, because some
+  // sha256sum builds only warn on a malformed line and exit 0. A wrong size fails the step too.
   const download = code.split(/\nRUN /).find((step) => step.includes('huggingface.co')) ?? ''
   assert.match(download, /^echo "\$\{WHISPER_MODEL_SHA256\}" \| grep -Eqx '\[0-9a-f\]\{64\}' \\\n && curl /)
+  assert.match(download, /&& test "\$\(stat -c %s "\$\{WHISPER_MODEL_FILE\}"\)" = "\$\{WHISPER_MODEL_SIZE\}" /)
+  assert.ok(download.indexOf('stat -c %s') > download.indexOf('huggingface.co'), 'the size check comes after the download')
   assert.match(download, /echo "\$\{WHISPER_MODEL_SHA256\}  \$\{WHISPER_MODEL_FILE\}" \| sha256sum --strict -c -/)
   assert.ok(download.indexOf('sha256sum --strict -c') > download.indexOf('huggingface.co'), 'the check comes after the download')
 

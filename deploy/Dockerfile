@@ -2,12 +2,12 @@
 # Build from the repo root:  docker build -f deploy/Dockerfile -t glancegate:local .
 # No secret is in this image. Settings come from --env-file at run time (deploy/README.md).
 
-# The official whisper.cpp release tag and the sha256 of the official ggml base.en model.
-# Fill both from the official sources before the first build. The placeholders fail the build:
-# git cannot clone a missing tag, and the model step refuses any value that is not 64 hex digits.
-ARG WHISPER_CPP_TAG=REPLACE_WITH_RELEASE_TAG
+# The official whisper.cpp release tag, and the official ggml base.en model with its size and sha256.
+# The model URL names "main", so the model step checks both the size and the sha256 and fails on either.
+ARG WHISPER_CPP_TAG=v1.9.6
 ARG WHISPER_MODEL_FILE=ggml-base.en.bin
-ARG WHISPER_MODEL_SHA256=REPLACE_WITH_OFFICIAL_SHA256
+ARG WHISPER_MODEL_SIZE=147964211
+ARG WHISPER_MODEL_SHA256=a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002
 
 # Stage 1: build whisper-server from source at the pinned tag.
 FROM node:24-slim AS whisper
@@ -23,9 +23,10 @@ RUN cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_NAT
  && cmake --build build --config Release -j --target whisper-server \
  && install -m 0755 build/bin/whisper-server /usr/local/bin/whisper-server
 
-# Stage 2: fetch the model and check its sha256 in the same step.
+# Stage 2: fetch the model and check its size and sha256 in the same step.
 FROM node:24-slim AS model
 ARG WHISPER_MODEL_FILE
+ARG WHISPER_MODEL_SIZE
 ARG WHISPER_MODEL_SHA256
 RUN apt-get update \
  && apt-get install -y --no-install-recommends curl ca-certificates \
@@ -34,6 +35,7 @@ WORKDIR /models
 # The format guard comes first: some sha256sum builds only warn on a malformed line and exit 0.
 RUN echo "${WHISPER_MODEL_SHA256}" | grep -Eqx '[0-9a-f]{64}' \
  && curl -fsSL --retry 3 -o "${WHISPER_MODEL_FILE}" "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/${WHISPER_MODEL_FILE}" \
+ && test "$(stat -c %s "${WHISPER_MODEL_FILE}")" = "${WHISPER_MODEL_SIZE}" \
  && echo "${WHISPER_MODEL_SHA256}  ${WHISPER_MODEL_FILE}" | sha256sum --strict -c -
 
 # Stage 3: the backend.
