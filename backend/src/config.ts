@@ -50,16 +50,14 @@ function speechEngine(text: string): SpeechEngine {
 /** The frozen USDC cap, section 1: 10,000 USDC in minor units. A demo setting may only lower it. */
 const FROZEN_USDC_CAP_MINOR = 10_000_000_000
 
-/** A plain decimal with at most 6 decimals: no sign, space, comma, exponent or hex. */
-const PLAIN_USDC = /^\d+(?:\.\d{1,6})?$/
-
 /** `AOH_CAP_USDC` may lower the USDC cap for a demo. Any other value refuses to start. */
 function usdcCap(env: NodeJS.ProcessEnv): number {
   const text = env.AOH_CAP_USDC
   if (text === undefined) return FROZEN_USDC_CAP_MINOR
-  const parsed = PLAIN_USDC.test(text) ? parseAmount({ text, currency: 'USDC' }) : { ok: false as const }
+  // The same amount parser as requests: integer math, at most 6 decimals, above zero.
+  const parsed = parseAmount({ text, currency: 'USDC' })
   if (!parsed.ok || parsed.minor > FROZEN_USDC_CAP_MINOR) {
-    throw new Error('setting AOH_CAP_USDC must be a plain USDC amount above 0 and at most 10000, with up to 6 decimals')
+    throw new Error('setting AOH_CAP_USDC must be a USDC amount above 0 and at most 10000, with up to 6 decimals')
   }
   return parsed.minor
 }

@@ -34,7 +34,7 @@ test('config demo cap above the frozen cap refuses to start', () => {
 })
 
 test('config demo cap zero negative or malformed refuses to start', () => {
-  const bad = ['0', '0.0', '0.000000', '-5', '+5', 'abc', '', '1e3', '1E3', '0x10', '0x0', '50 ', ' 50', '\t50', '50\n', '1,000', '5.', '.5', '1.0000001', 'NaN', 'Infinity', '5 0']
+  const bad = ['0', '0.0', '0.000000', '-5', '+5', 'abc', '', '1e3', '1E3', '0x10', '0x0', '5.', '.5', '1.0000001', 'NaN', 'Infinity', '5 0']
   for (const value of bad) {
     assert.throws(() => withCap(value), /^Error: setting AOH_CAP_USDC/, JSON.stringify(value))
   }
@@ -45,6 +45,9 @@ test('config demo cap uses the request amount parser', () => {
   assert.equal(withCap('7800').capMinor.USDC, 7_800_000_000)
   assert.equal(withCap('12.345678').capMinor.USDC, 12_345_678)
   assert.equal(withCap('0.1').capMinor.USDC, 100_000, 'no float drift')
+  // Same text rules as a request amount: surrounding spaces and thousands commas are accepted.
+  assert.equal(withCap(' 50 ').capMinor.USDC, 50_000_000)
+  assert.equal(withCap('1,000').capMinor.USDC, 1_000_000_000)
   assert.equal(withCap('9999.999999').capMinor.USDC, 9_999_999_999)
 })
 
