@@ -38,7 +38,7 @@ test('transfer check logs one line with its result and time only', async () => {
       { fetchFn: erroringRpc, timeoutMs: 2_000 },
     )
     assert.ok(check !== undefined)
-    assert.equal(await check({ txHash: TX, amountMinor: 12_000_000, currency: 'USDC' }), 'not_checked')
+    assert.equal(await check({ txHash: TX, amountMinor: 12_000_000, currency: 'USDC', consumedAt: new Date() }), 'not_checked')
   })
   const events = lines.map((line) => JSON.parse(line) as Record<string, unknown>)
   const checks = events.filter((event) => event.event === 'transfer.check')

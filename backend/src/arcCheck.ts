@@ -3,8 +3,10 @@ import { log } from './log.ts'
 
 /**
  * §9 TC83: the backend's own read of a reported transfer on Arc Testnet. Read only: a public
- * client with no key. One receipt read per note, with a 10 s limit and no retry. The chain id and
- * the token's decimals are read once per backend start (kept after a good read only). Anything the
+ * client with no key. One receipt read and, after a receipt that matches, one block read per note,
+ * all inside one 10 s limit, with no retry. The chain id and the token's decimals are read once per
+ * backend start: a read that throws is dropped, so the next note reads again; a read that answers,
+ * even with a wrong chain id or wrong decimals, stays until restart and fails closed. Anything the
  * check cannot prove gives `not_checked`, never `match`.
  */
 
@@ -15,6 +17,11 @@ export const ARC_USDC = '0x3600000000000000000000000000000000000000'
 /** The scale of §1 USDC minor units. A token with other decimals fails closed. */
 export const USDC_DECIMALS = 6
 export const ARC_CHECK_TIMEOUT_MS = 10_000
+/**
+ * §9 TC83b: the transfer's block may be at most this much older than the consume, for clock drift
+ * between the backend and the chain. An older block is a transfer made before this spend.
+ */
+export const BLOCK_DRIFT_MS = 120_000
 
 /** keccak256("Transfer(address,address,uint256)"), the ERC-20 Transfer event topic. */
 const TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef'
@@ -23,8 +30,8 @@ const WORD_FORM = /^0x[0-9a-fA-F]{64}$/
 
 export type TransferCheckResult = 'match' | 'mismatch' | 'not_checked'
 
-/** What the note claims: the tx hash and the approved terms of its grant. */
-export type TransferCheckInput = { txHash: string; amountMinor: number; currency: Currency }
+/** What the note claims: the tx hash, the approved terms of its grant and the grant's consume time. */
+export type TransferCheckInput = { txHash: string; amountMinor: number; currency: Currency; consumedAt: Date }
 
 export type TransferCheck = (input: TransferCheckInput) => Promise<TransferCheckResult>
 
@@ -93,7 +100,9 @@ type ArcReader = {
   chainId(): Promise<number>
   decimals(): Promise<number>
   /** The receipt's status and logs; throws when there is no receipt yet. */
-  receipt(hash: `0x${string}`): Promise<{ status: string; transactionHash: string; logs: readonly ReceiptLog[] }>
+  receipt(hash: `0x${string}`): Promise<{ status: string; transactionHash: string; blockNumber: bigint; logs: readonly ReceiptLog[] }>
+  /** The block's time in seconds; throws when the block cannot be read. */
+  blockTime(blockNumber: bigint): Promise<bigint>
 }
 
 /** viem loads here, not at module load: the replay runs the backend in a copy with no node_modules. */
@@ -111,6 +120,7 @@ async function viemReader(settings: Settings, options: ArcCheckOptions, timeoutM
     chainId: () => client.getChainId(),
     decimals: () => client.readContract({ address: ARC_USDC, abi: erc20Abi, functionName: 'decimals' }),
     receipt: (hash) => client.getTransactionReceipt({ hash }),
+    blockTime: async (blockNumber) => (await client.getBlock({ blockNumber })).timestamp,
   }
 }
 
@@ -146,11 +156,15 @@ function judgeReceipt(
 export function createArcCheck(settings: Settings, options: ArcCheckOptions = {}): TransferCheck {
   const timeoutMs = options.timeoutMs ?? ARC_CHECK_TIMEOUT_MS
   let reader: Promise<ArcReader> | undefined
-  /** The chain id and decimals, once per start; a failed read is dropped so the next note tries again. */
+  /**
+   * The chain id and decimals, once per start. A read that throws is dropped, so the next note
+   * reads again; an answer, even a wrong chain id or wrong decimals, stays until restart.
+   */
   let token: Promise<{ chainId: number; decimals: number }> | undefined
 
   const run = async (input: TransferCheckInput): Promise<TransferCheckResult> => {
     if (input.currency !== 'USDC' || !Number.isSafeInteger(input.amountMinor) || input.amountMinor <= 0) return 'not_checked'
+    if (Number.isNaN(input.consumedAt.getTime())) return 'not_checked'
     if (!WORD_FORM.test(input.txHash)) return 'not_checked'
     reader ??= viemReader(settings, options, timeoutMs)
     const arc = await reader
@@ -167,7 +181,13 @@ export function createArcCheck(settings: Settings, options: ArcCheckOptions = {}
     if (typeof receipt !== 'object' || receipt === null || !Array.isArray(receipt.logs)) return 'not_checked'
     if (receipt.transactionHash.toLowerCase() !== input.txHash.toLowerCase()) return 'not_checked'
     // §1 USDC minor units are the token's units at 6 decimals.
-    return judgeReceipt(receipt, settings, BigInt(input.amountMinor))
+    const judged = judgeReceipt(receipt, settings, BigInt(input.amountMinor))
+    if (judged !== 'match') return judged
+    // TC83b: a matching transfer must be from this spend, not an older one of the same amount.
+    if (typeof receipt.blockNumber !== 'bigint') return 'not_checked'
+    const seconds = await arc.blockTime(receipt.blockNumber)
+    if (typeof seconds !== 'bigint') return 'not_checked'
+    return Number(seconds) * 1000 >= input.consumedAt.getTime() - BLOCK_DRIFT_MS ? 'match' : 'mismatch'
   }
 
   return async (input) => {
@@ -176,7 +196,8 @@ export function createArcCheck(settings: Settings, options: ArcCheckOptions = {}
     try {
       result = await withTimeout(run(input), timeoutMs)
     } catch {
-      // An RPC error, a timeout, no receipt yet, a 403 or an answer viem cannot read.
+      // An RPC error, a timeout (one limit for every read of the check), no receipt or block, a 403
+      // or an answer viem cannot read.
       result = 'not_checked'
     }
     log('info', 'transfer.check', { result, ms: Date.now() - started })

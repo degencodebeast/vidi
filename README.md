@@ -27,10 +27,10 @@ Tested in the simulator only (Even Hub simulator 0.9.5, SDK 0.0.16). Not tested 
 - The spender polls the gate until it is granted, then spends once. A second spend, a spend after an edit and a spend after a hold are refused. Each refusal posts one line in the card thread and shows "SPEND BLOCKED." on the lens for a few seconds.
 - With `--arc`, after a `200` consume and only then, the spender sends the granted amount as one test USDC transfer on Arc Testnet: `node scripts/spender.ts consume <id> --arc --terms "<terms>"`.
 - When the send returns a tx hash, the spender reports it to the backend (`POST /api/requests/:id/transfer-note`, signed with its own secret `GG_SPENDER_SECRET`). The backend answers at once. Then it reads the transaction receipt once from Arc Testnet (read only, no key, 10 s limit, no retry) and posts one card-thread line with the explorer link:
-  - "Checked on Arc testnet: 12 USDC sent to the payee address." The receipt shows success and exactly one USDC transfer, from `GG_ARC_SPENDER_ADDRESS` to `GG_ARC_PAYEE_ADDRESS`, for exactly the approved amount. The token must report 6 decimals.
+  - "Checked on Arc testnet: 12 USDC sent to the payee address." The receipt shows success and exactly one USDC transfer, from `GG_ARC_SPENDER_ADDRESS` to `GG_ARC_PAYEE_ADDRESS`, for exactly the approved amount, in a block after this spend. The token must report 6 decimals.
   - "Transfer does not match this approval." The amount, an address, the token or the receipt status is wrong. `refusals.log` gets one `TRANSFER_MISMATCH` line (source `note`).
-  - "Not checked by GlanceGate." The backend cannot tell: an RPC error, a timeout, no receipt yet, or a missing setting.
-- The check covers the amount, the token, the sender address and the payee address. It does not cover who owns the payee address: that address is one setting, not the payee name in the terms. A check never changes a grant, a consume or a status code.
+  - "Not checked by GlanceGate." The backend cannot tell: an RPC error, a timeout, no receipt or block yet, or a missing setting.
+- The check covers the amount, the token, the sender address, the payee address and that the transfer came after this spend (the block time against the consume time). A transfer in an older block gives "Transfer does not match this approval." It does not cover who owns the payee address: that address is one setting, not the payee name in the terms. A check never changes a grant, a consume or a status code.
 
 ## Proof
 
@@ -74,7 +74,8 @@ The demo names (Northwind Hosting, Quillstack Design, Parkline Domains) are inve
 - A demo cap (`AOH_CAP_USDC`) applies to new and amended requests only. A request created before a restart with a lower cap keeps its terms, and its "% of cap" can show more than 100%.
 - The pairing alert counts its quiet times on the server clock. If that clock jumps, or the backend is out of reach for more than 30 seconds, the alert can show for up to 6 seconds or soon after a decision.
 - The Arc transfer is testnet only (Arc Testnet, chain id 5042002), on one network, with test USDC. The spender holds a test key in its environment. No mainnet, no real money.
-- The Arc demo pays one test address from a setting (`GG_ARC_PAYEE_ADDRESS`). The payee name in the approved terms is not mapped to an address. The backend's transfer check compares the transfer with that same setting, so a "Checked" line proves the amount reached that address, not that the payee name owns it.
+- The Arc demo pays one test address from a setting (`GG_ARC_PAYEE_ADDRESS`). The payee name in the approved terms is not mapped to an address. The backend's transfer check compares the transfer with that same setting, so a "Checked" line proves the amount reached that address after this spend, not that the payee name owns it.
+- A transfer made up to 2 minutes before the spend can still count as a match.
 - The transfer check reads the chain once per note. If the receipt is not there yet, the line stays "Not checked by GlanceGate." and the backend does not ask again.
 - If the transfer send fails, the thread shows nothing; the approval is used and is not retried.
 - On a nearly full disk, the approval can be used with nothing sent.

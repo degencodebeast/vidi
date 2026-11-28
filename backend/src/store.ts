@@ -144,7 +144,15 @@ type RefusalRow = {
 }
 
 /** §9 TC83: a transfer note whose chain check has not ended, with its grant's approved terms. */
-export type PendingTransferNote = { grantId: string; requestId: number; txHash: string; amountMinor: number; currency: Currency }
+export type PendingTransferNote = {
+  grantId: string
+  requestId: number
+  txHash: string
+  amountMinor: number
+  currency: Currency
+  /** The grant's consume time (TC83b): a transfer in a block well before it is no match. */
+  consumedAt: Date
+}
 
 export type DecisionStoreOptions = {
   /** `refusals.log` (§9). Without it the refusal rows stay in SQLite only. */
@@ -659,13 +667,22 @@ export class DecisionStore {
       noted_at TEXT NOT NULL
     )`)
     // §9 TC83: the one thread line of a note is posted after the chain check; NULL means the check
-    // has not ended. A note made before this column already has its line.
+    // has not ended. A note made before this column already has its line. The column and the
+    // marks go in one transaction: a stop between them would leave an old note pending, and the
+    // next start would post a second line for its grant.
     const noteColumns = new Set(
       (this.#db.prepare('PRAGMA table_info(transfer_notes)').all() as { name: string }[]).map((column) => column.name),
     )
     if (!noteColumns.has('line_at')) {
-      this.#db.exec('ALTER TABLE transfer_notes ADD COLUMN line_at TEXT')
-      this.#db.exec('UPDATE transfer_notes SET line_at = noted_at')
+      this.#db.exec('BEGIN IMMEDIATE')
+      try {
+        this.#db.exec('ALTER TABLE transfer_notes ADD COLUMN line_at TEXT')
+        this.#db.exec('UPDATE transfer_notes SET line_at = noted_at')
+        this.#db.exec('COMMIT')
+      } catch (error) {
+        this.#db.exec('ROLLBACK')
+        throw error
+      }
     }
     // TC33: a `grant` line written before the grant_id column names its grant by hash only. Give it
     // the latest grant for that request and hash issued at or before the line, the grant the
@@ -1471,20 +1488,22 @@ export class DecisionStore {
   pendingTransferNotes(): PendingTransferNote[] {
     const rows = this.#db
       .prepare(
-        `SELECT n.grant_id, n.request_id, n.tx_hash, v.amount_minor, v.currency
+        `SELECT n.grant_id, n.request_id, n.tx_hash, v.amount_minor, v.currency, g.consumed_at
          FROM transfer_notes n
          JOIN grants g ON g.grant_id = n.grant_id
          JOIN request_versions v ON v.request_id = g.request_id AND v.version = g.version
          WHERE n.line_at IS NULL
          ORDER BY n.noted_at, n.grant_id`,
       )
-      .all() as { grant_id: string; request_id: number; tx_hash: string; amount_minor: number; currency: string }[]
+      .all() as { grant_id: string; request_id: number; tx_hash: string; amount_minor: number; currency: string; consumed_at: string | null }[]
     return rows.map((row) => ({
       grantId: row.grant_id,
       requestId: Number(row.request_id),
       txHash: row.tx_hash,
       amountMinor: Number(row.amount_minor),
       currency: toCurrency(row.currency),
+      // A noted grant is always consumed; a missing time reads as an invalid date and is not checked.
+      consumedAt: new Date(row.consumed_at ?? Number.NaN),
     }))
   }
 

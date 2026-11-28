@@ -93,7 +93,7 @@ export function createTransferChecks({
   const run = async (note: PendingTransferNote): Promise<void> => {
     let result: TransferCheckResult
     try {
-      result = await check({ txHash: note.txHash, amountMinor: note.amountMinor, currency: note.currency })
+      result = await check({ txHash: note.txHash, amountMinor: note.amountMinor, currency: note.currency, consumedAt: note.consumedAt })
     } catch {
       result = 'not_checked'
     }
