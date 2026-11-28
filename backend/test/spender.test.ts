@@ -311,3 +311,47 @@ test('§5 a bad or missing --terms exits non-zero and writes no receipt', async 
     assert.equal(existsSync(receipts), false)
   })
 })
+
+// ---------------------------------------------------------------- §6 the runner waits without a limit
+
+/** A fake gate: `pending` for the first `pendingAnswers` grant polls, then `granted`. */
+async function fakeGate(t: TestContext, pendingAnswers: number): Promise<string> {
+  let polls = 0
+  const server = createServer((_req, res) => {
+    res.setHeader('content-type', 'application/json')
+    polls += 1
+    if (polls <= pendingAnswers) {
+      res.statusCode = 202
+      res.end(JSON.stringify({ state: 'pending', request_id: 1 }))
+    } else {
+      res.statusCode = 200
+      res.end(JSON.stringify({ state: 'granted', request_id: 1, grant_id: GRANT_1 }))
+    }
+  })
+  server.listen(0)
+  await once(server, 'listening')
+  t.after(() => new Promise<void>((done) => server.close(() => done())))
+  const address = server.address()
+  assert.ok(address !== null && typeof address === 'object')
+  return `http://127.0.0.1:${address.port}`
+}
+
+test('§6 the stand-in runner waits past 60 polls until granted', async (t) => {
+  const receipts = join(mkdtempSync(join(tmpdir(), 'aoh-spender-wait-')), 'receipts.jsonl')
+  const base = await fakeGate(t, 70)
+  const receipt = await runGrant(1, TERMS_TEXT, { base, receipts, intervalMs: 1 })
+  assert.equal(receipt.state, 'granted')
+  assert.equal(lines(receipts).length, 1)
+})
+
+test('§6 the stand-in runner shows a poll counter', async (t) => {
+  const receipts = join(mkdtempSync(join(tmpdir(), 'aoh-spender-count-')), 'receipts.jsonl')
+  const base = await fakeGate(t, 3)
+  const run = await spender(['grant', '1', '--terms', TERMS_TEXT, '--base', base, '--receipts', receipts, '--interval-ms', '5'])
+  assert.equal(run.code, 0, run.stderr)
+  const output = run.stdout + run.stderr
+  assert.match(output, /waiting for approval #1 \(poll 1\)/)
+  assert.match(output, /waiting for approval #1 \(poll 3\)/)
+  assert.equal(lines(receipts).length, 1)
+  assert.equal((JSON.parse(run.stdout.trim().split('\n').at(-1) ?? '') as Receipt).state, 'granted')
+})

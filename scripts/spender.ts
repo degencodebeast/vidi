@@ -56,8 +56,10 @@ export type SpenderOptions = {
   receipts?: string
   /** Pause between grant polls, in milliseconds. */
   intervalMs?: number
-  /** Most grant polls before the spender gives up. */
+  /** Test option only. The stand-in runner waits without a limit (§6, freeze Q5), so the default is none. */
   maxPolls?: number
+  /** Called before each grant poll with its number, counting from 1. */
+  onPoll?: (poll: number) => void
 }
 
 type Answer = { status: number; state: string | null; body: Record<string, unknown> }
@@ -124,11 +126,12 @@ export function hashTerms(text: string): string {
 export async function runGrant(requestId: number, terms: string, options: SpenderOptions = {}): Promise<Receipt> {
   const { base, receipts } = resolve(options)
   const hash = hashTerms(terms)
-  const maxPolls = options.maxPolls ?? 60
+  const maxPolls = options.maxPolls ?? Number.POSITIVE_INFINITY
   const intervalMs = options.intervalMs ?? 1000
   let receipt: Receipt | null = null
   for (let poll = 0; poll < maxPolls; poll += 1) {
     if (poll > 0) await sleep(intervalMs)
+    options.onPoll?.(poll + 1)
     let answer: Answer
     try {
       answer = await readAnswer(await fetch(`${base}/api/requests/${requestId}/grant?terms_hash=${hash}`))
@@ -220,7 +223,14 @@ function isMain(): boolean {
 if (isMain()) {
   const [command, rawId, ...rest] = process.argv.slice(2)
   const id = Number(rawId)
-  const options: SpenderOptions = { base: flag(rest, '--base'), receipts: flag(rest, '--receipts') }
+  const intervalFlag = flag(rest, '--interval-ms')
+  const options: SpenderOptions = {
+    base: flag(rest, '--base'),
+    receipts: flag(rest, '--receipts'),
+    ...(intervalFlag === undefined ? {} : { intervalMs: Number(intervalFlag) }),
+    // The counter goes to stderr, so stdout stays one receipt line.
+    onPoll: (poll) => process.stderr.write(`waiting for approval #${id} (poll ${poll})\n`),
+  }
   const usage = 'usage: spender grant <id> --terms "<amount> <currency> to <payee>: <reason>" | spender consume <id> [--again]'
   if (!Number.isSafeInteger(id) || id < 1) {
     process.stderr.write(`${usage}\n`)
