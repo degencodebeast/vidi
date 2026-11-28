@@ -7,7 +7,7 @@ import { handleLensRequest } from '../../backend/src/lensRoutes.ts'
 import { createPairing } from '../../backend/src/pairing.ts'
 import { DecisionStore } from '../../backend/src/store.ts'
 import { termsHash, type Terms } from '../../backend/src/terms.ts'
-import { MENU_ITEMS, actionFor, drawnTarget, gestureOf, menuGesture, sendDecision, type Target } from '../src/input.ts'
+import { MENU_ITEMS, actionFor, drawnTarget, gestureOf, menuChoiceTarget, menuGesture, sendDecision, type Target } from '../src/input.ts'
 import { lensViewFrom, type LensState } from '../src/lensCopy.ts'
 import { authedFetch } from '../src/pairing.ts'
 
@@ -259,4 +259,33 @@ test('S4-03 the real route refuses a call with no device token', async () => {
   await withRealRoute(async ({ base, requestId }) => {
     assert.equal(await sendDecision({ backend: base, fetchFn: fetch, action: 'approve', target: { requestId, termsHash: termsHash(VENDOR) } }), 401)
   })
+})
+
+// A menu choice acts on the card the long press saw. `undefined`: no long press was seen, so the card drawn now.
+
+test('S4-07 a menu choice after a long press on a result screen sends nothing', () => {
+  // L3 or L4 drew no card at the long press (target null). A card is drawn under the menu by the choice.
+  const seen = null
+  const target = menuChoiceTarget(seen, T13)
+  assert.equal(target, null)
+  assert.deepEqual(actionFor({ kind: 'menu', itemID: MENU_ITEMS[0].itemID }, target), { kind: 'none' })
+  assert.deepEqual(actionFor({ kind: 'menu', itemID: MENU_ITEMS[1].itemID }, target), { kind: 'none' })
+})
+
+test('S4-07 a menu choice after a long press on the idle screen sends nothing when a card arrives', () => {
+  const idle = stateOf([])
+  const seen = drawnTarget(idle, 0)
+  assert.equal(seen, null)
+  const arrived = drawnTarget(stateOf([card(13, HASH_13)]), 0)
+  assert.deepEqual(arrived, T13)
+  assert.deepEqual(actionFor({ kind: 'menu', itemID: MENU_ITEMS[0].itemID }, menuChoiceTarget(seen, arrived)), { kind: 'none' })
+})
+
+test('S4-07 a menu choice after a long press acts on the card the long press saw, not the card drawn at the choice', () => {
+  assert.deepEqual(menuChoiceTarget(T12, T13), T12)
+})
+
+test('S4-07 with no long press seen, a menu choice acts on the card drawn now', () => {
+  assert.deepEqual(menuChoiceTarget(undefined, T13), T13)
+  assert.equal(menuChoiceTarget(undefined, null), null)
 })

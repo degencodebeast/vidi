@@ -65,6 +65,16 @@ export function actionFor(gesture: Gesture, target: Target | null): LensAction {
   }
 }
 
+/**
+ * The card a menu choice acts on. `seen` is what the long press saw: a target, `null` when it saw no
+ * card (a result screen, L0, L10, L11), or `undefined` when no long press was seen. After a long press the
+ * choice acts on `seen` only, so a card that draws under the open menu is never decided; with no long press
+ * it acts on the card drawn now.
+ */
+export function menuChoiceTarget(seen: Target | null | undefined, drawnNow: Target | null): Target | null {
+  return seen === undefined ? drawnNow : seen
+}
+
 export const menuGesture = (itemID: number): Gesture => ({ kind: 'menu', itemID })
 
 /** The part of an Even Hub event this reads, so a test can pass a plain object. */

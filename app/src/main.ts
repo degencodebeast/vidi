@@ -7,7 +7,7 @@ import {
   MenuContainerProperty,
   MenuItemProperty,
 } from '@evenrealities/even_hub_sdk'
-import { MENU_ITEMS, actionFor, drawnTarget, gestureOf, sendDecision, type Target } from './input.ts'
+import { MENU_ITEMS, actionFor, drawnTarget, gestureOf, menuChoiceTarget, sendDecision, type Target } from './input.ts'
 import { lensViewFrom, type LensState } from './lensCopy.ts'
 import { CONTAINERS, clampIndex, paneChanges, screenFor, type PaneKey, type Screen } from './screens.ts'
 import { PAIR_MESSAGES, authedFetch, codeFromSearch, loadToken, pairingPageNeeded, submitCode } from './pairing.ts'
@@ -60,7 +60,8 @@ let index = 0
 /** The card on the glasses right now. Set in `render` with the screen, so a gesture never reads a list that a refresh changed. */
 let drawn: Target | null = null
 /** The card the person was looking at when a long press opened the menu; the menu choice acts on it. */
-let menuTarget: Target | null = null
+let menuTarget: Target | null | undefined
+// `undefined`: no long press seen. `null`: the long press saw no card, so a menu choice sends nothing.
 
 /** Draws the current screen. Only the containers whose text or brightness changed are written (no flicker, no wasted Bluetooth writes). */
 function render(): void {
@@ -192,9 +193,9 @@ const unsubscribe = bridge.onEvenHubEvent(event => {
   const gesture = gestureOf(event)
   if (gesture === null) return
   // A menu choice acts on the card the long press opened it on; every other gesture on the card drawn now.
-  const target = gesture.kind === 'menu' ? (menuTarget ?? drawn) : drawn
+  const target = gesture.kind === 'menu' ? menuChoiceTarget(menuTarget, drawn) : drawn
   const action = actionFor(gesture, target)
-  if (gesture.kind !== 'long_press') menuTarget = null
+  if (gesture.kind !== 'long_press') menuTarget = undefined
   switch (action.kind) {
     case 'decide':
       // TC44: the approve window is cut, so a tap commits at once. No cancel, no window.
