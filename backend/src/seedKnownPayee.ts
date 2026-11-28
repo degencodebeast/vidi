@@ -102,6 +102,7 @@ export type SeedArgs = { dbPath: string | undefined; chatIdText: string | undefi
  */
 export function parseSeedArgs(argv: readonly string[]): SeedArgs | null {
   const positional: string[] = []
+  const seen = new Set<string>()
   let payee = 'Test Vendor A'
   let amountMinor = 2_400_000_000
   for (let i = 0; i < argv.length; i += 1) {
@@ -112,12 +113,14 @@ export function parseSeedArgs(argv: readonly string[]): SeedArgs | null {
       continue
     }
     const value = argv[i + 1]
-    if (value === undefined) return null
+    if (value === undefined || value.startsWith('--') || seen.has(arg)) return null
+    seen.add(arg)
     i += 1
     if (arg === '--payee') {
       // The same payee rule as a request: no control or bidi character, one line, at most 40 characters.
       const plain = plainOneLine(value, 'payee')
-      if (plain === null) return null
+      // A request payee never holds a colon (it ends the payee in /request), so a seeded one would never match.
+      if (plain === null || plain.includes(':')) return null
       payee = plain
     } else {
       const parsed = parseAmount({ text: value, currency: 'USDC' })
