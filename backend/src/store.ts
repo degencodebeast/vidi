@@ -412,12 +412,23 @@ function toDecisionSource(source: RefusalSource): DecisionSource {
 
 /**
  * A consume the reducer answers from a final record carries no code, but §12 W4 still requires its
- * own refusal row and §9 line. Only the codes §9 defines are mapped; the other consume answers
- * (`voided_after_edit`, `held_after_approval`, `refused`, `approving`, `held`, `unknown`,
- * `bad_request`) have no refusal code, so they stay state-only.
+ * own refusal row and §9 line. Only the four codes §9 defines for consume are mapped; the other
+ * consume answers (`refused`, `approving`, `held`, `unknown`, `bad_request`) have no refusal code,
+ * so they stay state-only (TC21).
  */
 function consumeRefusalCode(state: OutcomeState): RefusalCode | null {
-  return state === 'already_consumed' ? 'ALREADY_CONSUMED' : state === 'stale_terms' ? 'STALE_TERMS' : null
+  switch (state) {
+    case 'already_consumed':
+      return 'ALREADY_CONSUMED'
+    case 'stale_terms':
+      return 'STALE_TERMS'
+    case 'voided_after_edit':
+      return 'VOIDED_AFTER_EDIT'
+    case 'held_after_approval':
+      return 'HELD_AFTER_APPROVAL'
+    default:
+      return null
+  }
 }
 
 function isFinalState(state: string): boolean {
@@ -510,6 +521,10 @@ export class DecisionStore {
     if (!pairColumns.has('wrong_attempts')) {
       this.#db.exec('ALTER TABLE pair_codes ADD COLUMN wrong_attempts INTEGER NOT NULL DEFAULT 0')
     }
+    const refusalColumns = new Set(
+      (this.#db.prepare('PRAGMA table_info(refusals)').all() as { name: string }[]).map((column) => column.name),
+    )
+    if (!refusalColumns.has('terms_hash')) this.#db.exec('ALTER TABLE refusals ADD COLUMN terms_hash TEXT')
     // Every sent copy of a request card (§7 S7-05): a resent card has more than one message id,
     // and a reply to any copy holds that card. The latest row is the copy that card edits target.
     this.#db.exec(`
@@ -714,13 +729,52 @@ export class DecisionStore {
     }
   }
 
-  #recordRefusal(input: RefusalLogInput, enqueue: (item: OutboxEnqueue) => number): void {
+  #recordRefusal(
+    input: RefusalLogInput,
+    enqueue: (item: OutboxEnqueue) => number,
+    termsHash: string | null = null,
+  ): void {
     const record = refusalRecord(input)
     const { lastInsertRowid } = this.#db
-      .prepare('INSERT INTO refusals (at, code, http_status, request_id, actor, source) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(record.at, record.code, record.http_status, record.request_id ?? null, record.actor, record.source)
+      .prepare(
+        'INSERT INTO refusals (at, code, http_status, request_id, actor, source, terms_hash) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      )
+      .run(record.at, record.code, record.http_status, record.request_id ?? null, record.actor, record.source, termsHash)
     // §9: the line carries the row id and is written through the outbox in this transaction.
     enqueue({ kind: 'refusal_log', record: { id: Number(lastInsertRowid), ...record } })
+  }
+
+  /**
+   * §5 TC21: `GET /grant` writes one line per (`request_id`, `terms_hash`, code), source `grant`.
+   * A repeat poll with the same three values writes nothing, so a 20-second long poll loop cannot
+   * flood the log. The line is written in the same transaction that also records its own row.
+   */
+  recordGrantRefusal({
+    requestId,
+    termsHash,
+    code,
+    at,
+    actor,
+  }: {
+    requestId: number
+    termsHash: string
+    code: 'ALREADY_CONSUMED' | 'STALE_TERMS' | 'VOIDED_AFTER_EDIT' | 'HELD_AFTER_APPROVAL'
+    at: Date
+    actor: string
+  }): void {
+    this.#transaction(at, (enqueue) => {
+      const seen = this.#db
+        .prepare(
+          "SELECT 1 AS present FROM refusals WHERE request_id = ? AND terms_hash = ? AND code = ? AND source = 'grant' LIMIT 1",
+        )
+        .get(requestId, termsHash, code)
+      if (seen !== undefined) return
+      this.#recordRefusal(
+        { at: at.toISOString(), code, request_id: requestId, actor, source: 'grant' },
+        enqueue,
+        termsHash,
+      )
+    })
   }
 
   #decide(
