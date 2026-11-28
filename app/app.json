@@ -8,6 +8,10 @@
   "entrypoint": "index.html",
   "permissions": [
     {
+      "name": "g2-microphone",
+      "desc": "Listens for the word hold on a request screen, to hold a payment by voice."
+    },
+    {
       "name": "network",
       "desc": "Reads pending spend requests from the GlanceGate backend.",
       "whitelist": ["http://localhost:8787"]
