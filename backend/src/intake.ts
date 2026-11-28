@@ -53,7 +53,7 @@ export function createIntake({
   }
 
   async function claim(updateId: number): Promise<boolean> {
-    return store.claimUpdate(updateId)
+    return store.claimUpdate(updateId).claimed
   }
 
   async function refuse(
@@ -64,6 +64,7 @@ export function createIntake({
   ): Promise<IntakeOutcome> {
     const from = message.from
     if (from === undefined) return DUPLICATE
+    if (!(await claim(updateId))) return DUPLICATE
     const result = store.create({
       chatId,
       requester: String(from.id),
@@ -76,7 +77,6 @@ export function createIntake({
       refusal: code,
       actor: String(from.id),
       source: 'telegram',
-      updateId,
     })
     if (result.state === 'duplicate') return DUPLICATE
     await telegram.sendMessage({ chatId, text, replyToMessageId: message.message_id })
@@ -165,6 +165,7 @@ export function createIntake({
             }),
           )
         }
+        if (!(await claim(updateId))) return DUPLICATE
         const result = store.create({
           chatId,
           requester: String(from.id),
@@ -176,7 +177,6 @@ export function createIntake({
           valid: true,
           actor: String(from.id),
           source: 'telegram',
-          updateId,
         })
         if (result.state === 'duplicate') {
           // K10: if the first card send threw, the request exists with no card id; the redelivered

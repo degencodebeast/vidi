@@ -254,7 +254,7 @@ function approveRow(gate: Gate, event: ApproveEvent): { gate: Gate; outcome: Out
     startedAt: event.at,
   }
   return {
-    gate: { ...gate, state: 'approving', liveAttempt },
+    gate: { ...gate, state: 'approving', liveAttempt, whyAsked: false },
     outcome: { status: 200, state: 'approving', code: null, applied: true },
   }
 }
@@ -273,17 +273,17 @@ function holdRow(gate: Gate, event: HoldEvent): { gate: Gate; outcome: Outcome }
   switch (gate.state) {
     case 'pending':
       return {
-        gate: { ...gate, state: 'held' },
+        gate: { ...gate, state: 'held', whyAsked: false },
         outcome: { status: 200, state: 'held', code: null, applied: true },
       }
     case 'approving':
       return {
-        gate: { ...gate, state: 'held', liveAttempt: null },
+        gate: { ...gate, state: 'held', liveAttempt: null, whyAsked: false },
         outcome: { status: 200, state: 'held', code: null, applied: true },
       }
     case 'approved':
       return {
-        gate: { ...gate, state: 'held', grants: endActiveGrant(gate, 'revoked', event.at) },
+        gate: { ...gate, state: 'held', grants: endActiveGrant(gate, 'revoked', event.at), whyAsked: false },
         outcome: { status: 200, state: 'held', code: null, applied: true },
       }
     case 'held':

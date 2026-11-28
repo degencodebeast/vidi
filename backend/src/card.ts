@@ -365,12 +365,12 @@ export function createCardService({
       const target = parseHoldIdForm(command.body)
       if (target === null) {
         const now = new Date(message.date * 1000)
+        if (updateId !== undefined && !store.claimUpdate(updateId).claimed) return { kind: 'duplicate', action: 'hold' }
         store.recordCommandRefusal({
           at: now,
           code: 'BAD_FORMAT',
           actor: String(message.from.id),
           source: 'telegram',
-          ...(updateId === undefined ? {} : { updateId }),
         })
         await replyInThread({
           chatId: message.chat.id,
@@ -385,6 +385,7 @@ export function createCardService({
 
     const actorName = displayName(message.from)
     const now = new Date(message.date * 1000)
+    if (updateId !== undefined && !store.claimUpdate(updateId).claimed) return { kind: 'duplicate', action: 'hold' }
     const result = store.hold({
       requestId,
       approver: approvers.includes(message.from.id),
@@ -392,7 +393,6 @@ export function createCardService({
       actorName,
       source: 'telegram',
       now,
-      ...(updateId === undefined ? {} : { updateId }),
     })
     const request = store.get(requestId)
     return finishHold({
@@ -441,7 +441,8 @@ export function createCardService({
     }
     if (callback.action === 'hold') {
       // S7-06: the hold claims its update inside the store's own transaction.
-      const result = store.hold({ ...common, actorName, ...(updateId === undefined ? {} : { updateId }) })
+      if (updateId !== undefined && !store.claimUpdate(updateId).claimed) return { kind: 'duplicate', action: 'hold' }
+      const result = store.hold({ ...common, actorName })
       return finishHold({
         result,
         requestId: callback.requestId,
@@ -452,7 +453,7 @@ export function createCardService({
         now,
       })
     }
-    if (updateId !== undefined && !store.claimUpdate(updateId)) {
+    if (updateId !== undefined && !store.claimUpdate(updateId).claimed) {
       return { kind: 'duplicate', action: 'why' }
     }
     const result = store.why(common)
