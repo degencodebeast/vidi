@@ -12,6 +12,8 @@ if (approverUserId === undefined) throw new Error('missing setting TELEGRAM_APPR
 // One store, one writer (§12 W1): intake, pairing, the lens and the card all use the decision module.
 const decisionStore = new DecisionStore(config.dbPath, {
   refusalsPath: process.env.AOH_REFUSALS_LOG?.trim() || 'refusals.log',
+  // The lens share divides by the demo cap, the same cap the gate uses.
+  capMinor: config.capMinor,
 })
 const pairing = createPairing({ store: decisionStore, approver: String(approverUserId) })
 const telegram = new TelegramClient(config.botToken)

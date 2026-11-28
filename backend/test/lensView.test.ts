@@ -651,3 +651,16 @@ test('§10 an agent with an all-digit name shows its name', () => {
   assert.equal(fromLine(store, id), '007')
   store.close()
 })
+
+test('lens share uses the demo cap: 12 USDC at a cap of 50 shows 24% of cap', () => {
+  const store = new DecisionStore(':memory:', { capMinor: { USDC: 50_000_000, USD: 100 } })
+  create(store, { terms: { ...VENDOR_A, amountMinor: 12_000_000 } })
+  const view = buildLensView({ store, paired: true, now: at(1) })
+  assert.equal(view.paired, true)
+  if (!view.paired) return
+  assert.equal(view.cards[0]?.cap_share_pct, 24)
+  const frozen = new DecisionStore(':memory:')
+  create(frozen, { terms: { ...VENDOR_A, amountMinor: 12_000_000 } })
+  const frozenView = buildLensView({ store: frozen, paired: true, now: at(1) })
+  assert.equal(frozenView.paired && frozenView.cards[0]?.cap_share_pct, 0)
+})

@@ -9,7 +9,7 @@ import { capSharePct, trustBadges } from '../src/badges.ts'
 import { CURRENCY_CAPS_MINOR, type Currency } from '../src/contract.ts'
 import { createSchema } from '../src/schema.ts'
 import { DecisionStore } from '../src/store.ts'
-import { SEED_REQUESTER, SEED_TEST_LABEL, seedKnownPayee } from '../src/seedKnownPayee.ts'
+import { SEED_REQUESTER, SEED_TEST_LABEL, parseSeedArgs, seedKnownPayee } from '../src/seedKnownPayee.ts'
 import { termsHash } from '../src/terms.ts'
 
 const CHAT = -100
@@ -253,6 +253,35 @@ test('§10 seed: labelled history makes the next request #12 a known payee with 
   assert.deepEqual(again, { requestId: first.requestId, created: false, requestKey: first.requestKey, labelled: SEED_TEST_LABEL })
   const count = reader.prepare('SELECT COUNT(*) AS n FROM requests').get() as { n: number }
   assert.equal(Number(count.n), 2)
+  close()
+})
+
+test('seed known payee with a chosen payee and amount keeps next request 12', () => {
+  assert.deepEqual(parseSeedArgs(['db.sqlite', '-100']), { dbPath: 'db.sqlite', chatIdText: '-100', payee: 'Test Vendor A', amountMinor: 2_400_000_000 })
+  const args = parseSeedArgs(['db.sqlite', '-100', '--payee', 'Northwind Hosting', '--amount', '24'])
+  assert.ok(args)
+  assert.equal(args.payee, 'Northwind Hosting')
+  assert.equal(args.amountMinor, 24_000_000)
+  assert.equal(parseSeedArgs(['--payee', 'Northwind Hosting', '--amount', '24', 'db.sqlite', '-100'])?.dbPath, 'db.sqlite')
+  for (const bad of [['d', '-1', '--amount', '0'], ['d', '-1', '--amount', 'x'], ['d', '-1', '--payee'], ['d', '-1', '--payee', ' '], ['d', '-1', '--other', 'v']]) {
+    assert.equal(parseSeedArgs(bad), null, bad.join(' '))
+  }
+  for (const bad of [['d', '-1', '--payee', '--amount', '5'], ['d', '-1', '--payee', 'A', '--payee', 'B'], ['d', '-1', '--amount', '5', '--amount', '6'], ['d', '-1', '--amount', '--payee', 'A']]) {
+    assert.equal(parseSeedArgs(bad), null, bad.join(' '))
+  }
+  const unsafe = ['Acme: Inc', 'Bad\u0007Name', 'Line\nBreak', 'Bidi\u202Ename', 'N'.repeat(41)]
+  for (const payee of unsafe) assert.equal(parseSeedArgs(['d', '-1', '--payee', payee]), null, JSON.stringify(payee))
+  assert.equal(parseSeedArgs(['d', '-1', '--payee', 'N'.repeat(40)])?.payee, 'N'.repeat(40))
+  assert.equal(parseSeedArgs(['d', '-1', '--amount', '10000'])?.amountMinor, 10_000_000_000)
+  assert.equal(parseSeedArgs(['d', '-1', '--amount', '10000.000001']), null, 'above the USDC cap')
+  const { store, reader, close } = seedFixture()
+  const seeded = seedKnownPayee(store, { chatId: CHAT, payee: args.payee, amountMinor: args.amountMinor, currency: 'USDC', nextRequestId: 12, now: new Date(AT) })
+  assert.ok(seeded.requestId < 12)
+  const subject = liveRequest(store, { payee: 'Northwind Hosting', amountMinor: 12_000_000 })
+  assert.equal(subject, 12, 'the next live request is #12')
+  const badges = badgesFor(reader, subject)
+  assert.equal(badges.payee_status, 'known')
+  assert.equal(badges.payee_last_amount_display, '24 USDC')
   close()
 })
 

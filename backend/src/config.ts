@@ -1,4 +1,4 @@
-import type { Currency } from './money.ts'
+import { parseAmount, type Currency } from './money.ts'
 import { SPEECH_ENGINES, type SpeechEngine } from './stt.ts'
 
 export type Config = {
@@ -47,6 +47,21 @@ function speechEngine(text: string): SpeechEngine {
   return engine
 }
 
+/** The frozen USDC cap, section 1: 10,000 USDC in minor units. A demo setting may only lower it. */
+const FROZEN_USDC_CAP_MINOR = 10_000_000_000
+
+/** `AOH_CAP_USDC` may lower the USDC cap for a demo. Any other value refuses to start. */
+function usdcCap(env: NodeJS.ProcessEnv): number {
+  const text = env.AOH_CAP_USDC
+  if (text === undefined) return FROZEN_USDC_CAP_MINOR
+  // The same amount parser as requests: integer math, at most 6 decimals, above zero.
+  const parsed = parseAmount({ text, currency: 'USDC' })
+  if (!parsed.ok || parsed.minor > FROZEN_USDC_CAP_MINOR) {
+    throw new Error('setting AOH_CAP_USDC must be a USDC amount above 0 and at most 10000, with up to 6 decimals')
+  }
+  return parsed.minor
+}
+
 function integer(text: string, name: string): number {
   if (!/^-?\d+$/.test(text)) throw new Error(`setting ${name} is not an integer`)
   return Number(text)
@@ -59,8 +74,8 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     groupChatId: integer(required(env, 'TELEGRAM_GROUP_CHAT_ID'), 'TELEGRAM_GROUP_CHAT_ID'),
     approverUserIds: [integer(required(env, 'TELEGRAM_APPROVER_USER_ID'), 'TELEGRAM_APPROVER_USER_ID')],
     requesterUserIds: [integer(required(env, 'TELEGRAM_TEST_TEAMMATE_USER_ID'), 'TELEGRAM_TEST_TEAMMATE_USER_ID')],
-    // Frozen fields, section 1: 10,000 USDC and USD 1.00 per request.
-    capMinor: { USDC: 10_000_000_000, USD: 100 } satisfies Record<Currency, number>,
+    // Frozen fields, section 1: 10,000 USDC and USD 1.00 per request; only the USDC cap may be lowered.
+    capMinor: { USDC: usdcCap(env), USD: 100 } satisfies Record<Currency, number>,
     port: integer(env.AOH_PORT?.trim() || '8787', 'AOH_PORT'),
     dbPath: env.AOH_DB_PATH?.trim() || 'data/approve-or-hold.sqlite',
     speechEngine: speechEngine(env.AOH_SPEECH_ENGINE?.trim() || 'parakeet'),

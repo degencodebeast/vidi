@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto'
-import type { Currency } from './contract.ts'
+import { CURRENCY_CAPS_MINOR, type Currency } from './contract.ts'
+import { parseAmount } from './money.ts'
+import { plainOneLine } from './plainText.ts'
 import type { DecisionStore } from './store.ts'
 import { canonicalPayee, termsHash } from './terms.ts'
 
@@ -90,4 +92,41 @@ export function seedKnownPayee(store: DecisionStore, input: SeedKnownPayeeInput)
   const consumed = store.consume({ ...common, requestId, grantId, termsHash: hash, receiptRef: SEED_REQUESTER, source: 'consume' })
   if (consumed.state !== 'consumed') throw new Error(`seed consume ended in ${consumed.state}`)
   return { requestId, created: true, requestKey, labelled: SEED_TEST_LABEL }
+}
+
+export type SeedArgs = { dbPath: string | undefined; chatIdText: string | undefined; payee: string; amountMinor: number }
+
+/**
+ * Reads `[db-path] [group-chat-id] [--payee NAME] [--amount USDC]` in any order. Without the flags the
+ * defaults are the old ones. Returns null for an unknown flag, a missing value or a bad amount.
+ */
+export function parseSeedArgs(argv: readonly string[]): SeedArgs | null {
+  const positional: string[] = []
+  const seen = new Set<string>()
+  let payee = 'Test Vendor A'
+  let amountMinor = 2_400_000_000
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i] as string
+    if (arg !== '--payee' && arg !== '--amount') {
+      if (arg.startsWith('--')) return null
+      positional.push(arg)
+      continue
+    }
+    const value = argv[i + 1]
+    if (value === undefined || value.startsWith('--') || seen.has(arg)) return null
+    seen.add(arg)
+    i += 1
+    if (arg === '--payee') {
+      // The same payee rule as a request: no control or bidi character, one line, at most 40 characters.
+      const plain = plainOneLine(value, 'payee')
+      // A request payee never holds a colon (it ends the payee in /request), so a seeded one would never match.
+      if (plain === null || plain.includes(':')) return null
+      payee = plain
+    } else {
+      const parsed = parseAmount({ text: value, currency: 'USDC' })
+      if (!parsed.ok || parsed.minor > CURRENCY_CAPS_MINOR.USDC) return null
+      amountMinor = parsed.minor
+    }
+  }
+  return { dbPath: positional[0]?.trim() || undefined, chatIdText: positional[1]?.trim() || undefined, payee, amountMinor }
 }

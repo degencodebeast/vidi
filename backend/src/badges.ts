@@ -26,8 +26,16 @@ type HistoryRow = {
 }
 
 /** `round(100 * amount_minor / cap_minor)`, using the per-request cap for the currency (section 1). */
-export function capSharePct({ amountMinor, currency }: { amountMinor: number; currency: Currency }): number {
-  return Math.round((100 * amountMinor) / CURRENCY_CAPS_MINOR[currency])
+export function capSharePct({
+  amountMinor,
+  currency,
+  capMinor = CURRENCY_CAPS_MINOR,
+}: {
+  amountMinor: number
+  currency: Currency
+  capMinor?: Record<Currency, number>
+}): number {
+  return Math.round((100 * amountMinor) / capMinor[currency])
 }
 
 /**
@@ -38,7 +46,7 @@ export function capSharePct({ amountMinor, currency }: { amountMinor: number; cu
  * never from the request's current terms, which may be an unapproved amend. Requests marked
  * approved/consumed without a grant row (legacy or seeded rows) fall back to their current terms.
  */
-export function trustBadges(db: DatabaseSync, request: BadgeRequest): TrustBadges {
+export function trustBadges(db: DatabaseSync, request: BadgeRequest, capMinor: Record<Currency, number> = CURRENCY_CAPS_MINOR): TrustBadges {
   const rows = db
     .prepare(
       `SELECT r.id AS request_id, g.version AS version, rv.payee, rv.amount_minor, rv.currency
@@ -60,6 +68,6 @@ export function trustBadges(db: DatabaseSync, request: BadgeRequest): TrustBadge
   return {
     payee_status: latest ? 'known' : 'new',
     ...(latest ? { payee_last_amount_display: formatAmount({ minor: latest.amount_minor, currency: latest.currency }) } : {}),
-    cap_share_pct: capSharePct({ amountMinor: request.amount_minor, currency: request.currency }),
+    cap_share_pct: capSharePct({ amountMinor: request.amount_minor, currency: request.currency, capMinor }),
   }
 }
