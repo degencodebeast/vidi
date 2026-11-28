@@ -30,7 +30,8 @@ const config = loadConfig({
 })
 
 const terms: Terms = { amountMinor: 7_800_000_000, currency: 'USDC', payee: 'Test Vendor A', reason: 'Q4 hosting' }
-const OLD_TERMS_ID = termsHash(terms).slice(0, 4)
+const NEW_TERMS_ID = termsHash({ ...terms, amountMinor: 8_100_000_000 }).slice(0, 4)
+const OVER_CAP_TERMS_ID = termsHash({ ...terms, amountMinor: 20_000_000_000 }).slice(0, 4)
 
 type Sent = { chatId: number; text: string; replyToMessageId?: number }
 
@@ -113,7 +114,7 @@ test('S4-17 an amend that voids posts one VOIDED thread line', async () => {
   assert.deepEqual(h.sent.slice(before), [
     {
       chatId: GROUP,
-      text: `VOIDED by M (test teammate) ${hhmm(T3)}, terms #${OLD_TERMS_ID}, grant 3f9a`,
+      text: `VOIDED by amend ${hhmm(T3)}, terms #${NEW_TERMS_ID}`,
       replyToMessageId: cardMessageId,
     },
   ])
@@ -131,7 +132,7 @@ test('S4-17 an amend over the cap after approval posts the VOIDED line before th
   assert.deepEqual(
     h.sent.slice(before).map((row) => row.text),
     [
-      `VOIDED by M (test teammate) ${hhmm(T3)}, terms #${OLD_TERMS_ID}, grant 3f9a`,
+      `VOIDED by amend ${hhmm(T3)}, terms #${OVER_CAP_TERMS_ID}`,
       'Refused: 20,000 USDC is over the cap of 10,000 USDC.',
     ],
   )

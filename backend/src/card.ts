@@ -332,11 +332,12 @@ export function auditLine({
   name: string
   at: string
   termsHash: string
-  grantId: string
+  grantId?: string
   receiptRef?: string
 }): string {
   const receipt = receiptRef === undefined ? '' : `, receipt ${shownPlain(receiptRef)}`
-  return `${state} by ${shownPlain(name)} ${clock(at)}, terms #${termsId(termsHash)}, grant ${grantId.slice(0, 4)}${receipt}`
+  const grant = grantId === undefined ? '' : `, grant ${grantId.slice(0, 4)}`
+  return `${state} by ${shownPlain(name)} ${clock(at)}, terms #${termsId(termsHash)}${grant}${receipt}`
 }
 
 export function createCardService({
