@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 // The one-command check: `bash scripts/replay.sh` runs the backend with the fake Telegram port and
@@ -10,6 +11,8 @@ const ROOT = fileURLToPath(new URL('../..', import.meta.url))
 
 const ROWS = [
   'S4-03',
+  'S4-18',
+  'S4-24',
   ...Array.from({ length: 10 }, (_, i) => `S5-${String(i + 1).padStart(2, '0')}`),
   ...Array.from({ length: 10 }, (_, i) => `S5a-${String(i + 1).padStart(2, '0')}`),
   // §9: every refusal code the core can produce today. BAD_SIGNATURE and DUPLICATE_REQUEST_KEY need
@@ -60,6 +63,15 @@ test('replay.sh exits 0 and prints no FAIL line', async () => {
   const { code, stdout, stderr } = await run
   assert.equal(code, 0, `exit ${code}\n${stdout}\n${stderr}`)
   assert.doesNotMatch(stdout, /^FAIL /m)
+})
+
+test('a passing replay deletes its temp folder and prints no path', async () => {
+  const { code, stdout, stderr } = await run
+  assert.equal(code, 0)
+  const dir = /^replay: temp folder (.+)$/m.exec(stderr)?.[1]
+  assert.ok(dir !== undefined, 'the replay did not name its temp folder')
+  assert.equal(existsSync(dir), false, `${dir} is still there`)
+  assert.equal(stdout.includes(dir), false)
 })
 
 for (const row of ROWS) {
