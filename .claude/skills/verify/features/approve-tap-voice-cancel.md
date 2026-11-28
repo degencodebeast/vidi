@@ -20,6 +20,7 @@ Only the paired lens approves. A tap approves the card drawn, with its terms has
 - Tap, live: `evidence/live/lens-card-12.png`, then `evidence/live/lens-approved-12.png`.
 - Tap, live, with the spender waiting: `evidence/grant-and-consume/lens-card-2.png`, then `evidence/grant-and-consume/lens-approved-2.png`, with `evidence/grant-and-consume/spender-grant.txt`.
 - Voice approve decides nothing: `evidence/voice/lens-before-approve.png`, then `evidence/voice/lens-after-approve.png` (byte-equal frames).
+- Only the lens approve creates a grant: `backend/test/grantOrigin.test.ts`: `no route except the lens approve creates a grant` (every other write route runs first and the grants table stays empty).
 - Cancel window and cancel by swipe: none yet. The lens sends no cancel and the approve commits at once.
 - App test: `app/test/input.test.ts`: `S4-03 one tap sends one approve call with the device token, no window and no cancel`
 - App test: `app/test/input.test.ts`: `S4-05 the lens has no cancel path: a swipe only moves through the cards (window is always null)`

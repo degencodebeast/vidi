@@ -148,7 +148,7 @@ test('L11 backend down: no stale request stays on the screen', () => {
   const shown = screenFor(stateOf(body([card()])), 0)
   assert.match(shown.body.text, /7,800 USDC/)
   const s = screenFor({ kind: 'down' }, 0)
-  assert.deepEqual(lines(s.body.text), ['Cannot reach the backend.', 'Nothing was decided.'])
+  assert.deepEqual(lines(s.body.text), ['Cannot reach the backend.'])
   assert.equal(s.body.color, 4)
   assert.equal(s.banner.text, '')
   assert.equal(s.status.text, '')
@@ -210,4 +210,9 @@ test('spec Lens app: no screen shows a hash, a URL or a terms id', () => {
     const all = [s.banner.text, s.body.text, s.status.text, s.help.text].join('\n')
     assert.doesNotMatch(all, /[0-9a-f]{16}|https?:|terms/i)
   }
+})
+
+test('approve failed screen names the request id', () => {
+  const s = screenFor(stateOf(body([card({ id: 12 }), card({ id: 13 })], { last_event: { kind: 'approve_failed', request_id: 13 } })), 0)
+  assert.equal(s.body.text, '#13 not approved. Try again.')
 })

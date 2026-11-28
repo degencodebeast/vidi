@@ -139,7 +139,8 @@ export function lensViewFrom(body: unknown): LensAnswer | null {
 
 export const L0_BANNER = 'GLANCEGATE             test data'
 export const L10_TEXT = 'Not paired.\nSend /pair to the bot, then\nenter the code on the phone page.'
-export const L11_TEXT = 'Cannot reach the backend.\nNothing was decided.'
+/** L11 says only what is always true: a read can fail after a decision got its answer. */
+export const L11_TEXT = 'Cannot reach the backend.'
 export const CARD_HELP = 'tap approve . swipe next . say "hold"'
 
 /** Banner of a card: the trust badge, then the cap share on the left and the place in the queue on the right. */
@@ -164,7 +165,8 @@ export function lastLineText(last: LensLastDecision | null): string {
 }
 
 export const RESULT_HELP = 'tap approve . say "hold"'
-export const APPROVE_FAILED_TEXT = 'Not approved. Try again.'
+/** approve_failed: names the request, so a failure on one request never reads as about another. */
+export const approveFailedText = (requestId: number): string => `#${requestId} not approved. Try again.`
 
 /** L8: the help line under a heard word that decided nothing. */
 export const L8_HELP = 'Say it again, or tap.'
@@ -263,9 +265,6 @@ export function whyBodyText(card: LensCard): string {
 }
 
 export const whyBannerText = (card: LensCard): string => `#${card.id} Why? asked in the thread.`
-
-/** A read failed while an approve call is open: the approve may still land, so the lens does not say "Nothing was decided.". */
-export const CANNOT_REACH_TEXT = 'Cannot reach the backend.'
 
 /** TC58: an approve got no answer in 10 s. The backend may have stored it, so the lens never says "Nothing was decided." and sends no second approve. */
 export const UNKNOWN_APPROVE_TEXT = 'Cannot reach the backend.\nResult unknown. Check the card in Telegram.'

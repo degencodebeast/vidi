@@ -15,6 +15,8 @@ The lens screens, each named by its code. Lens copy is checked as unit tests on 
 - L6 refused: unit tests on the lens copy, `app/test/resultScreens.test.ts`, named `L6 <CODE> ...`.
 - L10 not paired: unit test on the lens copy, `app/test/screens.test.ts`: `L10 not paired: the lens shows how to pair and draws no card`
 - L11 backend down: unit test on the lens copy, `app/test/screens.test.ts`: `L11 backend down: no stale request stays on the screen`
+- L11 reads only `Cannot reach the backend.`, also after a decision got its answer: `app/test/lensLoop.test.ts`: `lens read lost after a decision does not say nothing was decided`
+- approve failed names the request: `app/test/screens.test.ts`: `approve failed screen names the request id`; the backend sets it only while the request is still pending with no live grant: `backend/test/approveFailedSignal.test.ts`: `failed duplicate approve does not show not approved while a grant is live`
 
 ## Evidence
 
