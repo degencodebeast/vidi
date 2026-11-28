@@ -76,14 +76,17 @@ export function menuChoiceTarget(seen: Target | null | undefined, drawnNow: Targ
 }
 
 /**
- * One gesture: the action, and the stored long-press target after it. A tap and a swipe always work and
- * leave the stored target alone (the firmware may close the menu with no event). A long press stores the
- * card drawn (overwriting an old one), and only a menu choice clears it.
+ * While a long-press target is stored (`!== undefined`) the menu is open: tap and swipe do nothing, so
+ * neither approves nor moves the card under the menu. A menu choice, a new long press and a double press go through.
  */
-export function gestureStep(menuTarget: Target | null | undefined, gesture: Gesture, drawnNow: Target | null): { action: LensAction; menuTarget: Target | null | undefined } {
-  const target = gesture.kind === 'menu' ? menuChoiceTarget(menuTarget, drawnNow) : drawnNow
-  const next = gesture.kind === 'long_press' ? drawnNow : gesture.kind === 'menu' ? undefined : menuTarget
-  return { action: actionFor(gesture, target), menuTarget: next }
+export function menuBlocks(gesture: Gesture, menuTarget: Target | null | undefined): boolean {
+  return menuTarget !== undefined && (gesture.kind === 'tap' || gesture.kind === 'swipe')
+}
+
+/** The stored menu target after a gesture: a long press stores the card drawn, a menu choice clears it, the rest leave it. */
+export function menuTargetAfter(menuTarget: Target | null | undefined, gesture: Gesture, drawnNow: Target | null): Target | null | undefined {
+  if (gesture.kind === 'long_press') return drawnNow
+  return gesture.kind === 'menu' ? undefined : menuTarget
 }
 
 export const menuGesture = (itemID: number): Gesture => ({ kind: 'menu', itemID })
