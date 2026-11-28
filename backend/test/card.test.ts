@@ -520,6 +520,34 @@ test('S7-05 reply to a non-card with "/hold" is BAD_FORMAT', async () => {
   store.close()
 })
 
+test('S7-05 a reply /hold to a card copy with no reply_markup and an unknown message id uses the id form', async () => {
+  const h = open()
+  const { store, tg } = h
+  await createRequest(h, 10)
+  await createRequest(h, 11)
+  const unknownBotCopy = (text: string, messageId: number): TgUpdate => {
+    const update = groupMessage({ fromId: APPROVER, text, messageId, replyToMessageId: 500, at: T1 })
+    const replied = update.message?.reply_to_message
+    assert.ok(replied !== undefined)
+    replied.from = { id: 999, is_bot: true, first_name: 'Approve or hold', username: config.botUsername }
+    assert.equal(replied.reply_markup, undefined)
+    return update
+  }
+
+  const held = await h.deliver(unknownBotCopy('/hold 2 x', 12))
+  assert.deepEqual(held, { kind: 'card', action: 'hold', result: 'applied' })
+  assert.equal(store.get(2)?.state, 'held')
+  assert.equal(store.get(1)?.state, 'pending')
+  assert.equal(tg.sent.at(-1)?.text, 'HELD #2 Test Vendor A: x')
+
+  const bare = await h.deliver(unknownBotCopy('/hold', 13))
+  assert.deepEqual(bare, { kind: 'card', action: 'hold', result: 'refused' })
+  assert.equal(store.get(1)?.state, 'pending')
+  assert.match(tg.sent.at(-1)?.text ?? '', /BAD_FORMAT/)
+  assert.equal(store.refusals().at(-1)?.code, 'BAD_FORMAT')
+  store.close()
+})
+
 test('S7-05 /hold@botname works', async () => {
   const h = open()
   const { store } = h
