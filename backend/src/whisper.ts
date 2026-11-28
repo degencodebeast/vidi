@@ -2,6 +2,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import {
   type Clock,
+  type SpeechCallOptions,
   type SpeechToText,
   type Transcript,
   SpeechError,
@@ -92,14 +93,19 @@ export function createWhisperSpeechToText(options: WhisperOptions = {}): SpeechT
   const doFetch = options.fetchImpl ?? globalThis.fetch
   const clock = options.clock ?? monotonicClock
 
-  return (pcm: Uint8Array) =>
+  return (pcm: Uint8Array, options: SpeechCallOptions = {}) =>
     measuredSpeech({
       clock,
       transcribe: async () => {
         const form = buildFormData({ wav: pcmToWav(pcm), language: config.language })
         let response: Response
         try {
-          response = await doFetch(whisperInferenceUrl(config), { method: 'POST', body: form })
+          // The time limit aborts the HTTP call to whisper-server (TC18).
+          response = await doFetch(whisperInferenceUrl(config), {
+            method: 'POST',
+            body: form,
+            ...(options.signal === undefined ? {} : { signal: options.signal }),
+          })
         } catch (error) {
           throw new SpeechError(
             `whisper-server request failed: ${error instanceof Error ? error.message : 'unknown'}`,

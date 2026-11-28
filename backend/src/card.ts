@@ -24,14 +24,34 @@ export function whyCallbackData(requestId: number, version: number): string {
   return `w:${requestId}:${version}`
 }
 
+export const HOLD_LABEL = 'Hold payment'
+export const WHY_LABEL = 'Ask why?'
+
+type ButtonName = 'hold' | 'why'
+
+/**
+ * TC50: the buttons of each request state, never of a card label (a voided card is the same
+ * request, pending again). There is no Approve button in any state.
+ */
+export const buttonsPerState: Record<string, readonly ButtonName[]> = {
+  pending: ['hold', 'why'],
+  approving: ['hold', 'why'],
+  approved: ['hold', 'why'],
+  held: ['why'],
+  consumed: [],
+  refused: [],
+}
+
 /** §12 W2: digits only, so a free-text payee or reason never enters `callback_data`. */
+function buttonFor(name: ButtonName, request: RequestSnapshot): InlineKeyboardButton {
+  return name === 'hold'
+    ? { text: HOLD_LABEL, callback_data: holdCallbackData(request.id, request.version) }
+    : { text: WHY_LABEL, callback_data: whyCallbackData(request.id, request.version) }
+}
+
 export function cardButtons(request: RequestSnapshot): InlineKeyboardButton[][] {
-  return [
-    [
-      { text: 'Hold', callback_data: holdCallbackData(request.id, request.version) },
-      { text: 'Ask why?', callback_data: whyCallbackData(request.id, request.version) },
-    ],
-  ]
+  const names = buttonsPerState[request.state] ?? []
+  return names.length === 0 ? [] : [names.map((name) => buttonFor(name, request))]
 }
 
 export type CardKind = 'pending' | 'approved' | 'consumed' | 'held' | 'held_before_spend' | 'refused'
@@ -89,28 +109,28 @@ export function renderCard({
     }
     case 'approved': {
       const grant = activeGrant(request, grants)
-      return `[APPROVED] #${id} | ${amount} -> ${payee} | by ${shownPlain(grant?.decided_by ?? request.requesterName)} ${clock(grant?.decided_at ?? request.createdAt)} | terms #${terms}`
+      return `[APPROVED] #${id} | ${amount} -> ${payee} | by ${shownPlain(grant?.decided_by ?? request.requesterName)} ${clock(grant?.decided_at ?? request.createdAt)} | terms #${terms}\n${TEST_DATA_LINE}`
     }
     case 'consumed': {
       const grant = grants.findLast(
         (row) => row.version === request.version && row.consumed_at !== null,
       )
-      return `[APPROVED, SPENT] #${id} | ${amount} -> ${payee} | grant used ${clock(grant?.consumed_at ?? request.createdAt)}`
+      return `[APPROVED, SPENT] #${id} | ${amount} -> ${payee} | grant used ${clock(grant?.consumed_at ?? request.createdAt)}\n${TEST_DATA_LINE}`
     }
     case 'held': {
       // The holder's display name and the hold time come from the stored record, so a later
       // refresh (for example a stale button) cannot rewrite them as "the approver" and the clock.
       const heldBy = request.heldBy ?? override.heldBy ?? 'the approver'
       const heldAt = request.heldAt ?? override.now?.toISOString() ?? request.createdAt
-      return `[HELD] #${id} | ${amount} -> ${payee} | by ${shownPlain(heldBy)} ${clock(heldAt)}`
+      return `[HELD] #${id} | ${amount} -> ${payee} | by ${shownPlain(heldBy)} ${clock(heldAt)}\n${TEST_DATA_LINE}`
     }
     case 'held_before_spend': {
       const grant = revokedGrant(request, grants)
       const revokedAt = grant?.revoked_at ?? override.now?.toISOString() ?? request.createdAt
-      return `[HELD BEFORE SPEND] #${id} | ${amount} | approval withdrawn ${clock(revokedAt)}`
+      return `[HELD BEFORE SPEND] #${id} | ${amount} | approval withdrawn ${clock(revokedAt)}\n${TEST_DATA_LINE}`
     }
     case 'refused':
-      return `[REFUSED] #${id} | ${amount} -> ${payee} | terms #${terms}`
+      return `[REFUSED] #${id} | ${amount} -> ${payee} | terms #${terms}\n${TEST_DATA_LINE}`
   }
 }
 
@@ -168,7 +188,7 @@ function voidedText({
       : changedFields({ request, versions })
           .map((part) => part.split(' ')[0])
           .join(' and ') + ' changed'
-  return `[VOIDED: ${header}] #${request.id} | approval #${termsId(grant.terms_hash)} is void | new terms #${termsId(request.termsHash)} | pending again`
+  return `[VOIDED: ${header}] #${request.id} | approval #${termsId(grant.terms_hash)} is void | new terms #${termsId(request.termsHash)} | pending again\n${TEST_DATA_LINE}`
 }
 
 function revokedGrant(request: RequestSnapshot, grants: readonly GrantRecord[]): GrantRecord | undefined {
@@ -185,9 +205,10 @@ function activeGrant(request: RequestSnapshot, grants: readonly GrantRecord[]): 
   )
 }
 
-/** `Hold`/`Why` stay on the card while an action is still possible; final cards drop the keyboard. */
+/** The keyboard of a card edit; a card with no buttons carries none. */
 export function cardKeyboard(request: RequestSnapshot): InlineKeyboardButton[][] | undefined {
-  return request.state === 'consumed' || request.state === 'refused' ? undefined : cardButtons(request)
+  const buttons = cardButtons(request)
+  return buttons.length === 0 ? undefined : buttons
 }
 
 export const cardRefusalText = {
@@ -316,6 +337,16 @@ export type CardService = {
 export const RUNNER_NAME = 'stand-in runner'
 
 /**
+ * The receipt on the audit line: the first 8 characters of a long hex id or UUID, after any
+ * `receipt-` prefix, like the terms and the grant. Any other id (short, not hex) shows unchanged as plain text.
+ * The full id stays in the store and in the consume answer.
+ */
+function shortReceipt(receiptRef: string): string {
+  const hex = /^(?:receipt-)?([0-9a-f]{8})(?:[0-9a-f]*|-[0-9a-f-]*)$/i.exec(receiptRef)
+  return hex === null ? shownPlain(receiptRef) : (hex[1] ?? shownPlain(receiptRef))
+}
+
+/**
  * §11: `<STATE> by <name> <HH:MM>, terms #<terms_id>[, grant <grant_id short>][, receipt <receipt_ref>]`.
  * The short grant id is its first 4 characters, like `terms_id`. Names and the receipt are free
  * text, so they show as plain text. The line never says "signed" (no signature field exists).
@@ -335,7 +366,7 @@ export function auditLine({
   grantId?: string
   receiptRef?: string
 }): string {
-  const receipt = receiptRef === undefined ? '' : `, receipt ${shownPlain(receiptRef)}`
+  const receipt = receiptRef === undefined ? '' : `, receipt ${shortReceipt(receiptRef)}`
   const grant = grantId === undefined ? '' : `, grant ${grantId.slice(0, 4)}`
   return `${state} by ${shownPlain(name)} ${clock(at)}, terms #${termsId(termsHash)}${grant}${receipt}`
 }

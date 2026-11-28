@@ -198,7 +198,7 @@ test('S4-13 /hold <id> <reason> from the approver holds the card and replies in 
   assert.equal(store.get(1)?.state, 'held')
   const edited = tg.edited.at(-1)
   assert.equal(edited?.messageId, cardId)
-  assert.match(edited?.text ?? '', /^\[HELD\] #1 \| 7,800 USDC -> Test Vendor A \| by Magic \d\d:\d\d$/)
+  assert.match(edited?.text ?? '', /^\[HELD\] #1 \| 7,800 USDC -> Test Vendor A \| by Magic \d\d:\d\d\nTest data\. No real payments\.$/)
   const reply = tg.sent.at(-1)
   assert.equal(reply?.text, 'HELD #1 Test Vendor A: out of budget')
   assert.equal(reply?.replyToMessageId, cardId)
@@ -262,7 +262,7 @@ test('S4-13 a failed HELD reply send is sent on the next drain and the card is e
   assert.equal(held[0]?.replyToMessageId, cardId)
   assert.equal(tg.edited.length, 1)
   assert.equal(tg.edited[0]?.messageId, cardId)
-  assert.match(tg.edited[0]?.text ?? '', /^\[HELD\] #1 \| 7,800 USDC -> Test Vendor A \| by Magic \d\d:\d\d$/)
+  assert.match(tg.edited[0]?.text ?? '', /^\[HELD\] #1 \| 7,800 USDC -> Test Vendor A \| by Magic \d\d:\d\d\nTest data\. No real payments\.$/)
   store.close()
 })
 
@@ -698,7 +698,7 @@ test('S4-20 a Telegram Hold after approval revokes the grant and shows held befo
   assert.notEqual(grants[0]?.revoked_at, null)
   const edited = tg.edited.at(-1)
   assert.equal(edited?.messageId, cardId)
-  assert.match(edited?.text ?? '', /^\[HELD BEFORE SPEND\] #1 \| 7,800 USDC \| approval withdrawn \d\d:\d\d$/)
+  assert.match(edited?.text ?? '', /^\[HELD BEFORE SPEND\] #1 \| 7,800 USDC \| approval withdrawn \d\d:\d\d\nTest data\. No real payments\.$/)
   assert.equal(tg.sent.at(-1)?.text, 'HELD #1 Test Vendor A: not now')
 
   const consume = store.consume({
@@ -724,7 +724,7 @@ test('design held before spend card has no payee', () => {
 
   const text = renderCard({ request: store.get(1)!, grants: store.grants(1) })
 
-  assert.match(text, /^\[HELD BEFORE SPEND\] #1 \| 7,800 USDC \| approval withdrawn \d\d:\d\d$/)
+  assert.match(text, /^\[HELD BEFORE SPEND\] #1 \| 7,800 USDC \| approval withdrawn \d\d:\d\d\nTest data\. No real payments\.$/)
   assert.equal(text.includes('->'), false)
   store.close()
 })
@@ -743,7 +743,7 @@ test('S4-29 a stale button on a held card keeps the holder and hold time', async
 
   await h.deliver(groupMessage({ fromId: APPROVER, text: '/hold 1 not now', messageId: 12, at: T1 }))
   const heldCard = tg.edited.at(-1)?.text
-  assert.match(heldCard ?? '', /^\[HELD\] #1 \| 8,100 USDC -> Test Vendor A \| by Magic \d\d:\d\d$/)
+  assert.match(heldCard ?? '', /^\[HELD\] #1 \| 8,100 USDC -> Test Vendor A \| by Magic \d\d:\d\d\nTest data\. No real payments\.$/)
 
   await h.deliver(callbackUpdate({ action: 'w', requestId: 1, version: 1, cardMessageId: card }))
   const afterStale = tg.edited.at(-1)?.text
@@ -812,7 +812,7 @@ test('S4-29 a Hold button whose version is not current is refused with STALE_TER
   assert.equal(edited?.messageId, cardId)
   assert.match(edited?.text ?? '', /^\[PENDING, CHANGED\] #1 \| 8,100 USDC -> Test Vendor A \| Q4 hosting \| from /)
   assert.match(edited?.text ?? '', new RegExp(`terms #${termsHash(newTerms).slice(0, 4)}`))
-  assert.deepEqual(edited?.buttons, [[{ text: 'Hold', callback_data: 'h:1:2' }, { text: 'Ask why?', callback_data: 'w:1:2' }]])
+  assert.deepEqual(edited?.buttons, [[{ text: 'Hold payment', callback_data: 'h:1:2' }, { text: 'Ask why?', callback_data: 'w:1:2' }]])
   store.close()
 })
 
@@ -841,13 +841,13 @@ test('the card renders the approved and spent-once states from the grant rows', 
   const approved = store.get(1)
   assert.ok(approved !== null)
   assert.equal(cardKind(approved, store.grants(1)), 'approved')
-  assert.match(renderCard({ request: approved, grants: store.grants(1) }), /^\[APPROVED\] #1 \| 7,800 USDC -> Test Vendor A \| by Magic \d\d:\d\d \| terms #[0-9a-f]{4}$/)
+  assert.match(renderCard({ request: approved, grants: store.grants(1) }), /^\[APPROVED\] #1 \| 7,800 USDC -> Test Vendor A \| by Magic \d\d:\d\d \| terms #[0-9a-f]{4}\nTest data\. No real payments\.$/)
 
   store.consume({ requestId: 1, grantId: 'grant-1', termsHash: termsHash(terms), receiptRef: 'r-0012', now: T3, actor: 'stand-in runner', source: 'consume' })
   const spent = store.get(1)
   assert.ok(spent !== null)
   assert.equal(cardKind(spent, store.grants(1)), 'consumed')
-  assert.match(renderCard({ request: spent, grants: store.grants(1) }), /^\[APPROVED, SPENT\] #1 \| 7,800 USDC -> Test Vendor A \| grant used \d\d:\d\d$/)
+  assert.match(renderCard({ request: spent, grants: store.grants(1) }), /^\[APPROVED, SPENT\] #1 \| 7,800 USDC -> Test Vendor A \| grant used \d\d:\d\d\nTest data\. No real payments\.$/)
   store.close()
 })
 
@@ -859,7 +859,7 @@ test('§12 W2 the card has only Hold and Why buttons, in h:<id>:<version> and w:
   await createRequest(h)
 
   const card = tg.sent[0]
-  assert.deepEqual(card?.buttons, [[{ text: 'Hold', callback_data: 'h:1:1' }, { text: 'Ask why?', callback_data: 'w:1:1' }]])
+  assert.deepEqual(card?.buttons, [[{ text: 'Hold payment', callback_data: 'h:1:1' }, { text: 'Ask why?', callback_data: 'w:1:1' }]])
   assert.equal(JSON.stringify(card?.buttons).toLowerCase().includes('approve'), false)
   assert.deepEqual(parseCallbackData('h:1:1'), { action: 'hold', requestId: 1, version: 1 })
   assert.deepEqual(parseCallbackData('w:12:3'), { action: 'why', requestId: 12, version: 3 })
@@ -868,7 +868,7 @@ test('§12 W2 the card has only Hold and Why buttons, in h:<id>:<version> and w:
 
   const snapshot = store.get(1)
   assert.ok(snapshot !== null)
-  assert.deepEqual(cardButtons(snapshot), [[{ text: 'Hold', callback_data: 'h:1:1' }, { text: 'Ask why?', callback_data: 'w:1:1' }]])
+  assert.deepEqual(cardButtons(snapshot), [[{ text: 'Hold payment', callback_data: 'h:1:1' }, { text: 'Ask why?', callback_data: 'w:1:1' }]])
   store.close()
 })
 

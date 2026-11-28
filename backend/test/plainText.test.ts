@@ -341,10 +341,10 @@ test('§8 a display name with U+202E shows "?" on the card', async () => {
   h.store.lensDecision({ requestId: 1, action: 'approve', termsHash: hash, approver: true, actor: String(APPROVER), actorName: approver, now: T1 })
   const approved = renderCard({ request: h.store.get(1)!, grants: h.store.grants(1) })
   assert.match(approved, /^\[APPROVED\] #1 \| .* \| by Magic\?\?x \d\d:\d\d \|/)
-  assert.equal(approved.split('\n').length, 1)
+  assert.equal(approved.split('\n').length, 2)
   h.store.lensDecision({ requestId: 2, action: 'hold', termsHash: h.store.get(2)!.termsHash, approver: true, actor: String(APPROVER), actorName: approver, now: T1 })
   const held = renderCard({ request: h.store.get(2)!, grants: h.store.grants(2) })
-  assert.match(held, /^\[HELD\] #2 \| .* \| by Magic\?\?x \d\d:\d\d$/)
+  assert.match(held, /^\[HELD\] #2 \| .* \| by Magic\?\?x \d\d:\d\d\nTest data\. No real payments\.$/)
   h.store.lensDecision({ requestId: 2, action: 'hold', termsHash: h.store.get(2)!.termsHash, approver: true, actor: String(APPROVER), actorName: approver, now: T2 })
   const again = buildLensView({ store: h.store, paired: true, now: T2 })
   const refused = again.paired ? again.last_event : null

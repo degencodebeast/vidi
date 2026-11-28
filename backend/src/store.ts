@@ -262,6 +262,8 @@ export type LensDecisionInput = {
   /** Ids for the approve; omitted, they are random. */
   attemptId?: string
   grantId?: string
+  /** `voice` when the voice route applies a recognised command (§8); omitted, `lens`. */
+  source?: 'lens' | 'voice'
 }
 
 /**
@@ -1128,7 +1130,7 @@ export class DecisionStore {
     if (input.action === 'approve') return this.#approveNow(input, after)
     return this.#transaction(input.now, (enqueue) => {
       const before = this.#load(input.requestId)
-      const common = { requestId: input.requestId, termsHash: input.termsHash, approver: input.approver, actor: input.actor, source: 'lens' as const, now: input.now }
+      const common = { requestId: input.requestId, termsHash: input.termsHash, approver: input.approver, actor: input.actor, source: input.source ?? 'lens', now: input.now }
       const result =
         input.action === 'hold'
           ? this.hold({ ...common, ...(input.actorName === undefined ? {} : { actorName: input.actorName }) })
