@@ -26,6 +26,8 @@ export type TgMessage = {
   chat: { id: number; type: string }
   from?: TgUser
   text?: string
+  /** Unix time of the last edit; present only on an edited message. */
+  edit_date?: number
   migrate_to_chat_id?: number
   reply_to_message?: TgMessage
   /** Telegram includes a replied message's inline keyboard, so a reply can name the card it answers. */

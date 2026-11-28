@@ -1,10 +1,10 @@
-import type { GrantRecord, RefusalCode } from './contract.ts'
+import type { GrantRecord, RefusalCode, RequestVersion } from './contract.ts'
 import { clock } from './copy.ts'
-import { formatAmount } from './money.ts'
+import { formatAmount, type Currency } from './money.ts'
 import type { OutboxEnqueue, OutboxSentListener } from './outbox.ts'
 import type { DecisionResult, DecisionStore, RequestSnapshot } from './store.ts'
 import type { InlineKeyboardButton, TgCallbackQuery, TgMessage, TgUser } from './telegram.ts'
-import { termsId } from './terms.ts'
+import { canonicalPayee, canonicalReason, termsId } from './terms.ts'
 
 /**
  * The bot's own request card (§11, design pack "The Telegram request card"). One card per request,
@@ -53,10 +53,13 @@ export type CardOverride = {
 export function renderCard({
   request,
   grants,
+  versions = [],
   override = {},
 }: {
   request: RequestSnapshot
   grants: readonly GrantRecord[]
+  /** The version history, for the "changed" and voided texts (§4 S4-16, S4-17). */
+  versions?: readonly RequestVersion[]
   override?: CardOverride
 }): string {
   const amount = formatAmount({ minor: request.amountMinor, currency: request.currency })
@@ -65,8 +68,15 @@ export function renderCard({
   const kind = cardKind(request, grants)
 
   switch (kind) {
-    case 'pending':
+    case 'pending': {
+      const voided = voidedText({ request, grants, versions })
+      if (voided !== null) return voided
+      const changes = changedFields({ request, versions })
+      if (changes.length > 0) {
+        return `[PENDING, CHANGED] #${id} | ${amount} -> ${request.payee} | ${request.reason} | from ${request.requesterName} ${clock(request.createdAt)} | terms #${terms} (was ${changes.join('; ')})\n${TEST_DATA_LINE}`
+      }
       return `[PENDING] #${id} | ${amount} -> ${request.payee} | ${request.reason} | from ${request.requesterName} ${clock(request.createdAt)} | terms #${terms}\n${TEST_DATA_LINE}`
+    }
     case 'approved': {
       const grant = activeGrant(request, grants)
       return `[APPROVED] #${id} | ${amount} -> ${request.payee} | by ${grant?.decided_by ?? request.requesterName} ${clock(grant?.decided_at ?? request.createdAt)} | terms #${terms}`
@@ -92,6 +102,63 @@ export function renderCard({
     case 'refused':
       return `[REFUSED] #${id} | ${amount} -> ${request.payee} | terms #${terms}`
   }
+}
+
+function previousVersion(request: RequestSnapshot, versions: readonly RequestVersion[]): RequestVersion | undefined {
+  return request.version > 1 ? versions.find((row) => row.version === request.version - 1) : undefined
+}
+
+/** What the newest amend changed, as "was" parts: the old amount, payee or reason (§4 S4-16). */
+function changedFields({ request, versions }: { request: RequestSnapshot; versions: readonly RequestVersion[] }): string[] {
+  const before = previousVersion(request, versions)
+  if (before === undefined) return []
+  const parts: string[] = []
+  if (before.amount_minor !== request.amountMinor || before.currency !== request.currency) {
+    parts.push(
+      before.currency === request.currency
+        ? bareAmount(before.amount_minor, before.currency)
+        : formatAmount({ minor: before.amount_minor, currency: before.currency }),
+    )
+  }
+  if (canonicalPayee(before.payee) !== canonicalPayee(request.payee)) parts.push(`payee ${before.payee}`)
+  if (canonicalReason(before.reason) !== canonicalReason(request.reason)) parts.push(`reason ${before.reason}`)
+  return parts
+}
+
+/** "7,800" for 7,800 USDC: the amount without its currency, as the card quotes an old amount. */
+function bareAmount(minor: number, currency: Currency): string {
+  return formatAmount({ minor, currency }).replace(`${currency} `, '').replace(` ${currency}`, '')
+}
+
+/**
+ * S4-17: an approval that the newest amend voided. The grant of the version just before the current
+ * one carries `voided_at`, and the request is pending again; any later amend or decision moves the
+ * card to another text.
+ */
+function voidedText({
+  request,
+  grants,
+  versions,
+}: {
+  request: RequestSnapshot
+  grants: readonly GrantRecord[]
+  versions: readonly RequestVersion[]
+}): string | null {
+  if (request.state !== 'pending') return null
+  const before = previousVersion(request, versions)
+  const grant = grants.findLast((row) => row.version === request.version - 1 && row.voided_at !== null)
+  if (before === undefined || grant === undefined) return null
+  const moneyChanged = before.amount_minor !== request.amountMinor || before.currency !== request.currency
+  const header = moneyChanged
+      ? before.currency !== request.currency
+        ? `${formatAmount({ minor: before.amount_minor, currency: before.currency })} -> ${formatAmount({ minor: request.amountMinor, currency: request.currency })}`
+        : request.currency === 'USD'
+        ? `${formatAmount({ minor: before.amount_minor, currency: before.currency })} -> ${bareAmount(request.amountMinor, request.currency)}`
+        : `${bareAmount(before.amount_minor, before.currency)} -> ${formatAmount({ minor: request.amountMinor, currency: request.currency })}`
+      : changedFields({ request, versions })
+          .map((part) => part.split(' ')[0])
+          .join(' and ') + ' changed'
+  return `[VOIDED: ${header}] #${request.id} | approval #${termsId(grant.terms_hash)} is void | new terms #${termsId(request.termsHash)} | pending again`
 }
 
 function revokedGrant(request: RequestSnapshot, grants: readonly GrantRecord[]): GrantRecord | undefined {
@@ -122,7 +189,7 @@ export const cardRefusalText = {
   unknown: (requestId: number | null): string => (requestId === null ? 'No request.' : `No request #${requestId}.`),
 } as const
 
-function refusalText(code: RefusalCode): string {
+export function refusalText(code: RefusalCode): string {
   switch (code) {
     case 'NOT_APPROVER':
       return cardRefusalText.notApprover
@@ -207,6 +274,8 @@ export type Enqueue = (item: OutboxEnqueue) => number
 export type CardService = {
   postCard(input: { requestId: number; replyToMessageId?: number }, enqueue: Enqueue): void
   refresh(requestId: number, enqueue: Enqueue): void
+  /** A thread reply under the request's card; it waits for the card when the card is not sent yet. */
+  reply(input: { requestId: number; text: string }, enqueue: Enqueue): void
   handleHoldCommand(message: TgMessage, enqueue: Enqueue): CardOutcome
   handleCallback(query: TgCallbackQuery, enqueue: Enqueue, now: Date): CardOutcome
   /** The outbox listener: keeps a sent card's message id and catches the card up if it changed. */
@@ -225,7 +294,12 @@ export function createCardService({
   clock: () => Date
 }): CardService {
   function cardText(request: RequestSnapshot, override?: CardOverride): string {
-    return renderCard({ request, grants: store.grants(request.id), ...(override === undefined ? {} : { override }) })
+    return renderCard({
+      request,
+      grants: store.grants(request.id),
+      versions: store.versions(request.id),
+      ...(override === undefined ? {} : { override }),
+    })
   }
 
   function editCard(request: RequestSnapshot, enqueue: Enqueue, override?: CardOverride): void {
@@ -244,6 +318,12 @@ export function createCardService({
   function refresh(requestId: number, enqueue: Enqueue): void {
     const request = store.get(requestId)
     if (request !== null) editCard(request, enqueue)
+  }
+
+  function reply({ requestId, text }: { requestId: number; text: string }, enqueue: Enqueue): void {
+    const request = store.get(requestId)
+    if (request === null) return
+    replyInThread(enqueue, { chatId: request.chatId, cardMessageId: request.cardMessageId, text, requestId })
   }
 
   /**
@@ -478,5 +558,5 @@ export function createCardService({
     return finishWhy(enqueue, { result, requestId: callback.requestId, chatId, cardMessageId })
   }
 
-  return { postCard, refresh, handleHoldCommand, handleCallback, cardSent }
+  return { postCard, refresh, reply, handleHoldCommand, handleCallback, cardSent }
 }
