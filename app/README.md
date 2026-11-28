@@ -1,6 +1,6 @@
-# Approve-or-hold lens app
+# GlanceGate lens app
 
-The G2 side of Approve-or-hold. A web app in the Even app WebView that follows the backend with a long poll and shows the sign-off queue in one text container, updated in place.
+The G2 side of GlanceGate. A web app in the Even app WebView that follows the backend with a long poll and shows the sign-off queue in one text container, updated in place.
 
 Started from Even Realities' minimal Even Hub template and upgraded to SDK 0.0.16.
 

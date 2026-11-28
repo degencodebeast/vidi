@@ -9,7 +9,7 @@
   "permissions": [
     {
       "name": "network",
-      "desc": "Reads pending spend requests from the Approve-or-hold backend.",
+      "desc": "A spend gate you clear in one glance.",
       "whitelist": ["http://localhost:8787"]
     }
   ],
