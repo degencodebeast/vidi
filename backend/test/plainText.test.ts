@@ -279,3 +279,39 @@ test('§8 no Telegram send passes parse_mode', async () => {
     assert.equal('entities' in body, false)
   }
 })
+
+// Every Bidi_Control character (Unicode property) and every zero-width character.
+const BIDI_AND_ZERO_WIDTH = [
+  0x061c, 0x200e, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068, 0x2069,
+  0x200b, 0x200c, 0x200d, 0x2060, 0xfeff, 0x180e,
+]
+
+test('§7 every bidi control and zero-width character answers BAD_FORMAT', async () => {
+  const h = open()
+  for (const point of BIDI_AND_ZERO_WIDTH) {
+    await assertRequestRefused(h, `/request 5 USD to Test${String.fromCodePoint(point)}Vendor: x`)
+  }
+  assert.equal((await h.deliver(say(REQUEST, 50))).kind, 'created')
+  for (const point of BIDI_AND_ZERO_WIDTH) {
+    const char = String.fromCodePoint(point)
+    await assertAmendRefused(h, say(`/amend 1 payee=Test${char}Vendor B`, 51), AMEND_FORM_REPLY)
+    await assertAmendRefused(h, say(`/amend 1 reason=Q4${char} hosting`, 52), AMEND_FORM_REPLY)
+    await assertAmendRefused(h, edit(`/request 7,800 USDC to Test${char}Vendor A: Q4 hosting`, 50), REQUEST_FORM_REPLY)
+  }
+  h.store.close()
+})
+
+test('§8 a stored LRM or RLM shows "?"', () => {
+  const store = new DecisionStore(':memory:')
+  const LRM = String.fromCodePoint(0x200e)
+  const RLM = String.fromCodePoint(0x200f)
+  const stored: Terms = { amountMinor: 500, currency: 'USD', payee: `Test${LRM}Vendor${RLM}A`, reason: `Q4${RLM}hosting` }
+  store.create({ chatId: GROUP, requester: String(TEAMMATE), requesterKind: 'human', terms: stored, now: T0, valid: true, actor: String(TEAMMATE), source: 'telegram' })
+
+  assert.match(renderCard({ request: store.get(1)!, grants: store.grants(1) }), /-> Test\?Vendor\?A \| Q4\?hosting \|/)
+  const lens = buildLensView({ store, paired: true, now: T1 })
+  const lensCard = lens.paired ? lens.cards[0] : undefined
+  assert.equal(lensCard?.payee, 'Test?Vendor?A')
+  assert.equal(lensCard?.reason, 'Q4?hosting')
+  store.close()
+})
