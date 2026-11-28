@@ -246,3 +246,35 @@ describe('F15: no private path in a public file', () => {
     assert.match(src, /--clip/)
   })
 })
+
+describe('stand-in backend: lens decisions move the made-up body', () => {
+  const post = (port, id, body) => fetch(`http://127.0.0.1:${port}/api/requests/${id}/decision`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+  const lens = async port => (await fetch(`http://127.0.0.1:${port}/api/lens`)).json()
+  const HASH = 'a'.repeat(64)
+
+  test('approve gives the approved result and takes the card out of the queue', async () => {
+    const stub = await sim.startStubBackend(18791, 'three')
+    try {
+      assert.equal((await post(18791, 12, { action: 'approve', terms_hash: HASH })).status, 200)
+      const body = await lens(18791)
+      assert.equal(body.last_event.kind, 'approved')
+      assert.equal(body.last_event.request_id, 12)
+      assert.deepEqual(body.cards.map(c => c.id), [13, 15])
+      assert.deepEqual(stub.state.decisions, [{ request_id: 12, action: 'approve' }])
+    } finally { stub.close() }
+  })
+
+  test('hold gives the held result; why marks the card; a wrong hash or an unknown card changes nothing', async () => {
+    const stub = await sim.startStubBackend(18792, 'three')
+    try {
+      assert.equal((await post(18792, 12, { action: 'hold', terms_hash: 'b'.repeat(64) })).status, 409)
+      assert.equal((await post(18792, 99, { action: 'hold', terms_hash: HASH })).status, 400)
+      assert.equal((await post(18792, 12, { action: 'cancel', terms_hash: HASH })).status, 400)
+      assert.equal((await lens(18792)).last_event, null)
+      assert.equal((await post(18792, 13, { action: 'why', terms_hash: HASH })).status, 200)
+      assert.equal((await lens(18792)).cards.find(c => c.id === 13).why_asked, true)
+      assert.equal((await post(18792, 13, { action: 'hold', terms_hash: HASH })).status, 200)
+      assert.equal((await lens(18792)).last_event.kind, 'held')
+    } finally { stub.close() }
+  })
+})
