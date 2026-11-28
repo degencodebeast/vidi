@@ -1,23 +1,24 @@
 import { loadConfig } from './config.ts'
 import { startHttp } from './http.ts'
-import { createIntake } from './intake.ts'
+import { createIntake, handleUpdates } from './intake.ts'
 import { log } from './log.ts'
 import { createPairing } from './pairing.ts'
-import { DecisionStore, Store } from './store.ts'
+import { DecisionStore } from './store.ts'
 import { TelegramApiError, TelegramClient } from './telegram.ts'
 
 const config = loadConfig(process.env)
 const [approverUserId] = config.approverUserIds
 if (approverUserId === undefined) throw new Error('missing setting TELEGRAM_APPROVER_USER_ID')
-const store = new Store(config.dbPath)
-// The decision store is the writer for pairing, the lens routes and every refusal line. The legacy
-// `Store` above stays only for the Telegram intake until the intake moves onto the decision store.
+// One store, one writer (§12 W1): intake, pairing, the lens and the card all use the decision module.
 const decisionStore = new DecisionStore(config.dbPath, {
   refusalsPath: process.env.AOH_REFUSALS_LOG?.trim() || 'refusals.log',
 })
 const pairing = createPairing({ store: decisionStore, approver: String(approverUserId) })
 const telegram = new TelegramClient(config.botToken)
-const intake = createIntake({ config, store, telegram, startedAt: new Date(), pairing })
+// The intake gives the outbox its Telegram port; the outbox drains now, after every commit and
+// every second, so a reply that failed or never left before a crash is sent (TC23).
+const intake = createIntake({ config, store: decisionStore, telegram, startedAt: new Date(), pairing })
+const stopOutbox = decisionStore.outbox.start()
 const server = startHttp({
   store: decisionStore,
   pairing,
@@ -28,6 +29,7 @@ const server = startHttp({
 let running = true
 const stop = (): void => {
   running = false
+  stopOutbox()
   server.close()
   decisionStore.close()
 }
@@ -37,15 +39,20 @@ process.on('SIGTERM', stop)
 /** Statuses that mean "stop and report", never retry: bad token, forbidden, or another getUpdates or webhook owns the bot. */
 const FATAL = new Set([401, 403, 404, 409])
 
-let offset: number | undefined
+// S7-06: `offset` moves past an update only after its transaction commits, so an update whose
+// handling throws is fetched again instead of being dropped.
+const cursor: { offset: number | undefined } = { offset: undefined }
 while (running) {
   try {
-    const updates = await telegram.getUpdates({ offset, timeoutSeconds: 25 })
-    for (const update of updates) {
-      offset = update.update_id + 1
-      const outcome = await intake.handle(update)
-      if (outcome.kind !== 'ignored') log('info', 'intake.outcome', { update_id: update.update_id, kind: outcome.kind })
-    }
+    const updates = await telegram.getUpdates({ offset: cursor.offset, timeoutSeconds: 25 })
+    await handleUpdates({
+      updates,
+      intake,
+      cursor,
+      onOutcome: (update, outcome) => {
+        if (outcome.kind !== 'ignored') log('info', 'intake.outcome', { update_id: update.update_id, kind: outcome.kind })
+      },
+    })
   } catch (error) {
     if (error instanceof TelegramApiError && FATAL.has(error.status)) {
       log('error', 'telegram.fatal', { status: error.status, message: error.message })
@@ -56,5 +63,4 @@ while (running) {
     await new Promise(resolve => setTimeout(resolve, 5_000))
   }
 }
-store.close()
 log('info', 'backend.stopped')
