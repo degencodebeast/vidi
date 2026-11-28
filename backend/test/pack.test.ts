@@ -21,7 +21,8 @@ test('pack app.json follows the Even Hub rules', () => {
     assert.ok(!Array.isArray(p))
   }
   const hosts = app.permissions.flatMap((p: { whitelist?: string[] }) => p.whitelist ?? [])
-  assert.deepEqual(hosts, ['http://localhost:8787'])
+  // The local backend for local runs, and the one hosted backend over https.
+  assert.deepEqual(hosts, ['http://localhost:8787', 'https://glancegate.169.58.102.224.sslip.io'])
 })
 
 test('pack script refuses an output path inside the repo', () => {

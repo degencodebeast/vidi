@@ -4,6 +4,7 @@ import { handleGrantRequest } from './grantRoutes.ts'
 import { handleHookRequest, type HookOptions } from './hook.ts'
 import { CORS, hasUnsafePathSegment, json, rawPath, readBody } from './httpShared.ts'
 import { handleLensRequest, LENS_HOLD_MS } from './lensRoutes.ts'
+import type { ListenHost } from './config.ts'
 import { log } from './log.ts'
 import type { Pairing } from './pairing.ts'
 import type { DecisionStore } from './store.ts'
@@ -76,6 +77,7 @@ export function startHttp({
   approverName = 'the approver',
   cards,
   port,
+  host = '127.0.0.1',
   now = () => new Date(),
   lensHoldMs = LENS_HOLD_MS,
   speech = {},
@@ -96,6 +98,8 @@ export function startHttp({
   /** The Telegram card service: a lens hold or approve edits the card, and an approve or consume posts its audit line, through the outbox. */
   cards?: CardService
   port: number
+  /** The listen address: loopback by default; only a container passes 0.0.0.0 (`AOH_HOST`). */
+  host?: ListenHost
   now?: () => Date
   lensHoldMs?: number
   /** The speech-to-text engine for `POST /api/voice`: Parakeet unless `engine` says otherwise (TC36). */
@@ -153,7 +157,7 @@ export function startHttp({
     }
     json(res, 404, { state: 'unknown' })
   }))
-  server.listen(port, '127.0.0.1', () => log('info', 'http.listening', { port }))
+  server.listen(port, host, () => log('info', 'http.listening', { host, port }))
   if (warmUp) warmUpVoiceEngine(engine)
   return server
 }

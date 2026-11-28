@@ -5,7 +5,8 @@ import { createIntake, handleUpdates, logOutcome } from './intake.ts'
 import { log } from './log.ts'
 import { createPairing } from './pairing.ts'
 import { DecisionStore } from './store.ts'
-import { TelegramApiError, TelegramClient } from './telegram.ts'
+import { runPollLoop } from './poll.ts'
+import { TelegramClient } from './telegram.ts'
 import { createTransferChecks } from './transferNote.ts'
 
 const config = loadConfig(process.env)
@@ -41,10 +42,11 @@ const server = startHttp({
   pairing,
   approvers: config.approverUserIds.map(String),
   ...(intake.cards === undefined ? {} : { cards: intake.cards }),
-  speech: { engine: config.speechEngine },
+  speech: { engine: config.speechEngine, whisper: { config: config.whisper } },
   // One silent speech call at start, so the first voice command is not a cold start (TC18).
   warmUp: true,
   port: config.port,
+  host: config.host,
   // §9 TC72: the spender's transfer note runs only with a sound secret of its own (see the warning).
   ...(config.spenderSecret === null ? {} : { spender: { secret: config.spenderSecret } }),
   ...(transferCheck === undefined || transferChecks === undefined ? {} : { transferChecks }),
@@ -72,14 +74,11 @@ const stop = (): void => {
 process.on('SIGINT', stop)
 process.on('SIGTERM', stop)
 
-/** Statuses that mean "stop and report", never retry: bad token, forbidden, or another getUpdates or webhook owns the bot. */
-const FATAL = new Set([401, 403, 404, 409])
-
 // S7-06: `offset` moves past an update only after its transaction commits, so an update whose
 // handling throws is fetched again instead of being dropped.
 const cursor: { offset: number | undefined } = { offset: undefined }
-while (running) {
-  try {
+await runPollLoop({
+  pollOnce: async () => {
     const updates = await telegram.getUpdates({ offset: cursor.offset, timeoutSeconds: 25 })
     await handleUpdates({
       updates,
@@ -87,14 +86,8 @@ while (running) {
       cursor,
       onOutcome: logOutcome,
     })
-  } catch (error) {
-    if (error instanceof TelegramApiError && FATAL.has(error.status)) {
-      log('error', 'telegram.fatal', { status: error.status, message: error.message })
-      stop()
-      break
-    }
-    log('warn', 'telegram.retry', { message: error instanceof Error ? error.message : 'unknown' })
-    await new Promise(resolve => setTimeout(resolve, 5_000))
-  }
-}
+  },
+  isRunning: () => running,
+  onFatal: stop,
+})
 log('info', 'backend.stopped')

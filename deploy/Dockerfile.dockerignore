@@ -1,0 +1,6 @@
+# The build context for deploy/Dockerfile. Only these paths are sent to the builder.
+*
+!package.json
+!package-lock.json
+!backend/src/
+!deploy/start.sh

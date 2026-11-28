@@ -1,6 +1,7 @@
 import { log } from './log.ts'
 import { parseAmount, type Currency } from './money.ts'
 import { SPEECH_ENGINES, type SpeechEngine } from './stt.ts'
+import type { WhisperConfigInput } from './whisper.ts'
 
 export type Config = {
   botToken: string
@@ -10,9 +11,13 @@ export type Config = {
   requesterUserIds: readonly number[]
   capMinor: Record<Currency, number>
   port: number
+  /** The listen address, from `AOH_HOST`: loopback unless a container sets 0.0.0.0. */
+  host: ListenHost
   dbPath: string
   /** §8 voice: the speech-to-text engine; Parakeet unless `AOH_SPEECH_ENGINE=whisper` (TC36). */
   speechEngine: SpeechEngine
+  /** Whisper settings from `AOH_WHISPER_BINARY`, `AOH_WHISPER_MODEL`, `AOH_WHISPER_PORT`; a missing one keeps the Mac default. */
+  whisper: Pick<WhisperConfigInput, 'binary' | 'model' | 'port'>
   /** §6: the agent hook's shared secret, from `AOH_HOOK_SECRET`; null keeps the hook off (503). */
   hookSecret: string | null
   /** §6: the agent names the hook accepts as `requester` (§3); anything else gets NOT_REQUESTER. */
@@ -21,6 +26,16 @@ export type Config = {
   spenderSecret: string | null
   /** Why `spenderSecret` is null. The backend still starts; it logs this once (`warnSpenderSecret`). */
   spenderSecretProblem: SpenderSecretProblem | null
+}
+
+/** The only listen addresses the backend accepts: loopback, or every interface inside a container. */
+export const LISTEN_HOSTS = ['127.0.0.1', '0.0.0.0'] as const
+export type ListenHost = (typeof LISTEN_HOSTS)[number]
+
+function listenHost(text: string): ListenHost {
+  const host = LISTEN_HOSTS.find((name) => name === text)
+  if (host === undefined) throw new Error(`setting AOH_HOST must be ${LISTEN_HOSTS.join(' or ')}`)
+  return host
 }
 
 export type SpenderSecretProblem = 'missing' | 'too_short' | 'same_as_hook'
@@ -73,6 +88,24 @@ function speechEngine(text: string): SpeechEngine {
   return engine
 }
 
+function tcpPort(text: string, name: string): number {
+  const port = integer(text, name)
+  if (port < 1 || port > 65_535) throw new Error(`setting ${name} is not a port from 1 to 65535`)
+  return port
+}
+
+/** Linux has no Homebrew path, so a container names its own whisper-server binary, model and port. */
+function whisperSettings(env: NodeJS.ProcessEnv): Config['whisper'] {
+  const binary = env.AOH_WHISPER_BINARY?.trim()
+  const model = env.AOH_WHISPER_MODEL?.trim()
+  const port = env.AOH_WHISPER_PORT?.trim()
+  return {
+    ...(binary ? { binary } : {}),
+    ...(model ? { model } : {}),
+    ...(port ? { port: tcpPort(port, 'AOH_WHISPER_PORT') } : {}),
+  }
+}
+
 /** The frozen USDC cap, section 1: 10,000 USDC in minor units. A demo setting may only lower it. */
 const FROZEN_USDC_CAP_MINOR = 10_000_000_000
 
@@ -104,8 +137,10 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     // Frozen fields, section 1: 10,000 USDC and USD 1.00 per request; only the USDC cap may be lowered.
     capMinor: { USDC: usdcCap(env), USD: 100 } satisfies Record<Currency, number>,
     port: integer(env.AOH_PORT?.trim() || '8787', 'AOH_PORT'),
+    host: listenHost(env.AOH_HOST?.trim() || '127.0.0.1'),
     dbPath: env.AOH_DB_PATH?.trim() || 'data/approve-or-hold.sqlite',
     speechEngine: speechEngine(env.AOH_SPEECH_ENGINE?.trim() || 'parakeet'),
+    whisper: whisperSettings(env),
     hookSecret: hookSecret(env),
     hookRequesters: HOOK_REQUESTERS,
     spenderSecret: spender.secret,

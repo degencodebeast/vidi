@@ -14,7 +14,7 @@
     {
       "name": "network",
       "desc": "Reads pending spend requests from the GlanceGate backend.",
-      "whitelist": ["http://localhost:8787"]
+      "whitelist": ["http://localhost:8787", "https://glancegate.169.58.102.224.sslip.io"]
     }
   ],
   "supported_languages": ["en"]
