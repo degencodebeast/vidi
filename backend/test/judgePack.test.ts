@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -11,26 +11,35 @@ import { fileURLToPath } from 'node:url'
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url))
 const read = (path: string): string => readFileSync(join(ROOT, path), 'utf8')
-// Walk the folders, not `git ls-files`: a judge may hold a ZIP with no .git folder.
-const SKIP = new Set(['node_modules', '.git', 'dist', 'data', 'raw', 'SIM.lock'])
+// In a git checkout, list the tracked files. A worktree has a .git FILE, so ask git. With no
+// checkout (a judge's ZIP), walk the folders, skipping only node_modules and .git at the top.
 function walk(dir: string, prefix = ''): string[] {
   const out: string[] = []
   for (const entry of readdirSync(join(dir, prefix), { withFileTypes: true })) {
-    if (SKIP.has(entry.name)) continue
+    if (prefix === '' && (entry.name === 'node_modules' || entry.name === '.git')) continue
     const path = prefix === '' ? entry.name : `${prefix}/${entry.name}`
     if (entry.isDirectory()) out.push(...walk(dir, path))
     else if (entry.isFile()) out.push(path)
   }
   return out
 }
-const tracked = (): string[] => walk(ROOT)
+function files(dir: string): string[] {
+  const git = (args: string[]) => spawnSync('git', args, { cwd: dir, encoding: 'utf8' })
+  const top = git(['rev-parse', '--show-toplevel'])
+  if (top.status === 0 && realpathSync(top.stdout.trim()) === realpathSync(dir)) {
+    const listed = git(['ls-files', '-z'])
+    if (listed.status === 0) return listed.stdout.split('\0').filter((path) => path !== '' && existsSync(join(dir, path)))
+  }
+  return walk(dir)
+}
+const tracked = (): string[] => files(ROOT)
 
 const TICKET_ID = /\b[KNBT]\d{1,2}[a-z]?\b/i
 
 test('judge pack checks run without a git checkout', { skip: process.env.AOH_JUDGE_COPY !== undefined }, () => {
   const copy = mkdtempSync(join(tmpdir(), 'aoh-judge-copy-'))
   try {
-    for (const part of walk(ROOT)) cpSync(join(ROOT, part), join(copy, part), { recursive: true })
+    for (const part of tracked()) cpSync(join(ROOT, part), join(copy, part), { recursive: true })
     assert.equal(existsSync(join(copy, '.git')), false)
     const result = spawnSync('node', ['--test', 'backend/test/judgePack.test.ts'], {
       cwd: copy,
@@ -56,6 +65,29 @@ function proofTable(): string {
   const end = rest.indexOf('\n\n')
   return end < 0 ? rest : rest.slice(0, end)
 }
+
+test('judge pack checks see only tracked files in a git checkout', { skip: process.env.AOH_JUDGE_COPY !== undefined }, () => {
+  const copy = mkdtempSync(join(tmpdir(), 'aoh-judge-git-'))
+  try {
+    for (const part of tracked()) cpSync(join(ROOT, part), join(copy, part), { recursive: true })
+    writeFileSync(join(copy, '.gitignore'), '.worktrees/\n')
+    const run = (...args: string[]) => spawnSync('git', args, { cwd: copy, encoding: 'utf8' })
+    assert.equal(run('init', '-q').status, 0)
+    assert.equal(run('add', '-A').status, 0)
+    // Ignored by git, and named like a ticket: the checks must not see it.
+    mkdirSync(join(copy, '.worktrees', 'K31'), { recursive: true })
+    writeFileSync(join(copy, '.worktrees', 'K31', 'f'), 'x')
+    assert.equal(existsSync(join(copy, '.git')), true)
+    const result = spawnSync('node', ['--test', 'backend/test/judgePack.test.ts'], {
+      cwd: copy,
+      env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '', AOH_JUDGE_COPY: '1' },
+      encoding: 'utf8',
+    })
+    assert.equal(result.status, 0, result.stdout + result.stderr)
+  } finally {
+    rmSync(copy, { recursive: true, force: true })
+  }
+})
 
 test('judge pack no public path names a ticket', () => {
   for (const path of tracked()) {
