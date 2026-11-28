@@ -1197,10 +1197,14 @@ export class DecisionStore {
     } catch (error) {
       // The approve rolled back. The lens learns it from `last_event` (fail closed, no retry). This
       // write is its own top-level transaction; if the store is down for it too, the route still
-      // answers 503 from the first error, so this second failure is dropped on purpose.
+      // answers 503 from the first error, so this second failure is dropped on purpose. Only a
+      // request still pending with no live grant gets it: a refused repeat approve whose refusal
+      // write failed must not say "not approved" over the first approve's grant.
       try {
         this.#transaction(input.now, () => {
-          if (this.#load(input.requestId).exists) {
+          const gate = this.#load(input.requestId)
+          const liveGrant = gate.grants.some((row) => row.consumedAt === null && row.revokedAt === null && row.voidedAt === null)
+          if (gate.exists && gate.state === 'pending' && !liveGrant) {
             this.#setSignal('last_event', { kind: 'approve_failed', request_id: input.requestId }, input.now)
           }
         })

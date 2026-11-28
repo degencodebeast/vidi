@@ -8,7 +8,7 @@ Any refused call: a wrong pairing code, a stale hash, a second consume, a non-ap
 
 ## Screen
 
-The lens draws L6 for these codes: `OVER_CAP`, `NOT_APPROVER`, `ALREADY_DECIDED`, `STALE_TERMS`, `ALREADY_CONSUMED`, `VOIDED_AFTER_EDIT`, `HELD_AFTER_APPROVAL` and `APPROVE_BUSY` (banner at brightness 4, one body line at 3, 3 seconds like any result screen). Any other code draws nothing. A failed lens approve draws `Not approved. Try again.`. The backend sets the L6 event today only for a call on an existing request through the lens decision route, so the live codes are `NOT_APPROVER`, `ALREADY_DECIDED`, `STALE_TERMS` and `ALREADY_CONSUMED`; the lens has copy for the others, and the over-cap fields are not sent yet. The refused card stays as it was, or the result screen of the real state. The bot replies in the thread for Telegram refusals, for example `NOT_APPROVER` or `STALE_TERMS`.
+The lens draws L6 for these codes: `OVER_CAP`, `NOT_APPROVER`, `ALREADY_DECIDED`, `STALE_TERMS`, `ALREADY_CONSUMED`, `VOIDED_AFTER_EDIT`, `HELD_AFTER_APPROVAL` and `APPROVE_BUSY` (banner at brightness 4, one body line at 3, 3 seconds like any result screen). Any other code draws nothing. A failed lens approve draws `#<id> not approved. Try again.`, and only while that request is still pending with no live grant. The backend sets the L6 event today only for a call on an existing request through the lens decision route, so the live codes are `NOT_APPROVER`, `ALREADY_DECIDED`, `STALE_TERMS` and `ALREADY_CONSUMED`; the lens has copy for the others, and the over-cap fields are not sent yet. The refused card stays as it was, or the result screen of the real state. The bot replies in the thread for Telegram refusals, for example `NOT_APPROVER` or `STALE_TERMS`.
 
 ## Evidence
 

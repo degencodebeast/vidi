@@ -1,5 +1,5 @@
 import { drawnTarget, sendDecision, type DecisionAction, type Target } from './input.ts'
-import { CANNOT_REACH_TEXT, UNKNOWN_APPROVE_TEXT, lensViewFrom, type LensAnswer, type LensState } from './lensCopy.ts'
+import { UNKNOWN_APPROVE_TEXT, lensViewFrom, type LensAnswer, type LensState } from './lensCopy.ts'
 import { screenFor, type Screen } from './screens.ts'
 
 /** A read with no answer and no error by then is given up and a fresh one starts (the backend holds a long poll up to 20 s). */
@@ -57,10 +57,6 @@ export class Lens {
   #restarted: AbortController | null = null
   /** TC58: an approve got no answer. Cleared by the next read answer, whatever it is. */
   #unknown = false
-  /** Approve calls not yet answered. While one is open, a failed read must not say "Nothing was decided.". */
-  #approving = 0
-  /** A read failed while an approve was open: the lens says it cannot reach the backend and nothing more. */
-  #unreachable = false
 
   constructor(deps: LensDeps) {
     this.#deps = deps
@@ -68,13 +64,12 @@ export class Lens {
 
   /** The state to draw, or `null` before the first read. While an approve is open and unknown, the lens has nothing to act on. */
   state(): LensState | null {
-    return this.#unknown || this.#unreachable ? { kind: 'down' } : this.#state
+    return this.#unknown ? { kind: 'down' } : this.#state
   }
 
   /** The screen and the card a gesture acts on. While an approve is unknown no card is drawn, so a tap sends nothing. */
   screen(index: number): { screen: Screen; target: Target | null } {
     if (this.#unknown) return { screen: { banner: NONE, body: { text: UNKNOWN_APPROVE_TEXT, color: 4 }, status: NONE, help: NONE }, target: null }
-    if (this.#unreachable) return { screen: { banner: NONE, body: { text: CANNOT_REACH_TEXT, color: 4 }, status: NONE, help: NONE }, target: null }
     if (this.#state === null) return { screen: { banner: NONE, body: NONE, status: NONE, help: NONE }, target: null }
     return { screen: screenFor(this.#state, index), target: drawnTarget(this.#state, index) }
   }
@@ -129,13 +124,7 @@ export class Lens {
    * network error, a 5xx) shows the TC58 lines and starts a fresh read. It never sends a second approve.
    */
   async decide(action: DecisionAction, target: Target): Promise<void> {
-    if (action === 'approve') this.#approving++
-    let outcome: Awaited<ReturnType<typeof sendDecision>>
-    try {
-      outcome = await sendDecision({ backend: this.#deps.backend, fetchFn: this.#deps.fetchFn, wait: this.#deps.wait, action, target })
-    } finally {
-      if (action === 'approve') this.#approving--
-    }
+    const outcome = await sendDecision({ backend: this.#deps.backend, fetchFn: this.#deps.fetchFn, wait: this.#deps.wait, action, target })
     if (action !== 'approve' || !(outcome === 'failed' || outcome === 0 || (typeof outcome === 'number' && outcome >= 500))) return
     this.#unknown = true
     this.#deps.draw()
@@ -167,18 +156,12 @@ export class Lens {
   #accept(answer: LensAnswer): void {
     this.#state = answer
     this.#unknown = false
-    this.#unreachable = false
     this.#deps.draw()
   }
 
-  /** A lost read. An unknown approve keeps its lines (L11 would say "Nothing was decided."). */
+  /** A lost read draws L11. An unknown approve keeps its TC58 lines. */
   #lost(): void {
     if (this.#unknown) return
-    if (this.#approving > 0) {
-      this.#unreachable = true
-      this.#deps.draw()
-      return
-    }
     this.#state = { kind: 'down' }
     this.#deps.draw()
   }

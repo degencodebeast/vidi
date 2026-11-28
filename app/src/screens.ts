@@ -1,6 +1,6 @@
 import {
-  APPROVE_FAILED_TEXT, CARD_HELP, L0_BANNER, L10_TEXT, L8_HELP, L11_TEXT, L5_BANNER, RESULT_HELP,
-  bannerText, cardBodyText, eventCopy, heardText, lastLineText, voidedBodyText, whyBannerText, whyBodyText, type LensCard, type LensState, type LensView,
+  CARD_HELP, L0_BANNER, L10_TEXT, L8_HELP, L11_TEXT, L5_BANNER, RESULT_HELP,
+  approveFailedText, bannerText, cardBodyText, eventCopy, heardText, lastLineText, voidedBodyText, whyBannerText, whyBodyText, type LensCard, type LensState, type LensView,
 } from './lensCopy.ts'
 
 /** The four fixed containers, made once at start-up. Positions are the spec's; only `body` takes touch events. */
@@ -47,7 +47,7 @@ export function screenFor(state: LensState, index: number): Screen {
 function resultScreen({ last_event }: LensView): Screen | null {
   if (last_event === null) return null
   if (last_event.kind === 'approve_failed') {
-    return { banner: NONE, body: { text: APPROVE_FAILED_TEXT, color: 4 }, status: NONE, help: { text: RESULT_HELP, color: 1 } }
+    return { banner: NONE, body: { text: approveFailedText(last_event.request_id), color: 4 }, status: NONE, help: { text: RESULT_HELP, color: 1 } }
   }
   const copy = eventCopy(last_event)
   if (copy === null) return null

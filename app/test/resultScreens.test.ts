@@ -138,9 +138,9 @@ test('L7 why: only the card at the lens index turns into L7', () => {
   assert.match(screenFor(state, 1).banner.text, /^#13 Why\?/)
 })
 
-test('approve_failed: one line, and the help line to try again', () => {
+test('approve_failed: one line naming the request, and the help line to try again', () => {
   const s = screenFor(stateOf(body([card()], { last_event: { kind: 'approve_failed', request_id: 13 } })), 0)
-  assert.equal(s.body.text, 'Not approved. Try again.')
+  assert.equal(s.body.text, '#13 not approved. Try again.')
   assert.equal(s.body.color, 4)
   assert.equal(s.banner.text, '')
   assert.equal(s.help.text, 'tap approve . say "hold"')
