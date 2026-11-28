@@ -29,6 +29,18 @@ const server = startHttp({
   // One silent speech call at start, so the first voice command is not a cold start (TC18).
   warmUp: true,
   port: config.port,
+  // §6: the agent hook runs only when its shared secret is set; it posts cards like intake.
+  ...(config.hookSecret === null
+    ? {}
+    : {
+        hook: {
+          secret: config.hookSecret,
+          requesters: config.hookRequesters,
+          capMinor: config.capMinor,
+          chatId: () => intake.activeChatId(),
+          ...(intake.cards === undefined ? {} : { cards: intake.cards }),
+        },
+      }),
 })
 
 let running = true

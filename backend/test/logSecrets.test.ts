@@ -170,3 +170,67 @@ test('§8 no log line prints the pairing code or the bot token', async () => {
     assert.ok(!refusals.includes(secret), `refusals.log prints the ${name}`)
   }
 })
+
+test('log secrets never print ANTHROPIC_API_KEY', async () => {
+  const { runClaudeAgent, createClaudeClient, checkKeyLine } = await import('../../scripts/claude-agent.ts')
+  const key = 'sk-ant-api-TEST-key-never-in-a-log-0123456789'
+  const hookSecret = 'test-hook-secret-0123456789abcdef-never-in-a-log'
+  const dir = mkdtempSync(join(tmpdir(), 'aoh-agent-secrets-'))
+  const actionsLog = join(dir, 'ACTIONS.log')
+  // The Messages API at the fetch boundary: the real client runs. Each answer echoes the key back,
+  // as an error body might, so a log of the answer would show it.
+  const answers = [
+    () => new Response(JSON.stringify({ type: 'error', error: { message: `invalid x-api-key ${key}` } }), { status: 401 }),
+    () => {
+      throw new Error(`connect failed for x-api-key: ${key}`)
+    },
+    () =>
+      new Response(
+        JSON.stringify({
+          id: 'msg_test',
+          stop_reason: 'tool_use',
+          content: [{ type: 'tool_use', id: 't', name: 'submit_spend_request', input: { payee: key, amount: 'x', currency: 'USD', reason: key } }],
+          usage: { input_tokens: 10, output_tokens: 5 },
+        }),
+        { status: 200 },
+      ),
+  ]
+  const claudeFetch = (async (input: RequestInfo | URL) => {
+    assert.equal(String(input), 'https://api.anthropic.com/v1/messages')
+    const next = answers.shift()
+    assert.ok(next !== undefined)
+    return next()
+  }) as typeof fetch
+  const hookBodies: string[] = []
+  const hookFetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    hookBodies.push(String(init?.body ?? ''))
+    return new Response('{}', { status: 500 })
+  }) as typeof fetch
+  const env = { ANTHROPIC_API_KEY: key, AOH_HOOK_SECRET: hookSecret, AOH_BASE: 'http://127.0.0.1:9', AOH_ACTIONS_LOG: actionsLog }
+  const results: string[] = []
+  const output = await captureOutput(async () => {
+    for (let i = 0; i < 3; i++) {
+      const result = await runClaudeAgent({
+        env,
+        clientFor: (apiKey) => createClaudeClient({ apiKey, fetchImpl: claudeFetch }),
+        fetchImpl: hookFetch,
+      })
+      results.push(JSON.stringify(result))
+    }
+    process.stdout.write(`${checkKeyLine(env)}\n`)
+  })
+  assert.match(output, /"event":"agent.no_request"/, 'the runs wrote log lines to check')
+  assert.match(output, /ANTHROPIC_API_KEY: present/)
+  const logged = readFileSync(actionsLog, 'utf8')
+  assert.equal(logged.trim().split('\n').length, 6, 'a started line and a cost line per call')
+  for (const [where, text] of [
+    ['a log line', output],
+    ['ACTIONS.log', logged],
+    ['a run result', results.join('\n')],
+    ['a hook body', hookBodies.join('\n')],
+  ] as const) {
+    assert.ok(!text.includes(key), `${where} prints the Anthropic key`)
+    assert.ok(!text.includes(key.slice(8, 30)), `${where} prints part of the Anthropic key`)
+    assert.ok(!text.includes(hookSecret), `${where} prints the hook secret`)
+  }
+})

@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { CardService } from './card.ts'
 import { handleGrantRequest } from './grantRoutes.ts'
+import { handleHookRequest, type HookOptions } from './hook.ts'
 import { CORS, hasUnsafePathSegment, json, rawPath, readBody } from './httpShared.ts'
 import { handleLensRequest, LENS_HOLD_MS } from './lensRoutes.ts'
 import { log } from './log.ts'
@@ -79,6 +80,7 @@ export function startHttp({
   speech = {},
   speechLimitMs = SPEECH_LIMIT_MS,
   warmUp = false,
+  hook,
 }: {
   /** The decision module: the lens, decision, grant and consume routes all use it (§12 W1). */
   store: DecisionStore
@@ -99,6 +101,8 @@ export function startHttp({
   speechLimitMs?: number
   /** Runs one silent speech call at start, without waiting for it (TC18). The backend sets it. */
   warmUp?: boolean
+  /** §6 `POST /hook/request`. Without it the hook answers 503 (no shared secret configured). */
+  hook?: HookOptions
 }): Server {
   const lens = { store, pairing, approvers, approverName, ...(cards === undefined ? {} : { cards }), now, holdMs: lensHoldMs }
   const engine = createVoiceEngine({ speech: createSpeechToText(speech), limitMs: speechLimitMs })
@@ -119,6 +123,7 @@ export function startHttp({
     if (req.method === 'GET' && url.pathname === '/api/health') return json(res, 200, { ok: true })
     if (handleLensRequest(lens, req, res)) return
     if (handleVoiceRequest(voice, req, res)) return
+    if (handleHookRequest({ store, hook, now }, req, res)) return
     if (
       handleGrantRequest({
         decisionStore: store,
