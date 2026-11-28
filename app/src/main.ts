@@ -5,13 +5,13 @@ import {
   TextContainerUpgrade,
   OsEventTypeList,
 } from '@evenrealities/even_hub_sdk'
-import { BACKEND_DOWN_TEXT, UNPAIRED_TEXT, lensText, lensViewFrom } from './lensCopy.ts'
+import { lensViewFrom, type LensState } from './lensCopy.ts'
+import { CONTAINERS, clampIndex, paneChanges, screenFor, type PaneKey, type Screen } from './screens.ts'
 import { PAIR_MESSAGES, authedFetch, codeFromSearch, loadToken, pairingPageNeeded, submitCode } from './pairing.ts'
 
 const BACKEND = import.meta.env.VITE_AOH_BACKEND_URL ?? 'http://localhost:8787'
 const REQUEST_TIMEOUT_MS = 25_000
 const RETRY_MS = 2_000
-const CONTAINER = { containerID: 1, containerName: 'main' } as const
 
 const storage = window.localStorage
 /** Every lens call goes through this, so `X-Device-Token` is on each one. */
@@ -19,32 +19,56 @@ const lensFetch = authedFetch(fetch, () => loadToken(storage))
 
 const bridge = await waitForEvenAppBridge()
 
-let shown = 'Loading requests...'
+let shown: Screen = {
+  banner: { text: '', color: 3 },
+  body: { text: 'Loading requests...', color: 4 },
+  status: { text: '', color: 2 },
+  help: { text: '', color: 1 },
+}
+/** The four containers are made once; every later screen is a `textContainerUpgrade` on them (never a rebuild: it flickers). */
 await bridge.createStartUpPageContainer(
   new CreateStartUpPageContainer({
-    containerTotalNum: 1,
-    textObject: [
-      new TextContainerProperty({
-        xPosition: 0,
-        yPosition: 0,
-        width: 576,
-        height: 288,
-        borderWidth: 0,
-        borderColor: 5,
-        paddingLength: 4,
-        ...CONTAINER,
-        content: shown,
-        isEventCapture: 1,
-      }),
-    ],
+    containerTotalNum: 4,
+    textObject: (Object.keys(CONTAINERS) as PaneKey[]).map(
+      key =>
+        new TextContainerProperty({
+          xPosition: CONTAINERS[key].x,
+          yPosition: CONTAINERS[key].y,
+          width: CONTAINERS[key].width,
+          height: CONTAINERS[key].height,
+          borderWidth: CONTAINERS[key].borderWidth,
+          borderColor: 5,
+          paddingLength: 4,
+          containerID: CONTAINERS[key].id,
+          containerName: CONTAINERS[key].name,
+          content: shown[key].text,
+          textColor: shown[key].color,
+          isEventCapture: CONTAINERS[key].isEventCapture,
+        }),
+    ),
   }),
 )
 
-/** Updates the one text container in place, and only when the text changed (no flicker, no wasted Bluetooth writes). */
-function show(text: string): void {
-  if (text === shown) return
-  shown = text
-  bridge.textContainerUpgrade(new TextContainerUpgrade({ ...CONTAINER, content: text }))
+let state: LensState | null = null
+/** Which card of the queue the lens shows. Kept here: a swipe moves it with no backend call. */
+let index = 0
+
+/** Draws the current screen. Only the containers whose text or brightness changed are written (no flicker, no wasted Bluetooth writes). */
+function render(): void {
+  if (state === null) return
+  const next = screenFor(state, index)
+  for (const { key, pane } of paneChanges(shown, next)) {
+    bridge.textContainerUpgrade(
+      new TextContainerUpgrade({ containerID: CONTAINERS[key].id, containerName: CONTAINERS[key].name, content: pane.text, textColor: pane.color }),
+    )
+  }
+  shown = next
+}
+
+function show(next: LensState): void {
+  state = next
+  if (next.kind === 'view') index = clampIndex(index, next.view.cards.length)
+  render()
 }
 
 /**
@@ -72,18 +96,18 @@ async function follow(): Promise<void> {
       if (!response.ok || answer === null) throw new Error('bad lens view')
       if (answer.kind === 'unpaired') {
         version = answer.version
-        show(UNPAIRED_TEXT)
+        show(answer)
         mountPairingPage(false)
       } else {
         version = answer.view.version
-        show(lensText(answer.view))
+        show(answer)
       }
     } catch {
       version = ''
       // A new pairing aborts the poll on purpose; that is not a lost backend.
       if (own.signal.aborted) continue
       // Never show a stale request as pending.
-      show(BACKEND_DOWN_TEXT)
+      show({ kind: 'down' })
       await pause(RETRY_MS)
     }
   }
@@ -155,6 +179,13 @@ const unsubscribe = bridge.onEvenHubEvent(event => {
   const textType = eventTypeOf(event.textEvent)
   if (sysType === OsEventTypeList.DOUBLE_CLICK_EVENT || textType === OsEventTypeList.DOUBLE_CLICK_EVENT) {
     bridge.shutDownPageContainer(1)
+    return
+  }
+  // Swipes move through the queue on the lens, with no backend call.
+  const swipe = textType === OsEventTypeList.SCROLL_BOTTOM_EVENT || sysType === OsEventTypeList.SCROLL_BOTTOM_EVENT ? 1 : textType === OsEventTypeList.SCROLL_TOP_EVENT || sysType === OsEventTypeList.SCROLL_TOP_EVENT ? -1 : 0
+  if (swipe !== 0 && state?.kind === 'view') {
+    index = clampIndex(index + swipe, state.view.cards.length)
+    render()
     return
   }
   if (sysType === OsEventTypeList.SYSTEM_EXIT_EVENT || sysType === OsEventTypeList.ABNORMAL_EXIT_EVENT) {
