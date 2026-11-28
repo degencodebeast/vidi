@@ -386,12 +386,12 @@ test('§10 teammate_reply is one line and cut to fit', async () => {
   const h = open()
   const cardId = await createRequest(h)
   await askWhy(h, cardId)
-  const text = 'New vendor.\nQuote attached\r\nin the\u2028thread\tand a lot more words after that'
+  const text = `New vendor.\nQuote attached\r\nin the\u2028thread\tand ${'more words '.repeat(15)}`
 
   await h.deliver(say({ fromId: TEAMMATE, text, messageId: 20, replyTo: botMessage(cardId, T2) }))
 
   const kept = h.store.get(1)?.teammateReply ?? ''
-  assert.equal(kept, 'New vendor. Quote attached in t...')
+  assert.equal(kept, `New vendor. Quote attached in the thread and ${'more words '.repeat(15)}`.slice(0, TEAMMATE_REPLY_MAX - 3).trimEnd() + '...')
   assert.equal(/[\r\n\u2028\u2029\t]/.test(kept), false)
   assert.ok([...kept].length <= TEAMMATE_REPLY_MAX)
   assert.equal(lensCard(h.store)?.teammate_reply, kept)
