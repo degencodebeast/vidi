@@ -9,7 +9,7 @@
 // --check: the output exists, the label "Simulated lens view" is drawn on it, and no video file is in the repo.
 // Text is drawn from a built-in 5x7 bitmap font, because this ffmpeg build has no drawtext filter.
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, readdirSync, lstatSync, realpathSync, existsSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, readdirSync, lstatSync, readlinkSync, realpathSync, existsSync, rmSync, openSync, readSync, closeSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, relative, resolve, isAbsolute, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -23,7 +23,9 @@ export const CAPTION = 'An agent wants to spend. You are away from the desk.'
 const W = 1920, H = 1080, LENS_W = 1152, LENS_H = 576
 const LABEL_BOX = { x: 48, y: 48, scale: 5, pad: 16 }
 const CAPTION_BOX = { scale: 4, pad: 20, bottom: 80 }
-const VIDEO_EXT = /\.(mp4|mov|mkv|m4v|webm|avi)$/i
+// No ".ts": that is TypeScript here. A transport stream is found by its content instead.
+const VIDEO_EXT = /\.(mp4|mov|mkv|m4v|webm|avi|mpg|mpeg|ogv|flv|wmv|3gp|gif)$/i
+const BIG_UNTRACKED = 1_000_000
 
 // ---------- bitmap text ----------
 
@@ -127,20 +129,30 @@ function git(args, cwd) {
 
 /** The checkout this helper lives in, and the main checkout when this is a worktree. */
 export function repoRoots(root = ROOT) {
-  const roots = new Set([realpathSync(root)])
+  const roots = new Set([realpathSync.native(root)])
   const top = git(['rev-parse', '--show-toplevel'], root)
-  if (top) roots.add(realpathSync(top))
+  if (top) roots.add(realpathSync.native(top))
   const common = git(['rev-parse', '--path-format=absolute', '--git-common-dir'], root)
-  if (common) roots.add(realpathSync(basename(common) === '.git' ? dirname(common) : common))
+  if (common) roots.add(realpathSync.native(basename(common) === '.git' ? dirname(common) : common))
   return [...roots]
 }
 
-/** The real path of a path that may not exist yet: resolve the nearest existing parent, keep the rest. */
-export function realTarget(p) {
-  let cur = resolve(p)
-  const tail = []
-  while (!existsSync(cur)) { tail.unshift(basename(cur)); const up = dirname(cur); if (up === cur) break; cur = up }
-  return join(realpathSync(cur), ...tail)
+/**
+ * Where a path really lands, even when it does not exist yet. Each part is looked at with lstat: a link is followed
+ * (a link that points nowhere too), and the existing part gets its true letter case from the disk.
+ */
+export function realTarget(p, depth = 0) {
+  if (depth > 40) throw new Error('too many links in a path')
+  const parts = resolve(p).split(sep).filter(Boolean)
+  let cur = sep
+  for (let i = 0; i < parts.length; i++) {
+    const next = join(cur, parts[i]), rest = parts.slice(i + 1)
+    let st
+    try { st = lstatSync(next) } catch { return join(realpathSync.native(cur), parts[i], ...rest) }
+    if (st.isSymbolicLink()) return realTarget(join(resolve(cur, readlinkSync(next)), ...rest), depth + 1)
+    cur = next
+  }
+  return realpathSync.native(cur)
 }
 
 export function isInsideRepo(p, roots = repoRoots()) {
@@ -148,21 +160,46 @@ export function isInsideRepo(p, roots = repoRoots()) {
   return roots.some(r => real === r || real.startsWith(r + sep))
 }
 
-/** Video files in the repo: tracked by git, or anywhere in the worktree (symlinks included), outside node_modules and .git. */
+/** True when the first bytes are a video container header: MP4/MOV, Matroska/WebM, AVI, MPEG program stream, MPEG transport stream. */
+export function hasVideoHeader(head) {
+  if (head.length >= 8 && head.toString('latin1', 4, 8) === 'ftyp') return true
+  if (head.length >= 4 && head.readUInt32BE(0) === 0x1a45dfa3) return true
+  if (head.length >= 12 && head.toString('latin1', 0, 4) === 'RIFF' && head.toString('latin1', 8, 12) === 'AVI ') return true
+  if (head.length >= 4 && head.readUInt32BE(0) === 0x000001ba) return true
+  return head.length > 376 && head[0] === 0x47 && head[188] === 0x47 && head[376] === 0x47
+}
+
+function headOf(file) {
+  const fd = openSync(file, 'r')
+  try {
+    const buf = Buffer.alloc(400), n = readSync(fd, buf, 0, 400, 0)
+    return buf.subarray(0, n)
+  } finally { closeSync(fd) }
+}
+
+/**
+ * Video files in the repo, by name or by content: tracked by git, or anywhere in the worktree (symlinks included),
+ * outside node_modules and .git. A file with a video header is flagged whatever its name, and so is any
+ * untracked file over 1 MB.
+ */
 export function scanForClips({ root = ROOT } = {}) {
   const found = new Set()
   const tracked = git(['ls-files', '-z'], root)
-  for (const f of tracked ? tracked.split('\0') : []) if (VIDEO_EXT.test(f)) found.add(f)
+  const trackedSet = new Set(tracked ? tracked.split('\0').filter(Boolean) : [])
+  for (const f of trackedSet) if (VIDEO_EXT.test(f)) found.add(f)
   const walk = dir => {
     for (const name of readdirSync(dir)) {
       if (name === 'node_modules' || name === '.git') continue
-      const full = join(dir, name), st = lstatSync(full)
+      const full = join(dir, name), st = lstatSync(full), rel = relative(root, full)
       if (st.isSymbolicLink()) {
         let target = ''
         try { target = realpathSync(full) } catch { target = full }
-        if (VIDEO_EXT.test(name) || VIDEO_EXT.test(target)) found.add(relative(root, full))
+        if (VIDEO_EXT.test(name) || VIDEO_EXT.test(target)) found.add(rel)
       } else if (st.isDirectory()) walk(full)
-      else if (VIDEO_EXT.test(name)) found.add(relative(root, full))
+      else if (st.isFile()) {
+        if (VIDEO_EXT.test(name)) found.add(rel)
+        else if (hasVideoHeader(headOf(full)) || (st.size > BIG_UNTRACKED && !trackedSet.has(rel.split(sep).join('/')))) found.add(rel)
+      }
     }
   }
   walk(root)
@@ -171,13 +208,20 @@ export function scanForClips({ root = ROOT } = {}) {
 
 // ---------- compose ----------
 
-function runFfmpeg(args) {
+/** Takes every secret string, and then any absolute path, out of a message. */
+export function scrub(text, secrets = []) {
+  let out = text
+  for (const sec of [...new Set(secrets)].filter(x => x && x.length > 1).sort((a, b) => b.length - a.length)) out = out.split(sec).join('<clip>')
+  return out.replaceAll(/(?:\/[^\s|:]*)+/g, '<path>')
+}
+
+function runFfmpeg(args, secrets = []) {
   return new Promise((res, rej) => {
     const p = spawn('ffmpeg', ['-loglevel', 'error', '-y', ...args], { stdio: ['ignore', 'ignore', 'pipe'] })
     let err = ''
     p.stderr.on('data', d => { err += d })
     p.on('error', rej)
-    p.on('close', code => (code === 0 ? res() : rej(new Error(`ffmpeg failed: ${err.trim().split('\n').slice(-3).join(' | ').replaceAll(/\S*\.(mp4|mov|mkv)/gi, '<file>')}`))))
+    p.on('close', code => (code === 0 ? res() : rej(new Error(`ffmpeg failed: ${scrub(err.trim().split('\n').slice(-3).join(' | '), secrets)}`))))
   })
 }
 
@@ -218,7 +262,7 @@ export async function composeOpening({ clip, frames, out, duration = 12, arrive 
     ].join(';')
     mkdirSync(dirname(resolve(out)), { recursive: true })
     await runFfmpeg(['-stream_loop', '-1', '-i', clip, ...lensInput(frames, temp, fps), '-i', label, '-i', caption, '-filter_complex', graph,
-      '-t', String(duration), '-r', String(fps), '-c:v', 'libx264', '-crf', '18', '-an', '-metadata', `comment=${LABEL}`, '-movflags', '+faststart', out])
+      '-t', String(duration), '-r', String(fps), '-c:v', 'libx264', '-crf', '18', '-an', '-metadata', `comment=${LABEL}`, '-movflags', '+faststart', out], [clip, resolve(clip), realTarget(clip), basename(clip), dirname(resolve(clip))])
   } finally { rmSync(temp, { recursive: true, force: true }) }
   return { out, duration }
 }
@@ -245,12 +289,16 @@ export async function checkOpening({ out, root = ROOT }) {
 
 const USAGE = 'usage: opening.mjs --clip <file> --frames <png|takeDir> --out <file> [--duration 12] [--arrive 2]\n       opening.mjs --check --out <file>'
 
+const KNOWN = new Set(['check', 'clip', 'frames', 'out', 'duration', 'arrive'])
+
+// Messages here never carry an argument value: a clip path passed by mistake must not reach the screen.
 function parseFlags(argv) {
   const flags = {}
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
-    if (!a.startsWith('--')) throw new Error(`unexpected argument ${a}`)
+    if (!a.startsWith('--')) throw new Error('an argument has no option name before it')
     const key = a.slice(2), next = argv[i + 1]
+    if (!KNOWN.has(key)) throw new Error('an option is not known')
     if (key === 'check') flags.check = true
     else if (next === undefined || next.startsWith('--')) throw new Error(`--${key} needs a value`)
     else { flags[key] = next; i++ }

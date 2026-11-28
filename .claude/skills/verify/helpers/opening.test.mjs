@@ -3,6 +3,7 @@
 import { test, describe } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, symlinkSync, rmSync } from 'node:fs'
+import { Buffer } from 'node:buffer'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -125,7 +126,7 @@ describe('Claim rules: the street clip never enters the repo', () => {
 
   test('Claim rules: the helper source never copies, links or moves a file and names no private path', () => {
     const src = readFileSync(HELPER, 'utf8')
-    assert.doesNotMatch(src, /copyFile|cpSync|symlinkSync|linkSync|renameSync/)
+    assert.doesNotMatch(src, /\b(copyFile\w*|cpSync|symlinkSync|linkSync|renameSync)/)
     // Built from pieces so this file does not match its own folder scan.
     for (const bad of [['/Us', 'ers/'], ['.scr', 'atch'], ['even', '-realities'], ['pex', 'els']].map(p => p.join(''))) assert.ok(!src.toLowerCase().includes(bad.toLowerCase()), `the helper names "${bad}"`)
   })
@@ -147,5 +148,75 @@ describe('Claim rules: the street clip never enters the repo', () => {
     const r = run(['--clip', clip, '--frames', FRAME, '--out', out, '--duration', '1', '--arrive', '0.5'])
     assert.equal(r.status, 0, r.stderr)
     assert.doesNotMatch(r.stdout + r.stderr, /synthetic-street/)
+  })
+})
+
+describe('Claim rules: review findings on the clip and output guard', () => {
+  const REPO = join(here, '..', '..', '..', '..')
+
+  test('Claim rules: an ffmpeg failure never prints the clip path, even with spaces or other extensions', { skip: !ffmpegOk && 'no ffmpeg' }, () => {
+    for (const name of ['bad clip.webm', 'bad.m4v', 'bad.avi', 'no-extension', 'odd name.xyz']) {
+      const d = join(tmp(), 'a folder with spaces'), clip = join(d, name)
+      mkdirSync(d)
+      writeFileSync(clip, 'this is not a video')
+      const r = run(['--clip', clip, '--frames', FRAME, '--out', join(tmp(), 'o.mp4'), '--duration', '1'])
+      assert.equal(r.status, 1, name)
+      const text = r.stdout + r.stderr
+      assert.match(text, /ffmpeg failed/)
+      for (const part of [clip, d, name, 'a folder with spaces']) assert.ok(!text.includes(part), `"${part}" leaked for ${name}: ${text}`)
+    }
+  })
+
+  test('Claim rules: a stray argument is never echoed', () => {
+    const secret = join(tmp(), 'street-secret-name.mp4')
+    for (const args of [[secret], ['--clip', secret, secret], ['--check', secret], [`--${secret}`, 'x']]) {
+      const r = run(args)
+      assert.notEqual(r.status, 0)
+      assert.ok(!(r.stdout + r.stderr).includes('street-secret-name'), `echoed for ${args.join(' ')}`)
+    }
+  })
+
+  test('Claim rules: a case-variant out path into the repo is refused', { skip: !ffmpegOk && 'no ffmpeg' }, () => {
+    const variant = join(REPO.toLowerCase(), 'evidence', 'case-variant-out.mp4')
+    if (!existsSync(join(REPO.toLowerCase(), 'evidence'))) return // a case-sensitive disk cannot reach the repo by a case variant
+    const d = tmp()
+    const r = run(['--clip', synthClip(d), '--frames', FRAME, '--out', variant, '--duration', '1'])
+    assert.equal(r.status, 1)
+    assert.match(r.stderr, /inside the repo/i)
+    assert.ok(!existsSync(join(REPO, 'evidence', 'case-variant-out.mp4')))
+  })
+
+  test('Claim rules: a dangling link into the repo is refused', { skip: !ffmpegOk && 'no ffmpeg' }, () => {
+    const d = tmp(), clip = synthClip(d)
+    const fileLink = join(d, 'out-link.mp4'), dirLink = join(d, 'dir-link')
+    symlinkSync(join(REPO, 'evidence', 'dangling-target.mp4'), fileLink)
+    symlinkSync(join(REPO, 'evidence', 'dangling-dir'), dirLink)
+    for (const out of [fileLink, join(dirLink, 'o.mp4')]) {
+      const r = run(['--clip', clip, '--frames', FRAME, '--out', out, '--duration', '1'])
+      assert.equal(r.status, 1)
+      assert.match(r.stderr, /inside the repo/i)
+    }
+    assert.ok(!existsSync(join(REPO, 'evidence', 'dangling-target.mp4')))
+    assert.ok(!existsSync(join(REPO, 'evidence', 'dangling-dir')))
+  })
+
+  test('Claim rules: the check finds a video by content, whatever its name', () => {
+    const d = gitRepo()
+    const pad = (...b) => Buffer.concat([Buffer.from(b), Buffer.alloc(400)])
+    const files = {
+      'a-notes.txt': Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from('ftypisom'), Buffer.alloc(400)]),
+      'b.dat': pad(0x1a, 0x45, 0xdf, 0xa3),
+      'c.bin': Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('AVI LIST'), Buffer.alloc(400)]),
+      'd.bin': pad(0, 0, 1, 0xba),
+      'e.bin': (() => { const b = Buffer.alloc(600); for (const o of [0, 188, 376]) b[o] = 0x47; return b })(),
+      'f.thing': Buffer.alloc(1_100_000, 1),
+      'g.gif': Buffer.from('GIF89a'),
+      'h.mpeg': Buffer.from('x'),
+    }
+    const innocent = { 'src.ts': Buffer.from('export const x = 1\n'), 'text.txt': Buffer.from('hello'), 'big-tracked.json': Buffer.alloc(1_100_000, 0x20) }
+    for (const [n, b] of Object.entries({ ...files, ...innocent })) writeFileSync(join(d, n), b)
+    spawnSync('git', ['-C', d, 'add', 'a-notes.txt', 'big-tracked.json', 'src.ts', 'text.txt'])
+    const found = op.scanForClips({ root: d }).sort()
+    assert.deepEqual(found, ['a-notes.txt', 'b.dat', 'c.bin', 'd.bin', 'e.bin', 'f.thing', 'g.gif', 'h.mpeg'])
   })
 })
