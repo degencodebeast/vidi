@@ -26,6 +26,12 @@ export type OutboxOptions = {
   appendLog?: OutboxLogAppender
   /** A send that does not settle in this time is an unknown result (TC23). Default 10 s. */
   sendTimeoutMs?: number
+  /**
+   * Milliseconds now (default `Date.now`). A drain without a `now` reads it, and every pass reads
+   * it again after each send, so a retry wait counts from when the failure is known, not from
+   * when the pass began. Tests pass a fake clock.
+   */
+  clock?: () => number
 }
 
 const DEFAULT_SEND_TIMEOUT_MS = 10_000
@@ -256,6 +262,7 @@ export class Outbox {
   #telegram: OutboxTelegram | undefined
   #appendLog: OutboxLogAppender | undefined
   #sendTimeoutMs: number
+  #clock: () => number
   #draining: Promise<OutboxDrainResult> | null = null
 
   constructor(db: DatabaseSync, options: OutboxOptions = {}) {
@@ -264,6 +271,7 @@ export class Outbox {
     this.#telegram = options.telegram
     this.#appendLog = options.appendLog
     this.#sendTimeoutMs = options.sendTimeoutMs ?? DEFAULT_SEND_TIMEOUT_MS
+    this.#clock = options.clock ?? (() => Date.now())
   }
 
   /** K10 wires the real port and the log after the store exists; tests use this to install fakes. */
@@ -271,6 +279,7 @@ export class Outbox {
     if (options.telegram !== undefined) this.#telegram = options.telegram
     if (options.appendLog !== undefined) this.#appendLog = options.appendLog
     if (options.sendTimeoutMs !== undefined) this.#sendTimeoutMs = options.sendTimeoutMs
+    if (options.clock !== undefined) this.#clock = options.clock
   }
 
   /** Called inside the decision transaction. The row commits or rolls back with the decision. */
@@ -303,7 +312,7 @@ export class Outbox {
     return row === undefined ? null : row.last_error
   }
 
-  pending(now: Date = new Date()): number {
+  pending(now: Date = new Date(this.#clock())): number {
     const row = this.#db.prepare("SELECT count(*) AS n FROM outbox WHERE status = 'pending' AND due_at <= ?").get(now.toISOString()) as
       | { n: number }
       | undefined
@@ -316,10 +325,14 @@ export class Outbox {
    * waits for it and then runs its own, so a row committed during a send is not skipped and no two
    * passes send the same row.
    */
-  drain(now: Date = new Date()): Promise<OutboxDrainResult> {
+  drain(now: Date = new Date(this.#clock())): Promise<OutboxDrainResult> {
+    // `now` picks the due rows. The time a row is marked is `now` plus the clock time that passed
+    // since this call, which includes any wait behind an earlier pass and each send before it.
+    const calledAt = this.#clock()
+    const at = (): Date => new Date(now.getTime() + Math.max(0, this.#clock() - calledAt))
     let refusals: OutboxDrainResult
     try {
-      refusals = this.#drainRefusals(now)
+      refusals = this.#drainRefusals(now, at)
     } catch (error) {
       log('error', 'outbox.drain_failed', { message: messageOf(error) })
       refusals = EMPTY_RESULT
@@ -342,7 +355,7 @@ export class Outbox {
 
     const previous = this.#draining ?? Promise.resolve<OutboxDrainResult>(EMPTY_RESULT)
     const run = previous
-      .then(() => this.#drainTelegram(now))
+      .then(() => this.#drainTelegram(now, at))
       .catch((error: unknown) => {
         log('error', 'outbox.drain_failed', { message: messageOf(error) })
         return EMPTY_RESULT
@@ -370,7 +383,7 @@ export class Outbox {
     }
   }
 
-  #drainRefusals(now: Date): OutboxDrainResult {
+  #drainRefusals(now: Date, at: () => Date): OutboxDrainResult {
     const result: OutboxDrainResult = { ...EMPTY_RESULT }
     if (this.#appendLog === undefined) return result
     let rows: OutboxRow[]
@@ -385,25 +398,25 @@ export class Outbox {
     for (const row of rows) {
       const item = parsePayload(row)
       if (item === null || item.kind !== 'refusal_log') {
-        this.#markFailed(row.id, now, 'unreadable outbox payload')
+        this.#markFailed(row.id, at(), 'unreadable outbox payload')
         result.failed += 1
         continue
       }
       try {
         this.#appendLog(item.record)
       } catch (error) {
-        this.#markRetry(row.id, new Date(now.getTime() + 1_000), messageOf(error))
+        this.#markRetry(row.id, new Date(at().getTime() + 1_000), messageOf(error))
         result.retried += 1
         log('warn', 'outbox.retry', { id: row.id, kind: row.kind, reason: messageOf(error) })
         continue
       }
-      this.#markDone(row.id, now)
+      this.#markDone(row.id, at())
       result.done += 1
     }
     return result
   }
 
-  async #drainTelegram(now: Date): Promise<OutboxDrainResult> {
+  async #drainTelegram(now: Date, at: () => Date): Promise<OutboxDrainResult> {
     const result: OutboxDrainResult = { ...EMPTY_RESULT }
     const telegram = this.#telegram
     if (telegram === undefined) return result
@@ -422,7 +435,7 @@ export class Outbox {
     for (const row of rows) {
       const item = parsePayload(row)
       if (item === null || item.kind === 'refusal_log') {
-        this.#markFailed(row.id, now, 'unreadable outbox payload')
+        this.#markFailed(row.id, at(), 'unreadable outbox payload')
         result.failed += 1
         continue
       }
@@ -443,14 +456,15 @@ export class Outbox {
           )
         }
       } catch (error) {
+        const failedAt = at()
         const failure = classifyTelegramFailure(error)
         if (failure.action === 'done') {
-          this.#markDone(row.id, now)
+          this.#markDone(row.id, failedAt)
           result.done += 1
           continue
         }
         if (failure.action === 'failed') {
-          this.#markFailed(row.id, now, failure.reason)
+          this.#markFailed(row.id, failedAt, failure.reason)
           result.failed += 1
           log('error', 'outbox.failed', {
             id: row.id,
@@ -463,7 +477,7 @@ export class Outbox {
         // Only an unknown result uses one of the 10 tries; a 429 only waits for `retry_after`.
         const nextAttempt = failure.backoff ? row.attempts + 1 : row.attempts
         if (failure.backoff && nextAttempt >= MAX_TRIES) {
-          this.#markFailed(row.id, now, failure.reason)
+          this.#markFailed(row.id, failedAt, failure.reason)
           result.failed += 1
           log('error', 'outbox.failed', {
             id: row.id,
@@ -475,7 +489,7 @@ export class Outbox {
           continue
         }
         const delayMs = failure.backoff ? backoffDelayMs(nextAttempt) : (failure.retryAfterMs ?? 0)
-        this.#markRetry(row.id, new Date(now.getTime() + delayMs), failure.reason, failure.backoff)
+        this.#markRetry(row.id, new Date(failedAt.getTime() + delayMs), failure.reason, failure.backoff)
         result.retried += 1
         log('warn', 'outbox.retry', {
           id: row.id,
@@ -485,7 +499,7 @@ export class Outbox {
         })
         continue
       }
-      this.#markDone(row.id, now)
+      this.#markDone(row.id, at())
       result.done += 1
     }
     return result
