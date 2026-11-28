@@ -30,6 +30,14 @@ export function needsPairing(storage: TokenStorage): boolean {
   return loadToken(storage) === null
 }
 
+/**
+ * The pairing page shows while no token is stored, and also while the lens answer is `paired: false`
+ * (§8: an unknown token reads as unpaired), so a stale token never strands the approver.
+ */
+export function pairingPageNeeded(storage: TokenStorage, lensPaired: boolean | null): boolean {
+  return needsPairing(storage) || lensPaired === false
+}
+
 export function deviceHeaders(token: string | null): Record<string, string> {
   return token === null ? {} : { [DEVICE_TOKEN_HEADER]: token }
 }

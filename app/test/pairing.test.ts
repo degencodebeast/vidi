@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { lensViewFrom, lensText, UNPAIRED_TEXT } from '../src/lensCopy.ts'
-import { TOKEN_KEY, authedFetch, codeFromSearch, deviceHeaders, loadToken, needsPairing, submitCode, type TokenStorage } from '../src/pairing.ts'
+import { TOKEN_KEY, authedFetch, codeFromSearch, pairingPageNeeded, deviceHeaders, loadToken, needsPairing, submitCode, type TokenStorage } from '../src/pairing.ts'
 
 function memoryStorage(): TokenStorage & { map: Map<string, string> } {
   const map = new Map<string, string>()
@@ -152,4 +152,19 @@ test('spec Pairing: a six-digit code in the page address fills the form once; an
   assert.equal(codeFromSearch('?code=123456'), '123456')
   assert.equal(codeFromSearch('?x=1&code=000123'), '000123')
   for (const search of ['', '?code=', '?code=12345', '?code=1234567', '?code=abcdef', '?other=123456']) assert.equal(codeFromSearch(search), null)
+})
+
+test('§8 an unknown stored token still offers code entry', async () => {
+  const storage = memoryStorage()
+  storage.setItem(TOKEN_KEY, 'token-the-backend-no-longer-knows')
+  // Before the lens answers, a stored token keeps the page closed.
+  assert.equal(pairingPageNeeded(storage, null), false)
+  assert.equal(pairingPageNeeded(storage, true), false)
+  // paired:false means the backend does not know the token: the page offers the code.
+  assert.equal(pairingPageNeeded(storage, false), true)
+  assert.equal(pairingPageNeeded(memoryStorage(), null), true)
+  // A new pairing replaces the stored token.
+  const { fetchFn } = fakeFetch(200, { device_token: 'fresh-token' })
+  assert.deepEqual(await submitCode({ backend: BACKEND, code: '123456', fetchFn, storage }), { ok: true })
+  assert.equal(loadToken(storage), 'fresh-token')
 })

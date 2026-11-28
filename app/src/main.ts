@@ -6,7 +6,7 @@ import {
   OsEventTypeList,
 } from '@evenrealities/even_hub_sdk'
 import { BACKEND_DOWN_TEXT, UNPAIRED_TEXT, lensText, lensViewFrom } from './lensCopy.ts'
-import { PAIR_MESSAGES, authedFetch, codeFromSearch, loadToken, needsPairing, submitCode } from './pairing.ts'
+import { PAIR_MESSAGES, authedFetch, codeFromSearch, loadToken, pairingPageNeeded, submitCode } from './pairing.ts'
 
 const BACKEND = import.meta.env.VITE_AOH_BACKEND_URL ?? 'http://localhost:8787'
 const REQUEST_TIMEOUT_MS = 25_000
@@ -73,6 +73,7 @@ async function follow(): Promise<void> {
       if (answer.kind === 'unpaired') {
         version = answer.version
         show(UNPAIRED_TEXT)
+        mountPairingPage(false)
       } else {
         version = answer.view.version
         show(lensText(answer.view))
@@ -90,10 +91,13 @@ async function follow(): Promise<void> {
 
 void follow()
 
-/** The pairing page: shown on the phone only while no device token is stored; the code is taken once. */
-function mountPairingPage(): void {
+let pairingMounted = false
+
+/** The pairing page: shown on the phone while no token is stored or the lens reads as unpaired; a new pairing replaces the token. */
+function mountPairingPage(lensPaired: boolean | null): void {
   const root = document.getElementById('app')
-  if (root === null || !needsPairing(storage)) return
+  if (root === null || pairingMounted || !pairingPageNeeded(storage, lensPaired)) return
+  pairingMounted = true
   root.replaceChildren()
   const form = document.createElement('form')
   const label = document.createElement('label')
@@ -117,6 +121,7 @@ function mountPairingPage(): void {
     button.disabled = true
     const outcome = await submitCode({ backend: BACKEND, code, fetchFn: fetch, storage })
     if (outcome.ok) {
+      pairingMounted = false
       root?.replaceChildren('Paired. Check the glasses display. Test data only.')
       restart?.abort()
       return
@@ -136,7 +141,7 @@ function mountPairingPage(): void {
     void attempt(offered)
   }
 }
-mountPairingPage()
+mountPairingPage(null)
 
 // CLICK_EVENT is 0 and may arrive as `undefined`; resolve the default inside the envelope check
 // so events without that envelope never read as a tap (kept from the template).
