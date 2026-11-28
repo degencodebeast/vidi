@@ -1,6 +1,6 @@
 import { loadConfig } from './config.ts'
 import { startHttp } from './http.ts'
-import { createIntake, handleUpdates } from './intake.ts'
+import { createIntake, handleUpdates, logOutcome } from './intake.ts'
 import { log } from './log.ts'
 import { createPairing } from './pairing.ts'
 import { DecisionStore } from './store.ts'
@@ -51,9 +51,7 @@ while (running) {
       updates,
       intake,
       cursor,
-      onOutcome: (update, outcome) => {
-        if (outcome.kind !== 'ignored') log('info', 'intake.outcome', { update_id: update.update_id, kind: outcome.kind })
-      },
+      onOutcome: logOutcome,
     })
   } catch (error) {
     if (error instanceof TelegramApiError && FATAL.has(error.status)) {

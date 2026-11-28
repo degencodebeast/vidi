@@ -1,0 +1,172 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { mkdtempSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { loadConfig } from '../src/config.ts'
+import { startHttp } from '../src/http.ts'
+import { createIntake, handleUpdates, logOutcome } from '../src/intake.ts'
+import { log } from '../src/log.ts'
+import { createPairing } from '../src/pairing.ts'
+import { DecisionStore } from '../src/store.ts'
+import { TelegramApiError, TelegramClient, type TgUpdate } from '../src/telegram.ts'
+
+const GROUP = -100
+const APPROVER = 11
+const TEAMMATE = 22
+const BOT_TOKEN = '123456789:TEST-bot-token-never-in-a-log'
+
+/** Every byte the process writes to stderr or stdout, and every console call, while `run` runs. */
+async function captureOutput(run: () => Promise<void>): Promise<string> {
+  const chunks: string[] = []
+  const keep = (chunk: unknown): void => {
+    chunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk as Uint8Array).toString('utf8'))
+  }
+  const stderrWrite = process.stderr.write.bind(process.stderr)
+  const stdoutWrite = process.stdout.write.bind(process.stdout)
+  const consoleMethods = ['log', 'info', 'warn', 'error', 'debug'] as const
+  const saved = consoleMethods.map((name) => console[name])
+  process.stderr.write = ((chunk: unknown) => (keep(chunk), true)) as typeof process.stderr.write
+  process.stdout.write = ((chunk: unknown) => (keep(chunk), true)) as typeof process.stdout.write
+  for (const name of consoleMethods) console[name] = (...args: unknown[]) => keep(`${args.map(String).join(' ')}\n`)
+  try {
+    await run()
+  } finally {
+    process.stderr.write = stderrWrite
+    process.stdout.write = stdoutWrite
+    consoleMethods.forEach((name, i) => (console[name] = saved[i]!))
+  }
+  return chunks.join('')
+}
+
+/**
+ * The Bot API at the fetch boundary: the real `TelegramClient` runs, with its own log lines.
+ * A `getUpdates` call answers the queued updates once; a `sendMessage` is kept so the test can read
+ * the code the bot sent; `failNext` answers one call with an error that echoes the token.
+ */
+function fakeBotApi(updates: TgUpdate[]) {
+  const sent: { chat_id: number; text: string }[] = []
+  let queue = [...updates]
+  let failNext = false
+  const realFetch = globalThis.fetch
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    if (!url.startsWith('https://api.telegram.org/')) return realFetch(input, init)
+    const method = url.slice(url.lastIndexOf('/') + 1)
+    const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+    const answer = (payload: unknown, status = 200) =>
+      new Response(JSON.stringify(payload), { status, headers: { 'content-type': 'application/json' } })
+    if (failNext) {
+      failNext = false
+      return answer({ ok: false, error_code: 502, description: `Bad Gateway for /bot${BOT_TOKEN}/${method}` }, 502)
+    }
+    if (method === 'getUpdates') {
+      const result = queue
+      queue = []
+      return answer({ ok: true, result })
+    }
+    if (method === 'sendMessage') {
+      sent.push({ chat_id: Number(body.chat_id), text: String(body.text) })
+      return answer({ ok: true, result: { message_id: 500 + sent.length, date: 1_764_237_600 } })
+    }
+    return answer({ ok: true, result: true })
+  }) as typeof fetch
+  return {
+    sent,
+    failOnce: () => (failNext = true),
+    restore: () => (globalThis.fetch = realFetch),
+  }
+}
+
+test('§8 no log line prints the pairing code or the bot token', async () => {
+  const config = loadConfig({
+    TELEGRAM_BOT_TOKEN: BOT_TOKEN,
+    TELEGRAM_BOT_USERNAME: 'aoh_test_team_bot',
+    TELEGRAM_GROUP_CHAT_ID: String(GROUP),
+    TELEGRAM_APPROVER_USER_ID: String(APPROVER),
+    TELEGRAM_TEST_TEAMMATE_USER_ID: String(TEAMMATE),
+  })
+  const dir = mkdtempSync(join(tmpdir(), 'aoh-log-secrets-'))
+  const refusalsPath = join(dir, 'refusals.log')
+  const pairUpdate: TgUpdate = {
+    update_id: 1,
+    message: {
+      message_id: 5,
+      date: Math.floor(Date.now() / 1000),
+      chat: { id: APPROVER, type: 'private' },
+      from: { id: APPROVER, is_bot: false, first_name: 'Magic' },
+      text: '/pair',
+    },
+  }
+  const api = fakeBotApi([pairUpdate])
+  let code = ''
+  let deviceToken = ''
+
+  const output = await captureOutput(async () => {
+    // The same wiring as main.ts: one store, the real pairing service with a random code, the real client.
+    const store = new DecisionStore(join(dir, 'aoh.sqlite'), { refusalsPath })
+    const pairing = createPairing({ store, approver: String(APPROVER) })
+    const telegram = new TelegramClient(config.botToken)
+    const intake = createIntake({ config, store, telegram, startedAt: new Date(), pairing })
+    const server = startHttp({ store, pairing, approvers: [String(APPROVER)], port: 0 })
+    await once(server, 'listening')
+    const address = server.address()
+    assert.ok(address !== null && typeof address === 'object')
+    const base = `http://127.0.0.1:${address.port}`
+    const postPair = (body: unknown) =>
+      fetch(`${base}/api/pair`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+    try {
+      // 1. `/pair` arrives by long poll; the bot sends the code through the outbox.
+      const cursor: { offset: number | undefined } = { offset: undefined }
+      const updates = await telegram.getUpdates({ offset: cursor.offset, timeoutSeconds: 0 })
+      await handleUpdates({ updates, intake, cursor, onOutcome: logOutcome })
+      await store.outbox.drain()
+      const sentCode = api.sent.map((m) => /Pairing code: (\d{6})\./.exec(m.text)?.[1]).find(Boolean)
+      assert.ok(sentCode !== undefined, 'the bot sent a six-digit pairing code')
+      code = sentCode
+
+      // 2. One wrong code, then the right one, then the right one again (locked).
+      const wrong = code === '000000' ? '000001' : '000000'
+      assert.equal((await postPair({ code: wrong })).status, 401)
+      const paired = await postPair({ code })
+      assert.equal(paired.status, 200)
+      deviceToken = ((await paired.json()) as { device_token: string }).device_token
+      assert.equal((await postPair({ code })).status, 403)
+
+      // 3. The lens reads with the token, and a malformed body hits the pair route's error path.
+      assert.equal((await fetch(`${base}/api/lens`, { headers: { 'x-device-token': deviceToken } })).status, 200)
+      assert.equal((await postPair(`{"code": "${code}"`)).status, 403)
+      await store.outbox.drain()
+
+      // 4. A Bot API error that echoes the token, logged as main.ts logs a failed poll.
+      api.failOnce()
+      try {
+        await telegram.getUpdates({ offset: cursor.offset, timeoutSeconds: 0 })
+        assert.fail('the failed poll should throw')
+      } catch (error) {
+        assert.ok(error instanceof TelegramApiError)
+        log('warn', 'telegram.retry', { message: error.message })
+      }
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+      store.close()
+      api.restore()
+    }
+  })
+
+  const refusals = readFileSync(refusalsPath, 'utf8')
+  assert.match(output, /"event":"intake.outcome"/, 'the run wrote log lines to check')
+  assert.match(output, /"event":"telegram.retry"/)
+  assert.match(refusals, /BAD_PAIR_CODE/, 'the wrong code wrote its refusal line')
+  assert.ok(/^\d{6}$/.test(code) && deviceToken.length > 0)
+  for (const [name, secret] of [
+    ['pairing code', code],
+    ['bot token', BOT_TOKEN],
+    ['bot token secret part', BOT_TOKEN.split(':')[1]!],
+    ['device token', deviceToken],
+  ] as const) {
+    assert.ok(!output.includes(secret), `a log line prints the ${name}`)
+    assert.ok(!refusals.includes(secret), `refusals.log prints the ${name}`)
+  }
+})
