@@ -29,14 +29,16 @@ export const WHY_LABEL = 'Ask why?'
 
 type ButtonName = 'hold' | 'why'
 
-/** TC50: the buttons of each card state. There is no Approve button in any state. */
-export const buttonsPerState: Record<CardState, readonly ButtonName[]> = {
+/**
+ * TC50: the buttons of each request state, never of a card label (a voided card is the same
+ * request, pending again). There is no Approve button in any state.
+ */
+export const buttonsPerState: Record<string, readonly ButtonName[]> = {
   pending: ['hold', 'why'],
+  approving: ['hold', 'why'],
   approved: ['hold', 'why'],
   held: ['why'],
-  held_before_spend: ['why'],
   consumed: [],
-  voided: ['hold', 'why'],
   refused: [],
 }
 
@@ -47,18 +49,12 @@ function buttonFor(name: ButtonName, request: RequestSnapshot): InlineKeyboardBu
     : { text: WHY_LABEL, callback_data: whyCallbackData(request.id, request.version) }
 }
 
-export function cardButtons(
-  request: RequestSnapshot,
-  grants: readonly GrantRecord[] = [],
-  versions: readonly RequestVersion[] = [],
-): InlineKeyboardButton[][] {
-  const names = buttonsPerState[cardState(request, grants, versions)]
+export function cardButtons(request: RequestSnapshot): InlineKeyboardButton[][] {
+  const names = buttonsPerState[request.state] ?? []
   return names.length === 0 ? [] : [names.map((name) => buttonFor(name, request))]
 }
 
 export type CardKind = 'pending' | 'approved' | 'consumed' | 'held' | 'held_before_spend' | 'refused'
-/** A card kind, plus `voided`: the text after an amend voided an approval (S4-17). */
-export type CardState = CardKind | 'voided'
 
 export function cardKind(request: RequestSnapshot, grants: readonly GrantRecord[]): CardKind {
   if (request.state === 'approving') return 'pending'
@@ -69,15 +65,6 @@ export function cardKind(request: RequestSnapshot, grants: readonly GrantRecord[
       : 'held'
   }
   return request.state
-}
-
-export function cardState(
-  request: RequestSnapshot,
-  grants: readonly GrantRecord[],
-  versions: readonly RequestVersion[],
-): CardState {
-  const kind = cardKind(request, grants)
-  return kind === 'pending' && voidedText({ request, grants, versions }) !== null ? 'voided' : kind
 }
 
 export type CardOverride = {
@@ -219,12 +206,8 @@ function activeGrant(request: RequestSnapshot, grants: readonly GrantRecord[]): 
 }
 
 /** The keyboard of a card edit; a card with no buttons carries none. */
-export function cardKeyboard(
-  request: RequestSnapshot,
-  grants: readonly GrantRecord[] = [],
-  versions: readonly RequestVersion[] = [],
-): InlineKeyboardButton[][] | undefined {
-  const buttons = cardButtons(request, grants, versions)
+export function cardKeyboard(request: RequestSnapshot): InlineKeyboardButton[][] | undefined {
+  const buttons = cardButtons(request)
   return buttons.length === 0 ? undefined : buttons
 }
 
@@ -401,7 +384,7 @@ export function createCardService({
   function editCard(request: RequestSnapshot, enqueue: Enqueue, override?: CardOverride): void {
     // A card that is not sent yet has no message id; `cardSent` edits it once it is sent.
     if (request.cardMessageId === null) return
-    const buttons = cardKeyboard(request, store.grants(request.id), store.versions(request.id))
+    const buttons = cardKeyboard(request)
     enqueue({
       kind: 'telegram_edit',
       chatId: request.chatId,
@@ -540,7 +523,7 @@ export function createCardService({
       kind: 'telegram_send',
       chatId: request.chatId,
       text: cardText(request),
-      buttons: cardButtons(request, store.grants(request.id), store.versions(request.id)),
+      buttons: cardButtons(request),
       cardRequestId: requestId,
       ...(replyToMessageId === undefined ? {} : { replyToMessageId }),
     })
@@ -554,7 +537,7 @@ export function createCardService({
       // A hold or amend that committed before the card went out could not edit it; do it now.
       const request = store.get(requestId)
       if (request === null || request.cardMessageId !== messageId) return
-      const buttons = cardKeyboard(request, store.grants(request.id), store.versions(request.id))
+      const buttons = cardKeyboard(request)
       const text = cardText(request)
       if (text === item.text && JSON.stringify(buttons ?? []) === JSON.stringify(item.buttons ?? [])) return
       enqueue({

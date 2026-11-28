@@ -81,7 +81,7 @@ function shown(store: DecisionStore): { text: string; labels: string[]; callback
   const grants = store.grants(1)
   const versions = store.versions(1)
   const text = renderCard({ request, grants, versions })
-  const buttons: InlineKeyboardButton[] = cardKeyboard(request, grants, versions)?.flat() ?? []
+  const buttons: InlineKeyboardButton[] = cardKeyboard(request)?.flat() ?? []
   return { text, labels: buttons.map((b) => b.text), callbacks: buttons.map((b) => b.callback_data ?? '') }
 }
 
@@ -132,17 +132,6 @@ test('§10 held before spend card shows Ask why? and the test-data line', () => 
   approve(store, TERMS, 1)
   hold(store, TERMS, 1)
   assertCard(store, /^\[HELD BEFORE SPEND\] #1 /, WHY_ONLY)
-  store.close()
-})
-
-test('§10 a voided card is pending again and shows the pending buttons', () => {
-  const store = new DecisionStore(':memory:')
-  create(store)
-  approve(store, TERMS, 1)
-  amend(store, OTHER)
-  assertCard(store, /^\[VOIDED: /, HOLD_AND_WHY)
-  assert.equal(store.get(1)?.state, 'pending')
-  assert.deepEqual(shown(store).callbacks, ['h:1:2', 'w:1:2'])
   store.close()
 })
 
@@ -278,5 +267,29 @@ test('§10 a stale Hold on a held card still answers ALREADY_DECIDED', async () 
   assert.equal(h.store.refusals().at(-1)?.code, 'ALREADY_DECIDED')
   assert.equal(h.store.get(1)?.state, 'held')
   assert.deepEqual(h.edited.at(-1)?.buttons?.flat().map((b) => b.text), WHY_ONLY)
+  h.store.close()
+})
+
+test('§10 a voided card is pending again and shows the pending buttons', async () => {
+  const h = open()
+  await h.deliver(say(Number(TEAMMATE), '/request 7,800 USDC to Test Vendor A: Q4 hosting', 10))
+  const cardId = h.sent[0]?.messageId ?? 0
+  approve(h.store, TERMS, 1)
+  await h.deliver(say(Number(TEAMMATE), '/amend 1 8100', 12))
+  assert.equal(h.store.get(1)?.state, 'pending')
+  assertCard(h.store, /^\[VOIDED: /, HOLD_AND_WHY)
+  assert.deepEqual(shown(h.store).callbacks, ['h:1:2', 'w:1:2'])
+  const card = h.edited.at(-1)
+  assert.match(card?.text ?? '', new RegExp(`new terms #${termsHash(OTHER).slice(0, 4)}`))
+  assert.deepEqual(card?.buttons?.flat().map((b) => b.text), HOLD_AND_WHY)
+
+  const outcome = await h.deliver(tap('h:1:2', cardId))
+
+  assert.deepEqual(outcome, { kind: 'card', action: 'hold', result: 'applied' })
+  const held = h.store.get(1)
+  assert.equal(held?.state, 'held')
+  assert.equal(held?.version, 2)
+  assert.equal(held?.termsHash, termsHash(OTHER))
+  assert.match(h.edited.at(-1)?.text ?? '', /^\[HELD\] #1 \| 8,100 USDC -> Test Vendor A /)
   h.store.close()
 })
