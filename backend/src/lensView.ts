@@ -110,6 +110,7 @@ type CardRow = {
   created_at: string
   why_asked: number
   teammate_reply: string | null
+  last_decision_state: string | null
 }
 
 type VoidRow = {
@@ -218,6 +219,9 @@ function toCard(db: DatabaseSync, row: CardRow): LensCard {
     why_asked: row.why_asked === 1,
     ...(row.why_asked === 1 && row.teammate_reply !== null ? { teammate_reply: row.teammate_reply } : {}),
     ...(voided === undefined ? {} : { voided }),
+    // TC33: the same rule as the Telegram card (RequestSnapshot.askedAgainAfterHold). Only an amend
+    // takes a held request back to pending, and the next approve or hold replaces the last decision.
+    ...(row.state === 'pending' && row.last_decision_state === 'held' ? { asked_again_after_hold: true as const } : {}),
   }
 }
 
@@ -226,7 +230,7 @@ function listCards(db: DatabaseSync): LensCard[] {
   const rows = db
     .prepare(
       `SELECT id, chat_id, requester, requester_kind, amount_minor, currency, payee, reason, terms_hash,
-              state, created_at, why_asked, teammate_reply
+              state, created_at, why_asked, teammate_reply, last_decision_state
        FROM requests
        WHERE state IN ('pending', 'approving')
        ORDER BY created_at, id`,

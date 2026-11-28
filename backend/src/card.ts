@@ -12,6 +12,8 @@ import { canonicalPayee, canonicalReason, termsId } from './terms.ts'
  * edited in place. The keyboard has Hold and Why only: Telegram has no approve path at all.
  */
 export const TEST_DATA_LINE = 'Test data. No real payments.'
+/** TC33: the extra line on a card that was held and is pending again after an amend. */
+export const ASKED_AGAIN_LINE = 'Asked again after your hold.'
 
 export function holdCallbackData(requestId: number, version: number): string {
   return `h:${requestId}:${version}`
@@ -78,10 +80,11 @@ export function renderCard({
       const voided = voidedText({ request, grants, versions })
       if (voided !== null) return voided
       const changes = changedFields({ request, versions })
+      const footer = request.askedAgainAfterHold ? `${ASKED_AGAIN_LINE}\n${TEST_DATA_LINE}` : TEST_DATA_LINE
       if (changes.length > 0) {
-        return `[PENDING, CHANGED] #${id} | ${amount} -> ${payee} | ${reason} | from ${requesterName} ${clock(request.createdAt)} | terms #${terms} (was ${changes.join('; ')})\n${TEST_DATA_LINE}`
+        return `[PENDING, CHANGED] #${id} | ${amount} -> ${payee} | ${reason} | from ${requesterName} ${clock(request.createdAt)} | terms #${terms} (was ${changes.join('; ')})\n${footer}`
       }
-      return `[PENDING] #${id} | ${amount} -> ${payee} | ${reason} | from ${requesterName} ${clock(request.createdAt)} | terms #${terms}\n${TEST_DATA_LINE}`
+      return `[PENDING] #${id} | ${amount} -> ${payee} | ${reason} | from ${requesterName} ${clock(request.createdAt)} | terms #${terms}\n${footer}`
     }
     case 'approved': {
       const grant = activeGrant(request, grants)

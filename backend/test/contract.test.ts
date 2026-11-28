@@ -261,7 +261,7 @@ test('§9 refusal codes: every code has its contract HTTP status and log shape',
   assert.equal(refusal.http_status, REFUSAL_HTTP_STATUS[refusal.code])
 
   const db = openSchema()
-  assert.deepEqual(columnNames(db, 'refusals'), ['id', 'at', 'code', 'http_status', 'request_id', 'actor', 'source', 'terms_hash'])
+  assert.deepEqual(columnNames(db, 'refusals'), ['id', 'at', 'code', 'http_status', 'request_id', 'actor', 'source', 'terms_hash', 'grant_id'])
   db.close()
 })
 

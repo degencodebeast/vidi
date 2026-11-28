@@ -163,6 +163,8 @@ export type LensCard = {
   why_asked: boolean
   teammate_reply?: string
   voided?: LensVoided
+  /** TC33: present only on a card that was held and is pending again after an amend. */
+  asked_again_after_hold?: true
 }
 
 export type LensWindow = {

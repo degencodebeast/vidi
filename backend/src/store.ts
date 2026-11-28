@@ -85,6 +85,7 @@ type RequestRow = {
   teammate_reply: string | null
   held_by: string | null
   held_at: string | null
+  last_decision_state: string | null
   created_at: string
 }
 
@@ -323,6 +324,12 @@ export type RequestSnapshot = {
   /** The approver's Telegram display name and the moment of the hold that put the card here (§10). */
   heldBy: string | null
   heldAt: string | null
+  /**
+   * TC33: the request was held and an amend made it `pending` again, with no decision since. Only
+   * an amend moves a held request to `pending`, and the next approve or hold replaces the stored
+   * last decision, so this is read from the record and needs no flag of its own.
+   */
+  askedAgainAfterHold: boolean
   approveAttemptId: string | null
   createdAt: string
 }
@@ -508,6 +515,25 @@ export class DecisionStore {
       (this.#db.prepare('PRAGMA table_info(refusals)').all() as { name: string }[]).map((column) => column.name),
     )
     if (!refusalColumns.has('terms_hash')) this.#db.exec('ALTER TABLE refusals ADD COLUMN terms_hash TEXT')
+    if (!refusalColumns.has('grant_id')) this.#db.exec('ALTER TABLE refusals ADD COLUMN grant_id TEXT')
+    // TC33: a `grant` line written before the grant_id column names its grant by hash only. Give it
+    // the latest grant for that request and hash issued at or before the line, the grant the
+    // answer was about, so the first poll after the upgrade does not log that grant again. Lines
+    // written since always carry their grant; STALE_TERMS names no grant and stays NULL. Running it
+    // on every open also finishes a backfill that an earlier open did not complete.
+    this.#db.exec(`
+      UPDATE refusals SET grant_id = (
+        SELECT g.grant_id FROM grants g
+        WHERE g.request_id = refusals.request_id
+          AND g.terms_hash = refusals.terms_hash
+          AND g.decided_at <= refusals.at
+        ORDER BY g.decided_at DESC, g.rowid DESC
+        LIMIT 1
+      )
+      WHERE source = 'grant'
+        AND grant_id IS NULL
+        AND code IN ('ALREADY_CONSUMED', 'VOIDED_AFTER_EDIT', 'HELD_AFTER_APPROVAL')
+    `)
     // Every sent copy of a request card (§7 S7-05): a resent card has more than one message id,
     // and a reply to any copy holds that card. The latest row is the copy that card edits target.
     this.#db.exec(`
@@ -715,47 +741,68 @@ export class DecisionStore {
   #recordRefusal(
     input: RefusalLogInput,
     enqueue: (item: OutboxEnqueue) => number,
-    termsHash: string | null = null,
+    key: { termsHash?: string; grantId?: string | null } = {},
   ): void {
     const record = refusalRecord(input)
     const { lastInsertRowid } = this.#db
       .prepare(
-        'INSERT INTO refusals (at, code, http_status, request_id, actor, source, terms_hash) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO refusals (at, code, http_status, request_id, actor, source, terms_hash, grant_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
       )
-      .run(record.at, record.code, record.http_status, record.request_id ?? null, record.actor, record.source, termsHash)
+      .run(
+        record.at,
+        record.code,
+        record.http_status,
+        record.request_id ?? null,
+        record.actor,
+        record.source,
+        key.termsHash ?? null,
+        key.grantId ?? null,
+      )
     // §9: the line carries the row id and is written through the outbox in this transaction.
     enqueue({ kind: 'refusal_log', record: { id: Number(lastInsertRowid), ...record } })
   }
 
   /**
-   * §5 TC21: `GET /grant` writes one line per (`request_id`, `terms_hash`, code), source `grant`.
-   * A repeat poll with the same three values writes nothing, so a 20-second long poll loop cannot
-   * flood the log. The line is written in the same transaction that also records its own row.
+   * §5 TC21, key changed by TC33: `GET /grant` writes one line per (`request_id`, `grant_id`, code),
+   * source `grant`, for an answer about a grant; `STALE_TERMS`, which names no grant, keeps
+   * (`request_id`, `terms_hash`, code). A repeat poll with the same key writes nothing, so a
+   * 20-second long poll loop cannot flood the log, while a second hold of a second grant on one
+   * hash logs its own line. The line is written in the same transaction as its own row.
    */
   recordGrantRefusal({
     requestId,
     termsHash,
+    grantId,
     code,
     at,
     actor,
   }: {
     requestId: number
     termsHash: string
+    /** The grant the answer is about; `null` (STALE_TERMS) keys the line by the hash instead. */
+    grantId: string | null
     code: 'ALREADY_CONSUMED' | 'STALE_TERMS' | 'VOIDED_AFTER_EDIT' | 'HELD_AFTER_APPROVAL'
     at: Date
     actor: string
   }): void {
     this.#transaction(at, (enqueue) => {
-      const seen = this.#db
-        .prepare(
-          "SELECT 1 AS present FROM refusals WHERE request_id = ? AND terms_hash = ? AND code = ? AND source = 'grant' LIMIT 1",
-        )
-        .get(requestId, termsHash, code)
+      const seen =
+        grantId === null
+          ? this.#db
+              .prepare(
+                "SELECT 1 AS present FROM refusals WHERE request_id = ? AND terms_hash = ? AND code = ? AND source = 'grant' LIMIT 1",
+              )
+              .get(requestId, termsHash, code)
+          : this.#db
+              .prepare(
+                "SELECT 1 AS present FROM refusals WHERE request_id = ? AND grant_id = ? AND code = ? AND source = 'grant' LIMIT 1",
+              )
+              .get(requestId, grantId, code)
       if (seen !== undefined) return
       this.#recordRefusal(
         { at: at.toISOString(), code, request_id: requestId, actor, source: 'grant' },
         enqueue,
-        termsHash,
+        { termsHash, grantId },
       )
     })
   }
@@ -1259,6 +1306,7 @@ export class DecisionStore {
       teammateReply: row.teammate_reply,
       heldBy: row.held_by,
       heldAt: row.held_at,
+      askedAgainAfterHold: row.state === 'pending' && row.last_decision_state === 'held',
       approveAttemptId: row.approve_attempt_id,
       createdAt: row.created_at,
     }

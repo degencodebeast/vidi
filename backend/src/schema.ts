@@ -96,7 +96,8 @@ export const SCHEMA_SQL = `
     request_id INTEGER,
     actor TEXT NOT NULL,
     source TEXT NOT NULL CHECK (source IN ('telegram', 'lens', 'voice', 'hook', 'grant', 'consume', 'pair')),
-    terms_hash TEXT
+    terms_hash TEXT,
+    grant_id TEXT
   );
 
   CREATE TABLE IF NOT EXISTS processed_updates (
