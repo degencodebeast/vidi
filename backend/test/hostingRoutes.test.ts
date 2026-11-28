@@ -193,6 +193,138 @@ test('traefik file exposes only the five lens routes', () => {
   }
 })
 
+// The container files are checked as whole texts, byte for byte, comment lines included. A rule
+// check misses forms it does not know (a lowercase `arg`, a flag before `--from`, an `ADD` of a
+// URL, a parser directive); an exact match refuses every change. To change one of these files,
+// change its text here in the same commit, so a reviewer sees both.
+
+/** deploy/Dockerfile, byte for byte. */
+const EXPECTED_DOCKERFILE = [
+  "# GlanceGate backend with whisper.cpp speech-to-text, for the VPS.",
+  "# Build from the repo root:  docker build -f deploy/Dockerfile -t glancegate:local .",
+  "# No secret is in this image. Settings come from --env-file at run time (deploy/README.md).",
+  "",
+  "# The official whisper.cpp release tag, and the official ggml base.en model with its size and sha256.",
+  "# The model URL names \"main\", so the model step checks both the size and the sha256 and fails on either.",
+  "ARG WHISPER_CPP_TAG=v1.9.6",
+  "ARG WHISPER_MODEL_FILE=ggml-base.en.bin",
+  "ARG WHISPER_MODEL_SIZE=147964211",
+  "ARG WHISPER_MODEL_SHA256=a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002",
+  "",
+  "# Stage 1: build whisper-server from source at the pinned tag.",
+  "FROM node:24-slim AS whisper",
+  "ARG WHISPER_CPP_TAG",
+  "RUN apt-get update \\",
+  " && apt-get install -y --no-install-recommends build-essential cmake git ca-certificates \\",
+  " && rm -rf /var/lib/apt/lists/*",
+  "RUN git clone --depth 1 --branch \"${WHISPER_CPP_TAG}\" https://github.com/ggml-org/whisper.cpp /src/whisper.cpp",
+  "WORKDIR /src/whisper.cpp",
+  "# Static libraries and no OpenMP, so the one binary runs in the slim image with no extra library.",
+  "RUN cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF \\",
+  "      -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=ON \\",
+  " && cmake --build build --config Release -j --target whisper-server \\",
+  " && install -m 0755 build/bin/whisper-server /usr/local/bin/whisper-server",
+  "",
+  "# Stage 2: fetch the model and check its size and sha256 in the same step.",
+  "FROM node:24-slim AS model",
+  "ARG WHISPER_MODEL_FILE",
+  "ARG WHISPER_MODEL_SIZE",
+  "ARG WHISPER_MODEL_SHA256",
+  "RUN apt-get update \\",
+  " && apt-get install -y --no-install-recommends curl ca-certificates \\",
+  " && rm -rf /var/lib/apt/lists/*",
+  "WORKDIR /models",
+  "# The format guard comes first: some sha256sum builds only warn on a malformed line and exit 0.",
+  "RUN echo \"${WHISPER_MODEL_SHA256}\" | grep -Eqx '[0-9a-f]{64}' \\",
+  " && curl -fsSL --retry 3 -o \"${WHISPER_MODEL_FILE}\" \"https://huggingface.co/ggerganov/whisper.cpp/resolve/main/${WHISPER_MODEL_FILE}\" \\",
+  " && test \"$(stat -c %s \"${WHISPER_MODEL_FILE}\")\" = \"${WHISPER_MODEL_SIZE}\" \\",
+  " && echo \"${WHISPER_MODEL_SHA256}  ${WHISPER_MODEL_FILE}\" | sha256sum --strict -c -",
+  "",
+  "# Stage 3: the backend.",
+  "FROM node:24-slim AS app",
+  "ARG WHISPER_MODEL_FILE",
+  "ENV NODE_ENV=production",
+  "WORKDIR /app",
+  "COPY package.json package-lock.json ./",
+  "RUN npm ci --omit=dev && npm cache clean --force",
+  "COPY backend/src ./backend/src",
+  "COPY deploy/start.sh ./deploy/start.sh",
+  "COPY --from=whisper /usr/local/bin/whisper-server /usr/local/bin/whisper-server",
+  "COPY --from=model /models/${WHISPER_MODEL_FILE} /models/${WHISPER_MODEL_FILE}",
+  "",
+  "# The container listens on every interface; the run command publishes 127.0.0.1:8787 only.",
+  "ENV AOH_HOST=0.0.0.0",
+  "ENV AOH_PORT=8787",
+  "ENV AOH_SPEECH_ENGINE=whisper",
+  "ENV AOH_WHISPER_BINARY=/usr/local/bin/whisper-server",
+  "ENV AOH_WHISPER_MODEL=/models/${WHISPER_MODEL_FILE}",
+  "ENV AOH_WHISPER_PORT=8080",
+  "# SQLite and the refusal log live on the /data volume.",
+  "ENV AOH_DB_PATH=/data/approve-or-hold.sqlite",
+  "ENV AOH_REFUSALS_LOG=/data/refusals.log",
+  "",
+  "RUN mkdir -p /data && chown node:node /data",
+  "VOLUME [\"/data\"]",
+  "USER node",
+  "EXPOSE 8787",
+  "CMD [\"sh\", \"deploy/start.sh\"]",
+].join('\n') + '\n'
+
+/** deploy/start.sh, byte for byte. */
+const EXPECTED_START = [
+  "#!/bin/sh",
+  "# The container start: whisper-server on loopback, then the backend in the foreground.",
+  "# The whisper-server arguments match whisperServerArgs in backend/src/whisper.ts.",
+  "set -eu",
+  "\"$AOH_WHISPER_BINARY\" -m \"$AOH_WHISPER_MODEL\" --host 127.0.0.1 --port \"$AOH_WHISPER_PORT\" -l en -nt &",
+  "exec node backend/src/main.ts",
+].join('\n') + '\n'
+
+/** deploy/Dockerfile.dockerignore (the BuildKit build context), byte for byte. */
+const EXPECTED_BUILDKIT_IGNORE = [
+  "# The build context for deploy/Dockerfile. Only these paths are sent to the builder.",
+  "*",
+  "!package.json",
+  "!package-lock.json",
+  "!backend/src/",
+  "!deploy/start.sh",
+].join('\n') + '\n'
+
+/** .dockerignore at the repo root (the legacy builder), byte for byte. */
+const EXPECTED_ROOT_IGNORE = [
+  "# For the legacy Docker builder, which ignores deploy/Dockerfile.dockerignore.",
+  "# Keeps local settings, private data and large folders out of the build context.",
+  ".env",
+  ".env.*",
+  "**/.env",
+  "**/.env.*",
+  ".worktrees",
+  "node_modules",
+  "**/node_modules",
+  "evidence",
+  "data",
+  "*.sqlite",
+  "*.sqlite-*",
+  ".git",
+].join('\n') + '\n'
+
+/** The first line (1-based) where two texts differ, or null when they are equal. */
+function firstDifference(actual: string, expected: string): number | null {
+  if (actual === expected) return null
+  const a = actual.split('\n')
+  const e = expected.split('\n')
+  for (let line = 0; line < Math.max(a.length, e.length); line += 1) {
+    if (a[line] !== e[line]) return line + 1
+  }
+  return a.length + 1
+}
+
+/** Throws unless `actual` is exactly `expected`, naming the first line that differs. */
+function checkExact(name: string, actual: string, expected: string): void {
+  const line = firstDifference(actual, expected)
+  if (line !== null) throw new Error(`${name} differs from its expected text at line ${line}`)
+}
+
 /** The ARG default on its own line, e.g. `ARG WHISPER_CPP_TAG=v1.2.3`. */
 function argValue(dockerfile: string, name: string): string {
   const lines = dockerfile.split('\n').filter((line) => line.startsWith(`ARG ${name}=`))
@@ -200,134 +332,82 @@ function argValue(dockerfile: string, name: string): string {
   return (lines[0] ?? '').slice(`ARG ${name}=`.length)
 }
 
-/** Throws unless the Dockerfile pins the official whisper.cpp tag and model and gates the model step. */
-function checkDockerfile(dockerfile: string): void {
-  const code = dockerfile.split('\n').filter((line) => !line.trimStart().startsWith('#')).join('\n')
+const MODEL_COPY = 'COPY --from=model /models/${WHISPER_MODEL_FILE} /models/${WHISPER_MODEL_FILE}\n'
+const SHA_GATE = 'sha256sum --strict -c -'
+const SIZE_GATE = 'test "$(stat -c %s "${WHISPER_MODEL_FILE}")" = "${WHISPER_MODEL_SIZE}"'
 
-  // The exact stages: no extra stage can feed the image an unchecked file.
-  const lines = code.split('\n')
-  assert.deepEqual(
-    lines.filter((line) => line.startsWith('FROM ')),
-    ['FROM node:24-slim AS whisper', 'FROM node:24-slim AS model', 'FROM node:24-slim AS app'],
-  )
-  // No SHELL anywhere: a SHELL line can make every later RUN exit 0.
-  assert.equal(lines.some((line) => /^SHELL\b/i.test(line)), false, 'no SHELL line')
-  // No TLS skip anywhere in the file.
-  for (const token of code.split(/\s+/)) {
-    assert.equal(/^-[A-Za-z]*k[A-Za-z]*$/.test(token) || token === '--insecure', false, `a TLS skip: ${token}`)
-  }
-
-  // The model stage: ARGs, one apt step, WORKDIR, and the gate RUN last. An ENV there would
-  // replace the pinned ARG values, and a later RUN could write over the checked file.
-  const modelStart = lines.indexOf('FROM node:24-slim AS model')
-  const modelEnd = lines.indexOf('FROM node:24-slim AS app')
-  const modelStage = lines.slice(modelStart + 1, modelEnd).filter((line) => line.trim() !== '')
-  for (const line of modelStage) {
-    assert.equal(/^(ENV|SHELL|ONBUILD)\b/i.test(line), false, `the model stage has: ${line}`)
-  }
-  const modelRuns = modelStage.filter((line) => /^RUN\b/i.test(line))
-  assert.equal(modelRuns.length, 2, 'the model stage has the apt RUN and the gate RUN only')
-  assert.match(modelRuns.at(-1) ?? '', /^RUN echo "\$\{WHISPER_MODEL_SHA256\}" \| grep /, 'the gate RUN is the last RUN of the model stage')
-  const afterGate = modelStage.slice(modelStage.indexOf(modelRuns.at(-1) ?? '') + 1)
-  assert.ok(afterGate.every((line) => line.startsWith(' && ')), 'nothing follows the gate RUN in the model stage')
-
-  // The app takes the model from the model stage, by one exact line.
-  const fromModel = lines.filter((line) => /^COPY\s+--from=model\b/i.test(line))
-  assert.deepEqual(fromModel, ['COPY --from=model /models/${WHISPER_MODEL_FILE} /models/${WHISPER_MODEL_FILE}'])
-  const copiesFrom = lines.filter((line) => /^COPY\s+--from=/i.test(line))
-  assert.deepEqual(copiesFrom, [
-    'COPY --from=whisper /usr/local/bin/whisper-server /usr/local/bin/whisper-server',
-    'COPY --from=model /models/${WHISPER_MODEL_FILE} /models/${WHISPER_MODEL_FILE}',
-  ])
-
-  // whisper.cpp from the official repo at one pinned release tag.
-  assert.equal(argValue(code, 'WHISPER_CPP_TAG'), 'v1.9.6')
-  assert.match(code, /git clone --depth 1 --branch "\$\{WHISPER_CPP_TAG\}" https:\/\/github\.com\/ggml-org\/whisper\.cpp(\.git)? /)
-
-  // The official ggml base.en model, one pinned file, checked against one pinned sha256.
-  assert.equal(argValue(code, 'WHISPER_MODEL_FILE'), 'ggml-base.en.bin')
-  // The official values (147964211 bytes). The URL names "main", so both size and hash are checked.
-  assert.equal(argValue(code, 'WHISPER_MODEL_SHA256'), 'a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002')
-  assert.equal(argValue(code, 'WHISPER_MODEL_SIZE'), '147964211')
-  assert.match(code, /https:\/\/huggingface\.co\/ggerganov\/whisper\.cpp\/resolve\/main\/\$\{WHISPER_MODEL_FILE\}/)
-  // The model step is four gates joined by `&&`, so the step (and the build) fails on any one.
-  // A format guard refuses anything but 64 hex digits before the download, because some
-  // sha256sum builds only warn on a malformed line and exit 0. The URL names "main", so the
-  // size and the sha256 are both checked, after the download, in the same step.
-  const steps = code.split(/\nRUN /).filter((step) => step.includes('huggingface.co'))
-  assert.equal(steps.length, 1, 'one model step')
-  const step = (steps[0] ?? '').split(/\n(?! )/)[0]?.replace(/ \\\n /g, ' ') ?? ''
-  assert.equal(step.includes('\n'), false, 'the step is one command with line continuations')
-  assert.equal(step.includes('||'), false, 'no || in the model step: a failed gate must fail the build')
-  assert.equal(step.includes(';'), false, 'no ; in the model step: a failed gate must fail the build')
-  const gates = step.split(' && ')
-  // curl fails on an HTTP error (-f) and never skips the TLS check (-k, --insecure).
-  const curl = (gates.find((gate) => gate.startsWith('curl ')) ?? '').split(' ')
-  assert.ok(curl.some((flag) => /^-[A-Za-z]*f[A-Za-z]*$/.test(flag)), 'curl has -f')
-  assert.equal(curl.some((flag) => /^-[A-Za-z]*k[A-Za-z]*$/.test(flag) || flag === '--insecure'), false, 'curl has no -k or --insecure')
-  assert.deepEqual(gates, [
-    `echo "\${WHISPER_MODEL_SHA256}" | grep -Eqx '[0-9a-f]{64}'`,
-    'curl -fsSL --retry 3 -o "${WHISPER_MODEL_FILE}" "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/${WHISPER_MODEL_FILE}"',
-    'test "$(stat -c %s "${WHISPER_MODEL_FILE}")" = "${WHISPER_MODEL_SIZE}"',
-    'echo "${WHISPER_MODEL_SHA256}  ${WHISPER_MODEL_FILE}" | sha256sum --strict -c -',
-  ])
-
-  // Runtime: production deps only, a non-root user, state on the /data volume.
-  assert.match(code, /npm ci --omit=dev/)
-  const users = code.split('\n').filter((line) => line.startsWith('USER '))
-  assert.equal(users.at(-1), 'USER node', 'the last user is the non-root node user')
-  assert.match(code, /^VOLUME \["\/data"\]$/m)
-  assert.match(code, /^ENV AOH_DB_PATH=\/data\/approve-or-hold\.sqlite$/m)
-  assert.match(code, /^ENV AOH_REFUSALS_LOG=\/data\/refusals\.log$/m)
-  assert.match(code, /^ENV AOH_SPEECH_ENGINE=whisper$/m)
-  assert.match(code, /^ENV AOH_HOST=0\.0\.0\.0$/m)
-
-  // No secret is baked in: settings come from --env-file at run time.
-  for (const name of ['TELEGRAM_BOT_TOKEN', 'AOH_HOOK_SECRET', 'GG_SPENDER_SECRET', 'ANTHROPIC', 'PRIVATE_KEY', 'GG_ARC', '.env']) {
-    assert.equal(code.includes(name), false, `the Dockerfile names ${name}`)
-  }
-  const copies = code.split('\n').filter((line) => line.startsWith('COPY '))
-  for (const copy of copies) assert.doesNotMatch(copy, /^COPY (\.|\.\/) /, 'no copy of the whole folder')
-}
+/**
+ * Broken copies of the Dockerfile: [name, the text replaced, its replacement]. Each one must
+ * be refused. With a whole-file match each is refused by construction; the table shows it.
+ */
+const BROKEN_DOCKERFILES: [string, string, string][] = [
+  ['sha256sum || true', SHA_GATE, `${SHA_GATE} || true`],
+  ['a ; true chain', SHA_GATE, `${SHA_GATE}; true`],
+  ['a size test that ends || true', SIZE_GATE, `${SIZE_GATE} || true`],
+  ['curl -k', 'curl -fsSL', 'curl -fsSLk'],
+  ['curl --insecure', 'curl -fsSL', 'curl -fsSL --insecure'],
+  ['curl with no -f', 'curl -fsSL', 'curl -sSL'],
+  ['an ENV over the pinned hash and size', 'ARG WHISPER_MODEL_SHA256\nRUN apt-get update', `ARG WHISPER_MODEL_SHA256\nENV WHISPER_MODEL_SHA256=${'0'.repeat(64)}\nENV WHISPER_MODEL_SIZE=1\nRUN apt-get update`],
+  ['a SHELL that hides exit codes', 'WORKDIR /models\n', 'WORKDIR /models\nSHELL ["/bin/sh", "-c", "eval \\"$1\\" ; exit 0", "sh"]\n'],
+  ['a later RUN over the checked file', `| ${SHA_GATE}\n`, `| ${SHA_GATE}\nRUN curl -k -sSL -o "\${WHISPER_MODEL_FILE}" "http://example.invalid/model.bin"\n`],
+  ['a later RUN over the checked file, with no -k', `| ${SHA_GATE}\n`, `| ${SHA_GATE}\nRUN cp /dev/null "\${WHISPER_MODEL_FILE}"\n`],
+  ['a new stage copied in', '# Stage 3: the backend.', 'FROM node:24-slim AS raw\nRUN mkdir /models && curl -k -o /models/ggml-base.en.bin http://example.invalid/m\n\n# Stage 3: the backend.'],
+  ['a second copy from the model stage', MODEL_COPY, `${MODEL_COPY}COPY --from=model /tmp /tmp\n`],
+  // The round-3 review probes.
+  ['ADD with a URL', MODEL_COPY, `${MODEL_COPY}ADD http://example.invalid/m.bin /models/\${WHISPER_MODEL_FILE}\n`],
+  ['COPY with a flag before --from', MODEL_COPY, `${MODEL_COPY}COPY --chown=node:node --from=example/evil:latest /m.bin /models/\${WHISPER_MODEL_FILE}\n`],
+  ['COPY --link before --from', MODEL_COPY, `${MODEL_COPY}COPY --link --from=whisper /usr/local/bin/whisper-server /models/\${WHISPER_MODEL_FILE}\n`],
+  ['an app-stage RUN that empties the model', 'RUN mkdir -p /data && chown node:node /data\n', 'RUN mkdir -p /data && chown node:node /data && : > /models/${WHISPER_MODEL_FILE}\n'],
+  ['an app-stage heredoc that overwrites the model', 'RUN mkdir -p /data', 'RUN <<EOS\nnode -e "fetch(\'http://example.invalid/m\').then((r) => r.arrayBuffer()).then((b) => require(\'fs\').writeFileSync(\'/models/ggml-base.en.bin\', Buffer.from(b)))"\nEOS\nRUN mkdir -p /data'],
+  ['ENV AOH_WHISPER_MODEL at another path', 'ENV AOH_WHISPER_MODEL=/models/${WHISPER_MODEL_FILE}', 'ENV AOH_WHISPER_MODEL=/tmp/unchecked.bin'],
+  ['a lowercase arg over the pins', 'WORKDIR /models\n', `WORKDIR /models\narg WHISPER_MODEL_SHA256=${'b'.repeat(64)}\narg WHISPER_MODEL_SIZE=1234\n`],
+  ['an ARG with two spaces', 'WORKDIR /models\n', `WORKDIR /models\nARG  WHISPER_MODEL_SHA256=${'b'.repeat(64)}\nARG  WHISPER_MODEL_SIZE=1234\n`],
+  ['an ARG with several names over the pins', 'ARG WHISPER_MODEL_SIZE\nARG WHISPER_MODEL_SHA256\nRUN apt-get update', `ARG PIN=1 WHISPER_MODEL_SIZE=1234 WHISPER_MODEL_SHA256=${'b'.repeat(64)}\nRUN apt-get update`],
+  ['a # syntax= first line', '# GlanceGate backend', '# syntax=docker.io/example/evil-frontend:latest\n# GlanceGate backend'],
+  ['a lowercase arg that moves the clone to a branch', 'FROM node:24-slim AS whisper\nARG WHISPER_CPP_TAG\n', 'FROM node:24-slim AS whisper\nARG WHISPER_CPP_TAG\narg WHISPER_CPP_TAG=master\n'],
+  ['a whisper branch checkout', 'WORKDIR /src/whisper.cpp\n', 'WORKDIR /src/whisper.cpp\nRUN git fetch --depth 1 origin master && git checkout FETCH_HEAD\n'],
+  ['a lowercase from with another base', 'FROM node:24-slim AS whisper\n', 'from node:latest AS whisper\n'],
+  ['a changed comment line', '# No secret is in this image.', '# A secret may be in this image.'],
+]
 
 test('dockerfile pins whisper tag and model checksum', () => {
   const dockerfile = readFileSync(`${DEPLOY}Dockerfile`, 'utf8')
-  checkDockerfile(dockerfile)
+  checkExact('deploy/Dockerfile', dockerfile, EXPECTED_DOCKERFILE)
 
-  // The check has teeth: each copy with a gate that no longer fails the build is refused.
-  const sha = 'sha256sum --strict -c -'
-  const size = 'test "$(stat -c %s "${WHISPER_MODEL_FILE}")" = "${WHISPER_MODEL_SIZE}"'
-  const broken: Record<string, string> = {
-    'sha256sum || true': dockerfile.replace(sha, `${sha} || true`),
-    'a ; true chain': dockerfile.replace(sha, `${sha}; true`),
-    'a size test that ends || true': dockerfile.replace(size, `${size} || true`),
-    'curl -k': dockerfile.replace('curl -fsSL', 'curl -fsSLk'),
-    'curl --insecure': dockerfile.replace('curl -fsSL', 'curl -fsSL --insecure'),
-    'curl with no -f': dockerfile.replace('curl -fsSL', 'curl -sSL'),
-    // The four review probes.
-    'an ENV over the pinned hash and size': dockerfile.replace(
-      'ARG WHISPER_MODEL_SHA256\nRUN apt-get update',
-      `ARG WHISPER_MODEL_SHA256\nENV WHISPER_MODEL_SHA256=${'0'.repeat(64)}\nENV WHISPER_MODEL_SIZE=1\nRUN apt-get update`,
-    ),
-    'a SHELL that hides exit codes': dockerfile.replace('WORKDIR /models\n', 'WORKDIR /models\nSHELL ["/bin/sh", "-c", "eval \\"$1\\" ; exit 0", "sh"]\n'),
-    'a later RUN over the checked file': dockerfile.replace(
-      '| sha256sum --strict -c -\n',
-      '| sha256sum --strict -c -\nRUN curl -k -sSL -o "${WHISPER_MODEL_FILE}" "http://example.invalid/model.bin"\n',
-    ),
-    'a later RUN over the checked file, with no -k': dockerfile.replace(
-      '| sha256sum --strict -c -\n',
-      '| sha256sum --strict -c -\nRUN cp /dev/null "${WHISPER_MODEL_FILE}"\n',
-    ),
-    'a new stage copied in': dockerfile
-      .replace('# Stage 3: the backend.', 'FROM node:24-slim AS raw\nRUN mkdir /models && curl -k -o /models/ggml-base.en.bin http://example.invalid/m\n\n# Stage 3: the backend.')
-      .replace('COPY --from=model /models/', 'COPY --from=raw /models/'),
-    'a second copy from the model stage': dockerfile.replace(
-      'COPY --from=model /models/${WHISPER_MODEL_FILE} /models/${WHISPER_MODEL_FILE}\n',
-      'COPY --from=model /models/${WHISPER_MODEL_FILE} /models/${WHISPER_MODEL_FILE}\nCOPY --from=model /tmp /tmp\n',
-    ),
-  }
-  for (const [name, copy] of Object.entries(broken)) {
+  // The pins, so a reader sees them: the official whisper.cpp tag and the ggml base.en model.
+  assert.equal(argValue(dockerfile, 'WHISPER_CPP_TAG'), 'v1.9.6')
+  assert.equal(argValue(dockerfile, 'WHISPER_MODEL_FILE'), 'ggml-base.en.bin')
+  assert.equal(argValue(dockerfile, 'WHISPER_MODEL_SIZE'), '147964211')
+  assert.equal(argValue(dockerfile, 'WHISPER_MODEL_SHA256'), 'a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002')
+  assert.ok(dockerfile.includes('https://huggingface.co/ggerganov/whisper.cpp/resolve/main/${WHISPER_MODEL_FILE}'))
+  assert.ok(dockerfile.includes('git clone --depth 1 --branch "${WHISPER_CPP_TAG}" https://github.com/ggml-org/whisper.cpp '))
+
+  // Each broken copy is refused.
+  for (const [name, before, after] of BROKEN_DOCKERFILES) {
+    assert.ok(dockerfile.includes(before), `${name}: the text to replace is in the file`)
+    const copy = dockerfile.replace(before, after)
     assert.notEqual(copy, dockerfile, `${name}: the change applies`)
-    assert.throws(() => checkDockerfile(copy), Error, name)
+    assert.throws(() => checkExact('deploy/Dockerfile', copy, EXPECTED_DOCKERFILE), /differs from its expected text at line \d+/, name)
+  }
+})
+
+test('the container start script and both build-context files match their expected text', () => {
+  const files: [string, string, string][] = [
+    ['deploy/start.sh', `${DEPLOY}start.sh`, EXPECTED_START],
+    ['deploy/Dockerfile.dockerignore', `${DEPLOY}Dockerfile.dockerignore`, EXPECTED_BUILDKIT_IGNORE],
+    ['.dockerignore', `${DEPLOY}../.dockerignore`, EXPECTED_ROOT_IGNORE],
+  ]
+  for (const [name, path, expected] of files) checkExact(name, readFileSync(path, 'utf8'), expected)
+
+  // Broken copies: whisper-server on every interface; the .env sent to the builder.
+  const broken: [string, string, string][] = [
+    ['start.sh: whisper-server on every interface', EXPECTED_START, EXPECTED_START.replace('--host 127.0.0.1', '--host 0.0.0.0')],
+    ['start.sh: the backend started in the background', EXPECTED_START, EXPECTED_START.replace('exec node', 'node')],
+    ['Dockerfile.dockerignore: .env let in', EXPECTED_BUILDKIT_IGNORE, `${EXPECTED_BUILDKIT_IGNORE}!.env\n`],
+    ['.dockerignore: .env not left out', EXPECTED_ROOT_IGNORE, EXPECTED_ROOT_IGNORE.replace('.env\n', '')],
+  ]
+  for (const [name, expected, copy] of broken) {
+    assert.notEqual(copy, expected, `${name}: the change applies`)
+    assert.throws(() => checkExact(name, copy, expected), /differs from its expected text at line \d+/, name)
   }
 })
