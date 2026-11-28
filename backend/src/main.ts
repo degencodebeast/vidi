@@ -49,16 +49,35 @@ const server = startHttp(
   }),
 )
 
-// The stop: it ends the poll loop, and a poll wait (30 s or 5 s) at once.
+/** Open requests get this long after a stop; then their sockets close. */
+const STOP_DRAIN_MS = 5_000
+
+// The stop, in order: log it; end the poll loop and any open poll or poll wait at once; start no
+// new send; stop taking requests; close open requests after the drain limit; then close the
+// store. The whole stop ends within about STOP_DRAIN_MS.
 const stopping = new AbortController()
+let storeClosed: Promise<void> = Promise.resolve()
 const stop = (): void => {
   if (stopping.signal.aborted) return
+  log('info', 'backend.stopping')
   stopping.abort()
   stopOutbox()
-  server.close()
-  decisionStore.close()
-  // After the close, so a clean stop shows in the log (the start tests read it).
-  log('info', 'backend.store_closed')
+  storeClosed = new Promise((resolve) => {
+    let done = false
+    const closeStore = (): void => {
+      if (done) return
+      done = true
+      clearTimeout(deadline)
+      decisionStore.close()
+      log('info', 'backend.store_closed')
+      resolve()
+    }
+    const deadline = setTimeout(() => {
+      server.closeAllConnections()
+      closeStore()
+    }, STOP_DRAIN_MS)
+    server.close(closeStore)
+  })
 }
 process.on('SIGINT', stop)
 process.on('SIGTERM', stop)
@@ -81,4 +100,6 @@ await runPollLoop({
   signal: stopping.signal,
   onFatal: stop,
 })
+// The loop ends only after a stop; the backend is stopped once the store is closed.
+await storeClosed
 log('info', 'backend.stopped')

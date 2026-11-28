@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { connect } from 'node:net'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -114,7 +115,7 @@ test('the real backend start exits 0 on a stop and logs backend.stopped', async 
     assert.ok(tookMs < 5_000, `the stop took ${tookMs} ms`)
     // A clean stop: the store is closed (stop() logs it after the close), then the loop ends.
     const seen = events(backend.stderr())
-    assert.deepEqual(seen.slice(-2), ['backend.store_closed', 'backend.stopped'])
+    assert.deepEqual(seen.slice(-3), ['backend.stopping', 'backend.store_closed', 'backend.stopped'])
     assert.equal(seen.filter((event) => event === 'backend.store_closed').length, 1, 'the store closes once')
   } finally {
     backend.kill()
@@ -133,8 +134,45 @@ test('a stop during an open getUpdates poll exits 0 at once', async () => {
     assert.equal(code, 0, `exit code ${code}\n${backend.stderr()}`)
     assert.ok(tookMs < 5_000, `the stop took ${tookMs} ms`)
     const seen = events(backend.stderr())
-    assert.deepEqual(seen.slice(-2), ['backend.store_closed', 'backend.stopped'])
+    assert.deepEqual(seen.slice(-3), ['backend.stopping', 'backend.store_closed', 'backend.stopped'])
     assert.equal(seen.includes('telegram.retry'), false, 'a stopped poll is not an error to retry')
+  } finally {
+    backend.kill()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+/** The bound port, from the backend's listening line. */
+function listeningPort(stderr: string): number | undefined {
+  for (const line of stderr.split('\n')) {
+    if (!line.includes('"http.listening"')) continue
+    const port = (JSON.parse(line) as { port?: unknown }).port
+    if (typeof port === 'number' && port > 0) return port
+  }
+  return undefined
+}
+
+test('a stop ends a slow request within the drain limit', async () => {
+  const { dir, dbPath } = scratch()
+  const backend = startBackend({ dir, dbPath, getUpdates: 'hold' })
+  try {
+    await waitFor('the bound port', () => listeningPort(backend.stderr()) !== undefined, 10_000)
+    // A pair request whose body never ends: one byte every 3 seconds of a 100-byte body.
+    const socket = connect(listeningPort(backend.stderr()) ?? 0, '127.0.0.1')
+    socket.on('error', () => {})
+    socket.write('POST /api/pair HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{')
+    const drip = setInterval(() => socket.write(' '), 3_000)
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 500))
+      const { code, tookMs } = await finish(backend, 8_000)
+      assert.equal(code, 0, `exit code ${code}\n${backend.stderr()}`)
+      assert.ok(tookMs < 8_000, `the stop took ${tookMs} ms`)
+      const seen = events(backend.stderr())
+      assert.deepEqual(seen.slice(-3), ['backend.stopping', 'backend.store_closed', 'backend.stopped'])
+    } finally {
+      clearInterval(drip)
+      socket.destroy()
+    }
   } finally {
     backend.kill()
     rmSync(dir, { recursive: true, force: true })
