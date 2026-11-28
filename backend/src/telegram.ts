@@ -97,15 +97,18 @@ function inlineKeyboard(buttons: InlineKeyboardButton[][] | undefined): { reply_
 /** Bot API client. The token appears only in the request URL and never in errors or logs. */
 export class TelegramClient implements TelegramPort {
   readonly #token: string
+  /** The limit of one Bot API call: 40 s, longer than the 25 s long poll. Tests pass a short one. */
+  readonly #callTimeoutMs: number
 
-  constructor(token: string) {
+  constructor(token: string, { callTimeoutMs = 40_000 }: { callTimeoutMs?: number } = {}) {
     this.#token = token
+    this.#callTimeoutMs = callTimeoutMs
   }
 
-  /** `stop` ends the call at once, as well as the 40 second limit (a getUpdates long poll on SIGTERM). */
+  /** `stop` ends the call at once, as well as the time limit (a getUpdates long poll on SIGTERM). */
   async #call(method: string, body: Record<string, unknown>, stop?: AbortSignal): Promise<unknown> {
     let response: Response
-    const limit = AbortSignal.timeout(40_000)
+    const limit = AbortSignal.timeout(this.#callTimeoutMs)
     try {
       response = await fetch(`https://api.telegram.org/bot${this.#token}/${method}`, {
         method: 'POST',

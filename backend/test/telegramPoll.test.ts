@@ -179,3 +179,26 @@ test('a stop ends an open getUpdates poll at once and keeps the offset', async (
   assert.equal(cursor.offset, 7, 'the offset does not move')
   assert.deepEqual(lines, [], 'a stopped poll is not an error: no retry line')
 })
+
+test('a hung getUpdates still ends at its time limit when the stop never comes', async (t) => {
+  // A fake Bot API that never answers; only an abort of the call's signal ends it.
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    await new Promise((_resolve, reject) => {
+      init.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true })
+    })
+    return new Response('{}')
+  })
+  // The real limit is 40 seconds; the test sets 100 ms.
+  const telegram = new TelegramClient('123:fake-test-token', { callTimeoutMs: 100 })
+  const neverStops = new AbortController().signal
+  const started = Date.now()
+  const call = telegram.getUpdates({ offset: undefined, timeoutSeconds: 25, signal: neverStops })
+  const outcome = await Promise.race([
+    call.then(() => 'answered', (error: unknown) => error),
+    new Promise((resolve) => setTimeout(() => resolve('still open after 2 s'), 2_000)),
+  ])
+  assert.ok(outcome instanceof TelegramApiError, String(outcome))
+  assert.equal(outcome.status, 0)
+  assert.match(outcome.message, /network TimeoutError/)
+  assert.ok(Date.now() - started < 2_000)
+})
