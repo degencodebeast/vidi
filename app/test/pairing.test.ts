@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { lensViewFrom, lensText, UNPAIRED_TEXT } from '../src/lensCopy.ts'
+import { lensViewFrom } from '../src/lensCopy.ts'
+import { screenFor } from '../src/screens.ts'
 import { TOKEN_KEY, authedFetch, codeFromSearch, pairingPageNeeded, deviceHeaders, loadToken, needsPairing, submitCode, type TokenStorage } from '../src/pairing.ts'
 
 function memoryStorage(): TokenStorage & { map: Map<string, string> } {
@@ -131,20 +132,20 @@ test('spec Pairing: blocked local storage never claims a pairing', async () => {
 test('§8 lens payload: paired false draws no card, paired true draws the first card', () => {
   const unpaired = lensViewFrom({ paired: false, version: 'v0' })
   assert.deepEqual(unpaired, { kind: 'unpaired', version: 'v0' })
-  assert.match(UNPAIRED_TEXT, /^Not paired\./)
+  assert.match(screenFor(unpaired as NonNullable<typeof unpaired>, 0).body.text, /^Not paired\./)
 
   const card = {
     kind: 'human', id: 7, amount_display: '7,800 USDC', payee: 'Test Vendor A', reason: 'Q4 hosting', requester: 'Test requester',
-    created_at_display: '14:30', state: 'pending', terms_hash: 'a'.repeat(64),
+    created_at_display: '14:30', state: 'pending', terms_hash: 'a'.repeat(64), payee_status: 'new', cap_share_pct: 78, why_asked: false,
   }
   const paired = lensViewFrom({ paired: true, queue_count: 1, cards: [card], window: null, heard: null, last_event: null, last_decision: null, server_time: 't', version: 'v1' })
   assert.equal(paired?.kind, 'view')
   if (paired?.kind !== 'view') return
   assert.equal(paired.view.version, 'v1')
-  assert.match(lensText(paired.view), /7,800 USDC -> Test Vendor A/)
+  assert.match(screenFor(paired, 0).body.text, /7,800 USDC\nto Test Vendor A/)
 
   const empty = lensViewFrom({ paired: true, queue_count: 0, cards: [], window: null, heard: null, last_event: null, last_decision: null, server_time: 't', version: 'v2' })
-  assert.equal(empty?.kind === 'view' && lensText(empty.view).includes('0 pending.'), true)
+  assert.equal(empty !== null && screenFor(empty, 0).body.text.includes('0 pending.'), true)
   assert.equal(lensViewFrom({ paired: 'yes' }), null)
 })
 
