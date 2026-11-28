@@ -57,6 +57,8 @@ const stop = (): void => {
   stopOutbox()
   server.close()
   decisionStore.close()
+  // After the close, so a clean stop shows in the log (the start tests read it).
+  log('info', 'backend.store_closed')
 }
 process.on('SIGINT', stop)
 process.on('SIGTERM', stop)

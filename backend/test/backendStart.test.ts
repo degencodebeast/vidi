@@ -112,7 +112,10 @@ test('the real backend start exits 0 on a stop and logs backend.stopped', async 
     const { code, tookMs } = await finish(backend, 5_000)
     assert.equal(code, 0, `exit code ${code}\n${backend.stderr()}`)
     assert.ok(tookMs < 5_000, `the stop took ${tookMs} ms`)
-    assert.equal(events(backend.stderr()).at(-1), 'backend.stopped')
+    // A clean stop: the store is closed (stop() logs it after the close), then the loop ends.
+    const seen = events(backend.stderr())
+    assert.deepEqual(seen.slice(-2), ['backend.store_closed', 'backend.stopped'])
+    assert.equal(seen.filter((event) => event === 'backend.store_closed').length, 1, 'the store closes once')
   } finally {
     backend.kill()
     rmSync(dir, { recursive: true, force: true })
@@ -130,7 +133,7 @@ test('a stop during an open getUpdates poll exits 0 at once', async () => {
     assert.equal(code, 0, `exit code ${code}\n${backend.stderr()}`)
     assert.ok(tookMs < 5_000, `the stop took ${tookMs} ms`)
     const seen = events(backend.stderr())
-    assert.equal(seen.at(-1), 'backend.stopped')
+    assert.deepEqual(seen.slice(-2), ['backend.store_closed', 'backend.stopped'])
     assert.equal(seen.includes('telegram.retry'), false, 'a stopped poll is not an error to retry')
   } finally {
     backend.kill()
