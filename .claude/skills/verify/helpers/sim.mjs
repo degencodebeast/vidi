@@ -317,6 +317,18 @@ const STUB_BODIES = {
   },
   idle: { paired: true, queue_count: 0, cards: [], window: null, heard: null, last_event: null, last_decision: { request_id: 12, state: 'approved', decided_at_display: '14:32' }, server_time: '2026-11-28T14:30:00Z', version: 'stub-idle' },
   unpaired: { paired: false, version: 'stub-unpaired' },
+  // L4: the held request has left the queue; the result screen reads only the event's own fields.
+  held: {
+    paired: true, queue_count: 1, window: null, heard: null, server_time: '2026-11-28T14:33:00Z', version: 'stub-held',
+    last_event: { kind: 'held', request_id: 13, amount_display: '2,150 USDC', payee: 'Test Vendor C', decided_at_display: '14:33' },
+    last_decision: { request_id: 13, state: 'held', decided_at_display: '14:33' },
+    cards: [{ ...CARD, kind: 'human', id: 12, amount_display: '7,800 USDC', payee: 'Test Vendor A', reason: 'Q4 hosting', requester: 'Test requester', created_at_display: '14:30', payee_status: 'known', payee_last_amount_display: '2,400', cap_share_pct: 78 }],
+  },
+  // L7: a card with why_asked true and the teammate's reply.
+  why: {
+    paired: true, queue_count: 1, window: null, heard: null, last_event: null, last_decision: null, server_time: '2026-11-28T14:32:00Z', version: 'stub-why',
+    cards: [{ ...CARD, kind: 'human', id: 13, amount_display: '2,150 USDC', payee: 'Test Vendor C', reason: 'Booth rental', requester: 'Test requester', created_at_display: '14:31', payee_status: 'new', cap_share_pct: 22, why_asked: true, teammate_reply: 'New vendor, quote attached' }],
+  },
 }
 export const STUB_NAMES = Object.keys(STUB_BODIES)
 
@@ -402,7 +414,7 @@ function parseArgs(argv) {
   return { flags, rest }
 }
 
-const USAGE = 'usage: sim.mjs --self-test [--out png] | stub [--port n] [--body three|idle|unpaired] | doctor | lock|unlock --owner "<who> <job>" | input <action> | shot <png> | take <timeline.json> <dir> | render <dir> <mp4> [--clip file]'
+const USAGE = 'usage: sim.mjs --self-test [--out png] | stub [--port n] [--body three|idle|unpaired|held|why] | doctor | lock|unlock --owner "<who> <job>" | input <action> | shot <png> | take <timeline.json> <dir> | render <dir> <mp4> [--clip file]'
 
 async function main(argv, env) {
   const { flags, rest } = parseArgs(argv)
@@ -430,7 +442,7 @@ async function main(argv, env) {
     console.log(releaseLock({ path, owner }) ? 'lock released' : 'no lock of this owner to release')
     return 0
   }
-  if (mode === 'stub') { // serves made-up lens data on 127.0.0.1 until stopped: sim.mjs stub [--port 8787] [--body three|idle|unpaired]
+  if (mode === 'stub') { // serves made-up lens data on 127.0.0.1 until stopped: sim.mjs stub [--port 8787] [--body three|idle|unpaired|held|why]
     const port = Number(flags.port ?? 8787), name = flags.body ?? 'three'
     await startStubBackend(port, name)
     console.log(`stand-in lens "${name}" on 127.0.0.1:${port}`)
