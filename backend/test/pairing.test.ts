@@ -116,8 +116,8 @@ function assertRefused(result: PairResult, status: 401 | 403, code: 'BAD_PAIR_CO
 }
 
 async function withServer(pairing: Pairing, run: (base: string) => Promise<void>): Promise<void> {
-  const store = new Store(':memory:')
-  const server = startHttp({ store, pairing, port: 0 })
+  const store = new DecisionStore(':memory:')
+  const server = startHttp({ store, pairing, approvers: [String(APPROVER)], port: 0 })
   await once(server, 'listening')
   const address = server.address()
   assert.ok(address !== null && typeof address === 'object')

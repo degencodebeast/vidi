@@ -1,0 +1,716 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { existsSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs'
+import { request } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { fileURLToPath } from 'node:url'
+import type { LensPayload, LensResponse, RefusalRecord } from '../src/contract.ts'
+import { startHttp } from '../src/http.ts'
+import { buildLensView } from '../src/lensView.ts'
+import { createPairing, type Pairing } from '../src/pairing.ts'
+import { DecisionStore } from '../src/store.ts'
+import { termsHash, type Terms } from '../src/terms.ts'
+
+const CHAT = -100
+const APPROVER = '11'
+const TOKEN = 'a'.repeat(64)
+const VENDOR_A: Terms = { amountMinor: 7_800_000_000, currency: 'USDC', payee: 'Test Vendor A', reason: 'Q4 hosting' }
+const VENDOR_A_MORE: Terms = { ...VENDOR_A, amountMinor: 8_200_000_000 }
+const HASH_A = termsHash(VENDOR_A)
+
+type Fixture = {
+  base: string
+  store: DecisionStore
+  pairing: Pairing
+  dbPath: string
+  logPath: string
+  /** Moves the backend clock (decisions and lens views) by this many milliseconds. */
+  shift(ms: number): void
+  now(): Date
+  close(): Promise<void>
+}
+
+async function open({
+  approvers = [APPROVER],
+  paired = true,
+  lensHoldMs,
+}: { approvers?: string[]; paired?: boolean; lensHoldMs?: number } = {}): Promise<Fixture> {
+  const dir = mkdtempSync(join(tmpdir(), 'aoh-lens-routes-'))
+  const dbPath = join(dir, 'aoh.sqlite')
+  const logPath = join(dir, 'refusals.log')
+  const store = new DecisionStore(dbPath, { refusalsPath: logPath })
+  let offset = 0
+  const now = (): Date => new Date(Date.now() + offset)
+  const pairing = createPairing({
+    store,
+    approver: APPROVER,
+    now,
+    generateCode: () => '123456',
+    generateToken: () => TOKEN,
+  })
+  if (paired) {
+    pairing.issueCode({ now: now() })
+    const result = pairing.pair({ code: '123456' })
+    assert.equal(result.status, 200)
+  }
+  const server = startHttp({
+    store,
+    pairing,
+    approvers,
+    port: 0,
+    now,
+    ...(lensHoldMs === undefined ? {} : { lensHoldMs }),
+  })
+  await once(server, 'listening')
+  const address = server.address()
+  assert.ok(address !== null && typeof address === 'object')
+  return {
+    base: `http://127.0.0.1:${address.port}`,
+    store,
+    pairing,
+    dbPath,
+    logPath,
+    shift: (ms) => {
+      offset += ms
+    },
+    now,
+    close: async () => {
+      server.closeAllConnections()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+      store.close()
+    },
+  }
+}
+
+function createRequest(fixture: Fixture, terms: Terms = VENDOR_A): number {
+  return fixture.store.create({
+    chatId: CHAT,
+    requester: 'Test requester',
+    requesterKind: 'human',
+    requestMessageId: 5,
+    terms,
+    now: fixture.now(),
+    valid: true,
+    actor: 'Test requester',
+    source: 'telegram',
+  }).requestId
+}
+
+type Answer = { status: number; body: Record<string, unknown> }
+
+async function decide(
+  fixture: Fixture,
+  id: number | string,
+  body: unknown,
+  token: string | null = TOKEN,
+): Promise<Answer> {
+  const headers: Record<string, string> = { 'content-type': 'application/json' }
+  if (token !== null) headers['x-device-token'] = token
+  const res = await fetch(`${fixture.base}/api/requests/${id}/decision`, {
+    method: 'POST',
+    headers,
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  })
+  return { status: res.status, body: (await res.json()) as Record<string, unknown> }
+}
+
+async function lens(fixture: Fixture, { token = TOKEN, after }: { token?: string | null; after?: string } = {}): Promise<LensResponse> {
+  const headers: Record<string, string> = {}
+  if (token !== null) headers['x-device-token'] = token
+  const query = after === undefined ? '' : `?after=${after}`
+  const res = await fetch(`${fixture.base}/api/lens${query}`, { headers })
+  assert.equal(res.status, 200)
+  return (await res.json()) as LensResponse
+}
+
+async function pairedLens(fixture: Fixture, after?: string): Promise<LensPayload> {
+  const view = await lens(fixture, after === undefined ? {} : { after })
+  assert.equal(view.paired, true)
+  return view as LensPayload
+}
+
+/** The committed `refusals.log` lines, after the outbox has drained. */
+async function logLines(fixture: Fixture): Promise<RefusalRecord[]> {
+  await fixture.store.outbox.drain()
+  if (!existsSync(fixture.logPath)) return []
+  return readFileSync(fixture.logPath, 'utf8')
+    .split('\n')
+    .filter((line) => line.trim() !== '')
+    .map((line) => JSON.parse(line) as RefusalRecord)
+}
+
+/** A raw POST so an oversize body is sent in full; `fetch` may reset before the server answers. */
+function rawPost(base: string, path: string, body: string, token: string | null): Promise<{ status: number | string; body: string }> {
+  const url = new URL(`${base}${path}`)
+  return new Promise((resolve) => {
+    const headers: Record<string, string | number> = {
+      'content-type': 'application/json',
+      'content-length': Buffer.byteLength(body),
+    }
+    if (token !== null) headers['x-device-token'] = token
+    const req = request({ host: url.hostname, port: url.port, path: url.pathname, method: 'POST', headers }, (res) => {
+      const chunks: Buffer[] = []
+      res.on('data', (chunk: Buffer) => chunks.push(chunk))
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }))
+    })
+    req.on('error', (error: NodeJS.ErrnoException) => resolve({ status: error.code ?? 'error', body: '' }))
+    req.end(body)
+  })
+}
+
+// ---------------------------------------------------------------- approve (TC29: commits at once)
+
+test('S4-03 a lens approve commits at once and the grant answers 200', async () => {
+  const fixture = await open()
+  try {
+    const id = createRequest(fixture)
+    const answer = await decide(fixture, id, { action: 'approve', terms_hash: HASH_A })
+
+    assert.equal(answer.status, 200)
+    assert.equal(answer.body.state, 'approved')
+    assert.equal(answer.body.request_id, id)
+    assert.equal(typeof answer.body.grant_id, 'string')
+    assert.equal(fixture.store.get(id)?.state, 'approved')
+
+    const gate = fixture.store.checkGrant({ requestId: id, termsHash: HASH_A })
+    assert.equal(gate.status, 200)
+    assert.equal(gate.state, 'granted')
+    assert.equal(gate.grantId, answer.body.grant_id)
+
+    const view = await pairedLens(fixture)
+    assert.equal(view.queue_count, 0)
+    assert.equal(view.window, null)
+    assert.equal(view.last_event?.kind, 'approved')
+    assert.equal(view.last_decision?.state, 'approved')
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('S4-35 a store error on the approve leaves pending, no grant, approve_failed', async () => {
+  const fixture = await open()
+  try {
+    const id = createRequest(fixture)
+    const side = new DatabaseSync(fixture.dbPath)
+    side.exec("CREATE TRIGGER fail_grant BEFORE INSERT ON grants BEGIN SELECT RAISE(ABORT, 'test store error'); END")
+
+    const failed = await decide(fixture, id, { action: 'approve', terms_hash: HASH_A })
+    assert.equal(failed.status, 503)
+    assert.deepEqual(failed.body, { state: 'unavailable' })
+    assert.equal(fixture.store.get(id)?.state, 'pending')
+    assert.deepEqual(fixture.store.grants(id), [])
+    assert.equal(fixture.store.checkGrant({ requestId: id, termsHash: HASH_A }).status, 202)
+
+    const view = await pairedLens(fixture)
+    assert.deepEqual(view.last_event, { kind: 'approve_failed', request_id: id })
+    assert.equal(view.cards[0]?.id, id)
+    assert.equal(view.cards[0]?.state, 'pending')
+
+    // The approver taps again once the store works: the request approves.
+    side.exec('DROP TRIGGER fail_grant')
+    side.close()
+    const retried = await decide(fixture, id, { action: 'approve', terms_hash: HASH_A })
+    assert.equal(retried.status, 200)
+    assert.equal(retried.body.state, 'approved')
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('S4-12 a second approve right after the first answers 409 ALREADY_DECIDED and keeps the one grant', async () => {
+  const fixture = await open()
+  try {
+    const id = createRequest(fixture)
+    const first = await decide(fixture, id, { action: 'approve', terms_hash: HASH_A })
+    const second = await decide(fixture, id, { action: 'approve', terms_hash: HASH_A })
+
+    assert.equal(first.status, 200)
+    assert.equal(second.status, 409)
+    assert.deepEqual(second.body, { state: 'refused', code: 'ALREADY_DECIDED' })
+    assert.equal(fixture.store.grants(id).length, 1)
+    assert.equal(fixture.store.checkGrant({ requestId: id, termsHash: HASH_A }).grantId, first.body.grant_id)
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('S4-22 an approve on an approved request answers 409 ALREADY_DECIDED with its own refusal line', async () => {
+  const fixture = await open()
+  try {
+    const id = createRequest(fixture)
+    await decide(fixture, id, { action: 'approve', terms_hash: HASH_A })
+    fixture.shift(10_000)
+    const again = await decide(fixture, id, { action: 'approve', terms_hash: HASH_A })
+
+    assert.equal(again.status, 409)
+    assert.deepEqual(again.body, { state: 'refused', code: 'ALREADY_DECIDED' })
+    assert.equal(fixture.store.get(id)?.state, 'approved')
+    const lines = await logLines(fixture)
+    assert.deepEqual(
+      lines.map((line) => [line.code, line.http_status, line.request_id, line.source]),
+      [['ALREADY_DECIDED', 409, id, 'lens']],
+    )
+    const view = await pairedLens(fixture)
+    assert.equal(view.last_event?.kind, 'refused')
+    if (view.last_event?.kind === 'refused') {
+      assert.equal(view.last_event.code, 'ALREADY_DECIDED')
+      assert.equal(view.last_event.request_id, id)
+      assert.equal(view.last_event.fields.state, 'approved')
+    }
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('S4-21 an approve on a held request answers 409 ALREADY_DECIDED and stays held', async () => {
+  const fixture = await open()
+  try {
+    const id = createRequest(fixture)
+    await decide(fixture, id, { action: 'hold', terms_hash: HASH_A })
+    const approve = await decide(fixture, id, { action: 'approve', terms_hash: HASH_A })
+
+    assert.equal(approve.status, 409)
+    assert.deepEqual(approve.body, { state: 'refused', code: 'ALREADY_DECIDED' })
+    assert.equal(fixture.store.get(id)?.state, 'held')
+    assert.deepEqual(fixture.store.grants(id), [])
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('S4-28 an approve with a hash that is not current answers 409 STALE_TERMS and the lens keeps the current terms', async () => {
+  const fixture = await open()
+  try {
+    const id = createRequest(fixture)
+    fixture.store.amend({
+      requestId: id,
+      terms: VENDOR_A_MORE,
+      overCap: false,
+      originalRequester: true,
+      actor: 'Test requester',
+      source: 'telegram',
+      now: fixture.now(),
+    })
+    const stale = await decide(fixture, id, { action: 'approve', terms_hash: HASH_A })
+
+    assert.equal(stale.status, 409)
+    assert.deepEqual(stale.body, { state: 'refused', code: 'STALE_TERMS' })
+    assert.equal(fixture.store.get(id)?.state, 'pending')
+    assert.deepEqual(fixture.store.grants(id), [])
+    const view = await pairedLens(fixture)
+    assert.equal(view.cards[0]?.terms_hash, termsHash(VENDOR_A_MORE))
+    assert.equal(view.cards[0]?.amount_display, '8,200 USDC')
+  } finally {
+    await fixture.close()
+  }
+})
+
+// ---------------------------------------------------------------- hold, why, cancel
+
+test('S4-13 a lens hold on a pending request holds it at once and the lens shows held', async () => {
+  const fixture = await open()
+  try {
+    const id = createRequest(fixture)
+    const hold = await decide(fixture, id, { action: 'hold', terms_hash: HASH_A })
+
+    assert.equal(hold.status, 200)
+    assert.deepEqual(hold.body, { state: 'held', request_id: id })
+    assert.equal(fixture.store.get(id)?.state, 'held')
+    assert.equal(fixture.store.checkGrant({ requestId: id, termsHash: HASH_A }).state, 'held')
+    const view = await pairedLens(fixture)
+    assert.equal(view.queue_count, 0)
+    assert.equal(view.last_event?.kind, 'held')
+    if (view.last_event?.kind === 'held') {
+      assert.equal(view.last_event.request_id, id)
+      assert.equal(view.last_event.amount_display, '7,800 USDC')
+      assert.equal(view.last_event.payee, 'Test Vendor A')
+    }
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('S4-07 a hold right after a lens approve finds approved, not approving, and the grant never spends', async () => {
+  const fixture = await open()
+  try {
+    const id = createRequest(fixture)
+    const approve = await decide(fixture, id, { action: 'approve', terms_hash: HASH_A })
+    assert.equal(approve.body.state, 'approved')
+    const hold = await decide(fixture, id, { action: 'hold', terms_hash: HASH_A })
+
+    assert.equal(hold.status, 200)
+    assert.equal(hold.body.state, 'held')
+    assert.equal(fixture.store.attempts(id).length, 0)
+    const consume = fixture.store.consume({
+      requestId: id,
+      grantId: String(approve.body.grant_id),
+      termsHash: HASH_A,
+      receiptRef: 'test-receipt',
+      now: fixture.now(),
+      actor: 'runner',
+      source: 'consume',
+    })
+    assert.equal(consume.state, 'held_after_approval')
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('S4-20 a lens hold after approval revokes the grant and the lens shows held before spend', async () => {
+  const fixture = await open()
+  try {
+    const id = createRequest(fixture)
+    const approve = await decide(fixture, id, { action: 'approve', terms_hash: HASH_A })
+    fixture.shift(5_000)
+    const hold = await decide(fixture, id, { action: 'hold', terms_hash: HASH_A })
+
+    assert.equal(hold.status, 200)
+    assert.deepEqual(hold.body, { state: 'held', request_id: id })
+    const [grant] = fixture.store.grants(id)
+    assert.equal(grant?.grant_id, approve.body.grant_id)
+    assert.notEqual(grant?.revoked_at, null)
+    assert.equal(grant?.consumed_at, null)
+    assert.equal(fixture.store.checkGrant({ requestId: id, termsHash: HASH_A }).status, 403)
+    const view = await pairedLens(fixture)
+    assert.equal(view.last_event?.kind, 'held_before_spend')
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('S4-30 a lens why leaves the state unchanged and sets why_asked on the card', async () => {
+  const fixture = await open()
+  try {
+    const id = createRequest(fixture)
+    const why = await decide(fixture, id, { action: 'why', terms_hash: HASH_A })
+
+    assert.equal(why.status, 200)
+    assert.deepEqual(why.body, { state: 'pending', request_id: id })
+    assert.equal(fixture.store.get(id)?.state, 'pending')
+    const view = await pairedLens(fixture)
+    assert.equal(view.cards[0]?.why_asked, true)
+    assert.equal(view.last_event, null)
+
+    await decide(fixture, id, { action: 'approve', terms_hash: HASH_A })
+    const whyApproved = await decide(fixture, id, { action: 'why', terms_hash: HASH_A })
+    assert.equal(whyApproved.status, 200)
+    assert.equal(whyApproved.body.state, 'approved')
+    assert.equal(fixture.store.get(id)?.state, 'approved')
+    assert.deepEqual(await logLines(fixture), [])
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('S4-32 a cancel after an approve answers 200 and writes nothing', async () => {
+  const fixture = await open()
+  try {
+    const id = createRequest(fixture)
+    await decide(fixture, id, { action: 'approve', terms_hash: HASH_A })
+    const before = {
+      request: fixture.store.get(id),
+      grants: fixture.store.grants(id),
+      attempts: fixture.store.attempts(id),
+      refusals: fixture.store.refusals(),
+      lens: { ...(await pairedLens(fixture)), server_time: '' },
+    }
+    const cancel = await decide(fixture, id, { action: 'cancel', terms_hash: HASH_A })
+
+    assert.equal(cancel.status, 200)
+    assert.deepEqual(cancel.body, { state: 'approved' })
+    assert.deepEqual(fixture.store.get(id), before.request)
+    assert.deepEqual(fixture.store.grants(id), before.grants)
+    assert.deepEqual(fixture.store.attempts(id), before.attempts)
+    assert.deepEqual(fixture.store.refusals(), before.refusals)
+    assert.deepEqual({ ...(await pairedLens(fixture)), server_time: '' }, before.lens)
+
+    // A cancel on a pending request with any hash answers the same way.
+    const other = createRequest(fixture, VENDOR_A_MORE)
+    const pendingCancel = await decide(fixture, other, { action: 'cancel', terms_hash: HASH_A })
+    assert.equal(pendingCancel.status, 200)
+    assert.deepEqual(pendingCancel.body, { state: 'pending' })
+    assert.equal(fixture.store.get(other)?.state, 'pending')
+    assert.deepEqual(await logLines(fixture), [])
+  } finally {
+    await fixture.close()
+  }
+})
+
+// ---------------------------------------------------------------- §8 auth by route, §9 codes
+
+test('S4-26 a paired token that is not the allowlisted approver gets 403 NOT_APPROVER for hold, why and approve', async () => {
+  const fixture = await open({ approvers: ['99'] })
+  try {
+    const id = createRequest(fixture)
+    for (const action of ['hold', 'why', 'approve'] as const) {
+      const answer = await decide(fixture, id, { action, terms_hash: HASH_A })
+      assert.equal(answer.status, 403, action)
+      assert.deepEqual(answer.body, { state: 'refused', code: 'NOT_APPROVER' }, action)
+    }
+    assert.equal(fixture.store.get(id)?.state, 'pending')
+    assert.equal(fixture.store.get(id)?.whyAsked, false)
+    const lines = await logLines(fixture)
+    assert.deepEqual(
+      lines.map((line) => [line.code, line.http_status, line.request_id, line.source]),
+      [
+        ['NOT_APPROVER', 403, id, 'lens'],
+        ['NOT_APPROVER', 403, id, 'lens'],
+        ['NOT_APPROVER', 403, id, 'lens'],
+      ],
+    )
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('§9 NOT_PAIRED every decision action with no token answers 401 before any lookup', async () => {
+  const fixture = await open()
+  try {
+    const id = createRequest(fixture)
+    for (const action of ['approve', 'hold', 'why', 'cancel'] as const) {
+      const answer = await decide(fixture, id, { action, terms_hash: HASH_A }, null)
+      assert.equal(answer.status, 401, action)
+      assert.deepEqual(answer.body, { state: 'refused', code: 'NOT_PAIRED' }, action)
+    }
+    assert.equal(fixture.store.get(id)?.state, 'pending')
+
+    const unknownRequest = await decide(fixture, 999, { action: 'hold', terms_hash: HASH_A }, null)
+    assert.equal(unknownRequest.status, 401)
+    const badBody = await decide(fixture, id, '{not json', null)
+    assert.equal(badBody.status, 401)
+    const badParam = await decide(fixture, 'abc', { action: 'hold', terms_hash: HASH_A }, null)
+    assert.equal(badParam.status, 401)
+    const unknownToken = await decide(fixture, id, { action: 'approve', terms_hash: HASH_A }, 'b'.repeat(64))
+    assert.equal(unknownToken.status, 401)
+    assert.deepEqual(unknownToken.body, { state: 'refused', code: 'NOT_PAIRED' })
+    assert.equal(fixture.store.get(id)?.state, 'pending')
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('§9 NOT_PAIRED one call writes one refusals.log line', async () => {
+  const fixture = await open()
+  try {
+    const id = createRequest(fixture)
+    const answer = await decide(fixture, id, { action: 'approve', terms_hash: HASH_A }, null)
+    assert.equal(answer.status, 401)
+    const lines = await logLines(fixture)
+    assert.equal(lines.length, 1)
+    assert.equal(lines[0]?.code, 'NOT_PAIRED')
+    assert.equal(lines[0]?.http_status, 401)
+    assert.equal(lines[0]?.source, 'lens')
+    assert.equal(lines[0]?.request_id, undefined)
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('§8 auth a decision with a token but a bad route parameter or body answers 400 bad_request', async () => {
+  const fixture = await open()
+  try {
+    const id = createRequest(fixture)
+    const cases: [number | string, unknown][] = [
+      ['abc', { action: 'hold', terms_hash: HASH_A }],
+      [id, '{not json'],
+      [id, { action: 'ask', terms_hash: HASH_A }],
+      [id, { action: 'approve' }],
+      [id, { action: 'approve', terms_hash: HASH_A.toUpperCase() }],
+      [id, ['approve']],
+    ]
+    for (const [param, body] of cases) {
+      const answer = await decide(fixture, param, body)
+      assert.equal(answer.status, 400, JSON.stringify(body))
+      assert.deepEqual(answer.body, { state: 'bad_request' })
+    }
+    assert.equal(fixture.store.get(id)?.state, 'pending')
+    assert.deepEqual(await logLines(fixture), [])
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('§8 auth an oversize decision body answers 400 bad_request, never a socket reset', async () => {
+  const fixture = await open()
+  try {
+    const id = createRequest(fixture)
+    const huge = JSON.stringify({ action: 'approve', terms_hash: HASH_A, pad: 'x'.repeat(200_000) })
+    const answer = await rawPost(fixture.base, `/api/requests/${id}/decision`, huge, TOKEN)
+    assert.equal(answer.status, 400)
+    assert.deepEqual(JSON.parse(answer.body), { state: 'bad_request' })
+    assert.equal(fixture.store.get(id)?.state, 'pending')
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('§8 auth an unknown request id with a token answers 404 unknown', async () => {
+  const fixture = await open()
+  try {
+    const answer = await decide(fixture, 999, { action: 'approve', terms_hash: HASH_A })
+    assert.equal(answer.status, 404)
+    assert.deepEqual(answer.body, { state: 'unknown' })
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('§8 auth every OPTIONS preflight answers 204 with CORS for content-type and x-device-token, no token', async () => {
+  const fixture = await open()
+  try {
+    for (const path of ['/api/lens', '/api/requests/1/decision', '/api/pair', '/anything']) {
+      const res = await fetch(`${fixture.base}${path}`, {
+        method: 'OPTIONS',
+        headers: { origin: 'http://lens.test', 'access-control-request-headers': 'content-type, x-device-token' },
+      })
+      assert.equal(res.status, 204, path)
+      assert.equal(res.headers.get('access-control-allow-origin'), '*')
+      assert.equal(res.headers.get('access-control-allow-headers'), 'content-type, x-device-token')
+      assert.match(res.headers.get('access-control-allow-methods') ?? '', /POST/)
+    }
+    const decision = await decide(fixture, 999, { action: 'hold', terms_hash: HASH_A })
+    assert.equal(decision.status, 404)
+    assert.equal(fixture.store.refusals().length, 0)
+  } finally {
+    await fixture.close()
+  }
+})
+
+// ---------------------------------------------------------------- GET /api/lens
+
+test('§8 auth GET /api/lens with no token or an unknown token answers 200 {paired: false, version} only', async () => {
+  const fixture = await open()
+  try {
+    createRequest(fixture)
+    const none = await lens(fixture, { token: null })
+    const unknown = await lens(fixture, { token: 'b'.repeat(64) })
+    for (const view of [none, unknown]) {
+      assert.deepEqual(Object.keys(view).sort(), ['paired', 'version'])
+      assert.equal(view.paired, false)
+      assert.equal(typeof view.version, 'string')
+    }
+    // The walking skeleton payload is gone.
+    assert.equal('pending_count' in none, false)
+    assert.equal('card' in none, false)
+
+    const paired = await pairedLens(fixture)
+    assert.equal(paired.queue_count, 1)
+    assert.equal(paired.cards[0]?.payee, 'Test Vendor A')
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('§8 window is always null', async () => {
+  const fixture = await open()
+  try {
+    const id = createRequest(fixture)
+    assert.equal((await pairedLens(fixture)).window, null)
+    await decide(fixture, id, { action: 'approve', terms_hash: HASH_A })
+    assert.equal((await pairedLens(fixture)).window, null)
+    fixture.shift(1_000)
+    assert.equal((await pairedLens(fixture)).window, null)
+
+    // Even an `approving` request (reachable only through the reducer's own command) draws no window.
+    const other = createRequest(fixture, VENDOR_A_MORE)
+    fixture.store.approve({
+      requestId: other,
+      attemptId: 'attempt-direct',
+      termsHash: termsHash(VENDOR_A_MORE),
+      paired: true,
+      approver: true,
+      actor: APPROVER,
+      source: 'lens',
+      now: fixture.now(),
+    })
+    const view = buildLensView({ store: fixture.store, paired: true, now: fixture.now() })
+    assert.equal(view.paired, true)
+    if (view.paired) assert.equal(view.window, null)
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('§8 last_event expires at read time and the long poll returns at expires_at', async () => {
+  const fixture = await open()
+  try {
+    const id = createRequest(fixture)
+    const decidedAt = fixture.now()
+    await decide(fixture, id, { action: 'hold', terms_hash: HASH_A })
+
+    // Read time: shown before the 3-second expiry, null at it and after it.
+    const before = buildLensView({ store: fixture.store, paired: true, now: new Date(decidedAt.getTime() + 2_000) })
+    const atExpiry = buildLensView({ store: fixture.store, paired: true, now: new Date(decidedAt.getTime() + 3_100) })
+    assert.equal(before.paired && before.last_event?.kind, 'held')
+    assert.equal(atExpiry.paired && atExpiry.last_event, null)
+    assert.notEqual(before.version, atExpiry.version)
+
+    // Long poll: an unchanged view answers when the event expires, not after the 20 s hold.
+    fixture.shift(2_600)
+    const current = await pairedLens(fixture)
+    assert.equal(current.last_event?.kind, 'held')
+    const started = Date.now()
+    const next = await pairedLens(fixture, current.version)
+    const waited = Date.now() - started
+    assert.equal(next.last_event, null)
+    assert.notEqual(next.version, current.version)
+    assert.ok(waited < 2_000, `the poll waited ${waited} ms`)
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('§8 heard expires at read time like last_event', async () => {
+  const fixture = await open()
+  try {
+    createRequest(fixture)
+    const at = fixture.now()
+    fixture.store.setHeard({ heard: { text: 'hold', delay_ms: 420, action: 'hold' }, now: at })
+    const shown = buildLensView({ store: fixture.store, paired: true, now: new Date(at.getTime() + 1_000) })
+    const gone = buildLensView({ store: fixture.store, paired: true, now: new Date(at.getTime() + 3_000) })
+    assert.equal(shown.paired, true)
+    if (shown.paired) {
+      assert.deepEqual(shown.heard, {
+        text: 'hold',
+        delay_ms: 420,
+        action: 'hold',
+        expires_at: new Date(at.getTime() + 3_000).toISOString(),
+      })
+    }
+    assert.equal(gone.paired && gone.heard, null)
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('§8 long poll answers on a version change before the hold ends', async () => {
+  const fixture = await open()
+  try {
+    const current = await pairedLens(fixture)
+    const started = Date.now()
+    const poll = pairedLens(fixture, current.version)
+    setTimeout(() => createRequest(fixture), 100)
+    const next = await poll
+    assert.equal(next.queue_count, 1)
+    assert.ok(Date.now() - started < 2_000)
+  } finally {
+    await fixture.close()
+  }
+})
+
+// ---------------------------------------------------------------- no approve path outside the lens route
+
+test('§4 Telegram has no approve route: only the lens decision route calls the approve command', () => {
+  const src = fileURLToPath(new URL('../src/', import.meta.url))
+  const callers = readdirSync(src)
+    .filter((name) => name.endsWith('.ts') && name !== 'store.ts')
+    .filter((name) => /\.(approve|lensDecision)\(/.test(readFileSync(join(src, name), 'utf8')))
+  assert.deepEqual(callers, ['lensRoutes.ts'])
+  for (const name of ['telegram.ts', 'intake.ts']) {
+    const text = readFileSync(join(src, name), 'utf8')
+    assert.doesNotMatch(text, /approve(?!r)/i, name)
+  }
+})

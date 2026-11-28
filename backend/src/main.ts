@@ -10,15 +10,20 @@ const config = loadConfig(process.env)
 const [approverUserId] = config.approverUserIds
 if (approverUserId === undefined) throw new Error('missing setting TELEGRAM_APPROVER_USER_ID')
 const store = new Store(config.dbPath)
-// Pairing keeps its own decision-store handle so its codes, device token and refusals use the
-// same writer as every other refusal line. It touches only the pairing and refusal tables.
+// The decision store is the writer for pairing, the lens routes and every refusal line. The legacy
+// `Store` above stays only for the Telegram intake until the intake moves onto the decision store.
 const decisionStore = new DecisionStore(config.dbPath, {
   refusalsPath: process.env.AOH_REFUSALS_LOG?.trim() || 'refusals.log',
 })
 const pairing = createPairing({ store: decisionStore, approver: String(approverUserId) })
 const telegram = new TelegramClient(config.botToken)
 const intake = createIntake({ config, store, telegram, startedAt: new Date(), pairing })
-const server = startHttp({ store, pairing, port: config.port })
+const server = startHttp({
+  store: decisionStore,
+  pairing,
+  approvers: config.approverUserIds.map(String),
+  port: config.port,
+})
 
 let running = true
 const stop = (): void => {

@@ -3,14 +3,11 @@ import type { DatabaseSync } from 'node:sqlite'
 import { trustBadges } from './badges.ts'
 import type {
   LensCard,
-  LensEvent,
-  LensHeard,
   LensLastDecision,
   LensPayload,
   LensResponse,
   LensUnpaired,
   LensVoided,
-  LensWindow,
   RequesterKind,
 } from './contract.ts'
 import { clock } from './copy.ts'
@@ -69,27 +66,18 @@ export function lensVersion(view: LensView): string {
 // ---------------------------------------------------------------------------------------------
 // The section 8 lens payload
 //
-// The store owns every durable field; the timer module owns the three ephemeral slots (`window`,
-// `heard`, `last_event`) and passes them in as `signals`. When signals are omitted the window is
-// read from the live approve attempt, so the payload is still correct on its own.
+// The store owns every field. The approve window was cut (TC29): an approve commits at once, so
+// `window` is always null. `heard` and `last_event` come from the store's lens slots, which expire
+// lazily at read time under the store's one expiry rule.
 // ---------------------------------------------------------------------------------------------
 
 const CARD_STATES = ['pending', 'approving'] as const
-
-/** The ephemeral slots owned by the backend timers (K07b); all three are sent as they are. */
-export type LensSignals = {
-  window: LensWindow | null
-  heard: LensHeard | null
-  last_event: LensEvent | null
-}
 
 export type BuildLensViewInput = {
   store: DecisionStore
   /** §8: false (no token or an unknown token) answers only `{paired: false, version}`. */
   paired: boolean
   now: Date
-  /** Omit to derive `window` from the live approve attempt and leave `heard` and `last_event` empty. */
-  signals?: LensSignals
 }
 
 type CardRow = {
@@ -118,14 +106,6 @@ type DecisionRow = {
   state: string
   decided_at: string
 }
-
-type WindowRow = {
-  request_id: number
-  started_at: string
-}
-
-/** The window is two steps, one per second (contract §8). */
-const WINDOW_STEPS = 2
 
 function cardCurrency(value: string): Currency {
   if (!isCurrency(value)) throw new Error(`corrupt request currency ${value}`)
@@ -258,28 +238,6 @@ function lastDecision(db: DatabaseSync): LensLastDecision | null {
   }
 }
 
-/** §8 `window`: the live approve attempt raises the step from 0 to 2, one per second. */
-function liveWindow(db: DatabaseSync, now: Date): LensWindow | null {
-  const row = db
-    .prepare(
-      `SELECT r.id AS request_id, a.started_at AS started_at
-       FROM requests r
-       JOIN approve_attempts a ON a.approve_attempt_id = r.approve_attempt_id
-       WHERE r.state = 'approving' AND a.ended_at IS NULL
-       ORDER BY r.created_at, r.id
-       LIMIT 1`,
-    )
-    .get() as WindowRow | undefined
-  if (row === undefined) return null
-  const elapsed = Math.max(0, now.getTime() - Date.parse(row.started_at))
-  return {
-    request_id: Number(row.request_id),
-    kind: 'approve',
-    step: Math.min(WINDOW_STEPS, Math.floor(elapsed / 1_000)),
-    steps: WINDOW_STEPS,
-  }
-}
-
 /** §8 version: a hash of everything the lens draws, with no clock and no previous version. */
 export function lensPayloadVersion(view: LensResponse): string {
   const record = view as unknown as Record<string, unknown>
@@ -290,7 +248,7 @@ export function lensPayloadVersion(view: LensResponse): string {
   return createHash('sha256').update(JSON.stringify(shown)).digest('hex').slice(0, 16)
 }
 
-export function buildLensView({ store, paired, now, signals }: BuildLensViewInput): LensResponse {
+export function buildLensView({ store, paired, now }: BuildLensViewInput): LensResponse {
   if (!paired) {
     const unpaired: LensUnpaired = { paired: false, version: '' }
     unpaired.version = lensPayloadVersion(unpaired)
@@ -300,19 +258,25 @@ export function buildLensView({ store, paired, now, signals }: BuildLensViewInpu
   const snapshot = store.read((db) => ({
     cards: listCards(db),
     lastDecision: lastDecision(db),
-    derivedWindow: signals === undefined ? liveWindow(db, now) : null,
   }))
+  const signals = store.lensSignals(now)
   const payload: LensPayload = {
     paired: true,
     queue_count: snapshot.cards.length,
     cards: snapshot.cards,
-    window: signals === undefined ? snapshot.derivedWindow : signals.window,
-    heard: signals?.heard ?? null,
-    last_event: signals?.last_event ?? null,
+    window: null,
+    heard: signals.heard,
+    last_event: signals.lastEvent,
     last_decision: snapshot.lastDecision,
     server_time: now.toISOString(),
     version: '',
   }
   payload.version = lensPayloadVersion(payload)
   return payload
+}
+
+/** When an unchanged view next changes on its own: the earliest expiry of a shown lens slot. */
+export function nextLensExpiry({ store, now }: { store: DecisionStore; now: Date }): Date | null {
+  const { nextExpiry } = store.lensSignals(now)
+  return nextExpiry === null ? null : new Date(nextExpiry)
 }

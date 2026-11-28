@@ -1,8 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import type { LensEvent, LensHeard } from '../src/contract.ts'
 import { clock } from '../src/copy.ts'
-import { buildLensView, lensPayloadVersion, type LensSignals } from '../src/lensView.ts'
+import { buildLensView, lensPayloadVersion } from '../src/lensView.ts'
 import { DecisionStore } from '../src/store.ts'
 import { termsHash, type Terms } from '../src/terms.ts'
 
@@ -63,13 +62,6 @@ function unpaired(store: DecisionStore): void {
   assert.equal(view.paired, false)
 }
 
-const signals = (overrides: Partial<LensSignals> = {}): LensSignals => ({
-  window: null,
-  heard: null,
-  last_event: null,
-  ...overrides,
-})
-
 test('§8 paired: an unpaired lens gets only paired false and a version', () => {
   const store = new DecisionStore(':memory:')
   create(store)
@@ -115,7 +107,7 @@ test('§8 cards: pending and approving cards carry the exact terms, oldest first
     now: at(10),
   })
 
-  const view = buildLensView({ store, paired: true, now: at(20), signals: signals() })
+  const view = buildLensView({ store, paired: true, now: at(20) })
   assert.equal(view.paired, true)
   if (!view.paired) return
   assert.deepEqual(
@@ -149,7 +141,7 @@ test('§8 cards: an agent request carries kind agent', () => {
     requester: 'pagelog-stand-in',
     kind: 'agent',
   })
-  const view = buildLensView({ store, paired: true, now: T0, signals: signals() })
+  const view = buildLensView({ store, paired: true, now: T0 })
   assert.equal(view.paired, true)
   if (!view.paired) return
   assert.equal(view.cards[0]?.id, id)
@@ -163,14 +155,14 @@ test('§8 cards why_asked (L7): the flag follows the store and the teammate repl
   const id = create(store)
   store.why({ requestId: id, approver: true, actor: 'Magic', source: 'lens', now: at(5) })
 
-  const waiting = buildLensView({ store, paired: true, now: at(6), signals: signals() })
+  const waiting = buildLensView({ store, paired: true, now: at(6) })
   assert.equal(waiting.paired, true)
   if (!waiting.paired) return
   assert.equal(waiting.cards[0]?.why_asked, true)
   assert.ok(!('teammate_reply' in (waiting.cards[0] ?? {})))
 
   store.setTeammateReply({ requestId: id, reply: 'New vendor, quote attached' })
-  const answered = buildLensView({ store, paired: true, now: at(7), signals: signals() })
+  const answered = buildLensView({ store, paired: true, now: at(7) })
   assert.equal(answered.paired, true)
   if (!answered.paired) return
   assert.equal(answered.cards[0]?.why_asked, true)
@@ -187,7 +179,7 @@ test('§8 cards voided (L5): an approved request amended in place shows the old,
   commit(store, id, attempt, at(7))
   store.amend({ requestId: id, terms: newTerms, overCap: false, originalRequester: true, actor: 'Test requester', source: 'telegram', now: at(20) })
 
-  const view = buildLensView({ store, paired: true, now: at(21), signals: signals() })
+  const view = buildLensView({ store, paired: true, now: at(21) })
   assert.equal(view.paired, true)
   if (!view.paired) return
   const card = view.cards[0]
@@ -210,7 +202,7 @@ test('§8 cards voided: a smaller amend shows a negative delta', () => {
   commit(store, id, attempt, at(7))
   store.amend({ requestId: id, terms: newTerms, overCap: false, originalRequester: true, actor: 'Test requester', source: 'telegram', now: at(10) })
 
-  const view = buildLensView({ store, paired: true, now: at(11), signals: signals() })
+  const view = buildLensView({ store, paired: true, now: at(11) })
   assert.equal(view.paired, true)
   if (!view.paired) return
   assert.deepEqual(view.cards[0]?.voided, {
@@ -230,7 +222,7 @@ test('§8 cards voided: the void goes back to its place by created_at', () => {
   commit(store, voided, attempt, at(27))
   store.amend({ requestId: voided, terms: { ...oldTerms, amountMinor: 4_950_000_000 }, overCap: false, originalRequester: true, actor: 'Test requester', source: 'telegram', now: at(30) })
 
-  const view = buildLensView({ store, paired: true, now: at(31), signals: signals() })
+  const view = buildLensView({ store, paired: true, now: at(31) })
   assert.equal(view.paired, true)
   if (!view.paired) return
   assert.deepEqual(
@@ -249,7 +241,7 @@ test('§8 cards voided: a why after the amend shows L7, not the void', () => {
   store.amend({ requestId: id, terms: { ...oldTerms, amountMinor: 4_950_000_000 }, overCap: false, originalRequester: true, actor: 'Test requester', source: 'telegram', now: at(10) })
   store.why({ requestId: id, approver: true, actor: 'Magic', source: 'lens', now: at(11) })
 
-  const view = buildLensView({ store, paired: true, now: at(12), signals: signals() })
+  const view = buildLensView({ store, paired: true, now: at(12) })
   assert.equal(view.paired, true)
   if (!view.paired) return
   assert.equal(view.cards[0]?.why_asked, true)
@@ -266,13 +258,13 @@ test('§8 cards voided: the next decision or amend clears the void', () => {
   const amended: Terms = { ...oldTerms, amountMinor: 4_950_000_000 }
   store.amend({ requestId: id, terms: amended, overCap: false, originalRequester: true, actor: 'Test requester', source: 'telegram', now: at(10) })
 
-  const afterAmend = buildLensView({ store, paired: true, now: at(11), signals: signals() })
+  const afterAmend = buildLensView({ store, paired: true, now: at(11) })
   assert.equal(afterAmend.paired, true)
   if (!afterAmend.paired) return
   assert.ok(afterAmend.cards[0]?.voided)
 
   approve(store, id, amended, at(12))
-  const afterDecision = buildLensView({ store, paired: true, now: at(12), signals: signals() })
+  const afterDecision = buildLensView({ store, paired: true, now: at(12) })
   assert.equal(afterDecision.paired, true)
   if (!afterDecision.paired) return
   assert.equal(afterDecision.cards[0]?.state, 'approving')
@@ -293,7 +285,7 @@ test('§8 cards voided: the next decision or amend clears the void', () => {
     source: 'telegram',
     now: at(13),
   })
-  const afterSecondAmend = buildLensView({ store: other, paired: true, now: at(14), signals: signals() })
+  const afterSecondAmend = buildLensView({ store: other, paired: true, now: at(14) })
   assert.equal(afterSecondAmend.paired, true)
   if (!afterSecondAmend.paired) return
   assert.equal(afterSecondAmend.cards[0]?.voided, undefined)
@@ -309,7 +301,7 @@ test('§10 badges in the card: payee_status, last amount and cap share come from
   commit(store, history, historyAttempt, at(2))
   create(store, { now: at(10) })
 
-  const view = buildLensView({ store, paired: true, now: at(11), signals: signals() })
+  const view = buildLensView({ store, paired: true, now: at(11) })
   assert.equal(view.paired, true)
   if (!view.paired) return
   const card = view.cards[0]
@@ -319,65 +311,32 @@ test('§10 badges in the card: payee_status, last amount and cap share come from
   store.close()
 })
 
-test('§8 window (L2b): the live approve attempt supplies the advancing window', () => {
+test('§8 window: null even while the reducer holds an approving request (TC29 cut the window)', () => {
   const store = new DecisionStore(':memory:')
   const id = create(store)
   approve(store, id, VENDOR_A, at(5))
-
-  const start = buildLensView({ store, paired: true, now: at(5) })
-  assert.equal(start.paired, true)
-  if (!start.paired) return
-  assert.deepEqual(start.window, { request_id: id, kind: 'approve', step: 0, steps: 2 })
-
-  const middle = buildLensView({ store, paired: true, now: at(6) })
-  assert.equal(middle.paired, true)
-  if (!middle.paired) return
-  assert.deepEqual(middle.window, { request_id: id, kind: 'approve', step: 1, steps: 2 })
-
-  const end = buildLensView({ store, paired: true, now: at(7) })
-  assert.equal(end.paired, true)
-  if (!end.paired) return
-  assert.deepEqual(end.window, { request_id: id, kind: 'approve', step: 2, steps: 2 })
-  store.close()
-})
-
-test('§8 window: no approve attempt means a null window, and a signal can override it', () => {
-  const store = new DecisionStore(':memory:')
-  create(store)
-  const idle = buildLensView({ store, paired: true, now: T0 })
-  assert.equal(idle.paired, true)
-  if (!idle.paired) return
-  assert.equal(idle.window, null)
-
-  const overriding = buildLensView({
-    store,
-    paired: true,
-    now: T0,
-    signals: signals({ window: { request_id: 12, kind: 'approve', step: 1, steps: 2 } }),
-  })
-  assert.equal(overriding.paired, true)
-  if (!overriding.paired) return
-  assert.deepEqual(overriding.window, { request_id: 12, kind: 'approve', step: 1, steps: 2 })
+  for (const now of [at(5), at(6), at(7)]) {
+    const view = buildLensView({ store, paired: true, now })
+    assert.equal(view.paired, true)
+    if (!view.paired) return
+    assert.equal(view.cards[0]?.state, 'approving')
+    assert.equal(view.window, null)
+  }
   store.close()
 })
 
 test('§8 heard (L2/L8): the voice slot is carried with its text, delay, action and expiry', () => {
   const store = new DecisionStore(':memory:')
   create(store)
-  const heard: LensHeard = { text: 'approve', delay_ms: 420, action: 'approve', expires_at: at(8).toISOString() }
-  const view = buildLensView({ store, paired: true, now: at(5), signals: signals({ heard }) })
+  store.setHeard({ heard: { text: 'hold', delay_ms: 420, action: 'hold' }, now: at(5) })
+  const view = buildLensView({ store, paired: true, now: at(6) })
   assert.equal(view.paired, true)
   if (!view.paired) return
-  assert.deepEqual(view.heard, heard)
-
-  const none = buildLensView({ store, paired: true, now: at(5), signals: signals({ heard: null }) })
-  assert.equal(none.paired, true)
-  if (!none.paired) return
-  assert.equal(none.heard, null)
+  assert.deepEqual(view.heard, { text: 'hold', delay_ms: 420, action: 'hold', expires_at: at(8).toISOString() })
   store.close()
 })
 
-test('§8 heard: without signals the slot is null', () => {
+test('§8 heard and last_event: with no voice command and no lens decision both slots are null', () => {
   const store = new DecisionStore(':memory:')
   create(store)
   const view = buildLensView({ store, paired: true, now: T0 })
@@ -388,72 +347,9 @@ test('§8 heard: without signals the slot is null', () => {
   store.close()
 })
 
-const APPROVED_EVENT: LensEvent = {
-  kind: 'approved',
-  request_id: 12,
-  amount_display: '7,800 USDC',
-  payee: 'Test Vendor A',
-  decided_at_display: '14:32',
-  queue_count: 2,
-}
-
-const HELD_EVENT: LensEvent = {
-  kind: 'held',
-  request_id: 13,
-  amount_display: '2,150 USDC',
-  payee: 'Test Vendor C',
-  decided_at_display: '14:33',
-}
-
-const HELD_BEFORE_SPEND_EVENT: LensEvent = {
-  kind: 'held_before_spend',
-  request_id: 12,
-  amount_display: '7,800 USDC',
-  payee: 'Test Vendor A',
-  decided_at_display: '14:34',
-}
-
-const REFUSED_OVER_CAP: LensEvent = {
-  kind: 'refused',
-  code: 'OVER_CAP',
-  copy_key: 'over_cap',
-  fields: { amount_display: '24,000 USDC', cap_display: '10,000 USDC' },
-}
-
-const REFUSED_ALREADY_DECIDED: LensEvent = {
-  kind: 'refused',
-  request_id: 12,
-  code: 'ALREADY_DECIDED',
-  copy_key: 'already_decided',
-  fields: { state: 'approved', decided_by: 'Magic', decided_at_display: '14:32' },
-}
-
-const PAIR_LOCKED: LensEvent = { kind: 'pair_locked', at_display: '14:35' }
-
-const LAST_EVENTS: { event: LensEvent; label: string; screen: string }[] = [
-  { event: APPROVED_EVENT, label: 'approved', screen: 'L3' },
-  { event: HELD_EVENT, label: 'held', screen: 'L4' },
-  { event: HELD_BEFORE_SPEND_EVENT, label: 'held before spend', screen: 'L4a' },
-  { event: REFUSED_OVER_CAP, label: 'refused, over cap', screen: 'L6' },
-  { event: REFUSED_ALREADY_DECIDED, label: 'refused, already decided', screen: 'L6' },
-  { event: PAIR_LOCKED, label: 'pair locked', screen: 'L9' },
-]
-
-for (const { event, label, screen } of LAST_EVENTS) {
-  test(`§8 last_event ${label} (${screen}): the typed fields are in the payload`, () => {
-    const store = new DecisionStore(':memory:')
-    create(store)
-    const view = buildLensView({ store, paired: true, now: at(5), signals: signals({ last_event: event }) })
-    assert.equal(view.paired, true)
-    if (!view.paired) return
-    assert.deepEqual(view.last_event, event)
-    store.close()
-  })
-}
-
 test('§8 last_decision: the latest approval fills the L0 line and is null with no history', () => {
   const store = new DecisionStore(':memory:')
-  const empty = buildLensView({ store, paired: true, now: T0, signals: signals() })
+  const empty = buildLensView({ store, paired: true, now: T0 })
   assert.equal(empty.paired, true)
   if (!empty.paired) return
   assert.equal(empty.last_decision, null)
@@ -461,7 +357,7 @@ test('§8 last_decision: the latest approval fills the L0 line and is null with 
   const id = create(store)
   const attempt = approve(store, id, VENDOR_A, at(5))
   commit(store, id, attempt, at(7))
-  const approved = buildLensView({ store, paired: true, now: at(8), signals: signals() })
+  const approved = buildLensView({ store, paired: true, now: at(8) })
   assert.equal(approved.paired, true)
   if (!approved.paired) return
   assert.deepEqual(approved.last_decision, {
@@ -481,7 +377,7 @@ test('§8 last_decision: the latest approval fills the L0 line and is null with 
     actor: 'stand-in runner',
     source: 'consume',
   })
-  const consumed = buildLensView({ store, paired: true, now: at(10), signals: signals() })
+  const consumed = buildLensView({ store, paired: true, now: at(10) })
   assert.equal(consumed.paired, true)
   if (!consumed.paired) return
   assert.deepEqual(consumed.last_decision, {
@@ -499,7 +395,7 @@ test('§8 last_decision: a hold after approval reports the hold time and state',
   commit(store, id, attempt, at(7))
   store.hold({ requestId: id, approver: true, actor: 'Magic', source: 'lens', now: at(8) })
 
-  const view = buildLensView({ store, paired: true, now: at(9), signals: signals() })
+  const view = buildLensView({ store, paired: true, now: at(9) })
   assert.equal(view.paired, true)
   if (!view.paired) return
   assert.deepEqual(view.last_decision, {
@@ -519,7 +415,7 @@ test('§8 voided clears at the next decision', () => {
   commit(store, id, first, at(7))
   store.amend({ requestId: id, terms: newTerms, overCap: false, originalRequester: true, actor: 'Test requester', source: 'telegram', now: at(10) })
 
-  const amended = buildLensView({ store, paired: true, now: at(11), signals: signals() })
+  const amended = buildLensView({ store, paired: true, now: at(11) })
   assert.equal(amended.paired, true)
   if (!amended.paired) return
   assert.ok(amended.cards[0]?.voided, 'voided shown right after the voiding amend')
@@ -527,7 +423,7 @@ test('§8 voided clears at the next decision', () => {
   approve(store, id, newTerms, at(20))
   store.cancel({ requestId: id, termsHash: termsHash(newTerms), paired: true, approver: true, actor: 'Magic', source: 'lens', now: at(21) })
 
-  const after = buildLensView({ store, paired: true, now: at(22), signals: signals() })
+  const after = buildLensView({ store, paired: true, now: at(22) })
   assert.equal(after.paired, true)
   if (!after.paired) return
   assert.equal(after.cards[0]?.state, 'pending')
@@ -540,7 +436,7 @@ test('§8 why_asked clears at the next decision', () => {
   const id = create(store)
   store.why({ requestId: id, approver: true, actor: 'Magic', source: 'lens', now: at(2) })
 
-  const asked = buildLensView({ store, paired: true, now: at(3), signals: signals() })
+  const asked = buildLensView({ store, paired: true, now: at(3) })
   assert.equal(asked.paired, true)
   if (!asked.paired) return
   assert.equal(asked.cards[0]?.why_asked, true)
@@ -548,7 +444,7 @@ test('§8 why_asked clears at the next decision', () => {
   approve(store, id, VENDOR_A, at(5))
   store.cancel({ requestId: id, termsHash: termsHash(VENDOR_A), paired: true, approver: true, actor: 'Magic', source: 'lens', now: at(6) })
 
-  const after = buildLensView({ store, paired: true, now: at(7), signals: signals() })
+  const after = buildLensView({ store, paired: true, now: at(7) })
   assert.equal(after.paired, true)
   if (!after.paired) return
   assert.equal(after.cards[0]?.state, 'pending')
@@ -563,7 +459,7 @@ test('§8 why_asked survives a cancel in the approve window', () => {
   store.why({ requestId: id, approver: true, actor: 'Magic', source: 'lens', now: at(6) })
   store.setTeammateReply({ requestId: id, reply: 'Renewal is due Friday' })
 
-  const during = buildLensView({ store, paired: true, now: at(6), signals: signals() })
+  const during = buildLensView({ store, paired: true, now: at(6) })
   assert.equal(during.paired, true)
   if (!during.paired) return
   assert.equal(during.cards[0]?.state, 'approving')
@@ -580,7 +476,7 @@ test('§8 why_asked survives a cancel in the approve window', () => {
     now: at(6.5),
   })
 
-  const after = buildLensView({ store, paired: true, now: at(7), signals: signals() })
+  const after = buildLensView({ store, paired: true, now: at(7) })
   assert.equal(after.paired, true)
   if (!after.paired) return
   assert.equal(after.cards[0]?.state, 'pending')
@@ -596,7 +492,7 @@ test('§8 a reply after why_asked cleared is not shown', () => {
   approve(store, id, VENDOR_A, at(5))
   store.setTeammateReply({ requestId: id, reply: 'late reply' })
 
-  const view = buildLensView({ store, paired: true, now: at(6), signals: signals() })
+  const view = buildLensView({ store, paired: true, now: at(6) })
   assert.equal(view.paired, true)
   if (!view.paired) return
   assert.equal(view.cards[0]?.state, 'approving')
@@ -611,7 +507,7 @@ test('§8 last_decision shows a hold from pending', () => {
   const id = create(store)
   store.hold({ requestId: id, approver: true, actor: 'Magic', source: 'lens', now: at(5) })
 
-  const view = buildLensView({ store, paired: true, now: at(6), signals: signals() })
+  const view = buildLensView({ store, paired: true, now: at(6) })
   assert.equal(view.paired, true)
   if (!view.paired) return
   assert.deepEqual(view.last_decision, {
@@ -625,7 +521,7 @@ test('§8 last_decision shows a hold from pending', () => {
 test('§8 server_time: the payload echoes the backend clock', () => {
   const store = new DecisionStore(':memory:')
   create(store)
-  const view = buildLensView({ store, paired: true, now: at(42), signals: signals() })
+  const view = buildLensView({ store, paired: true, now: at(42) })
   assert.equal(view.paired, true)
   if (!view.paired) return
   assert.equal(view.server_time, at(42).toISOString())
@@ -635,8 +531,8 @@ test('§8 server_time: the payload echoes the backend clock', () => {
 test('§8 version: the clock alone does not change it, but a shown change does', () => {
   const store = new DecisionStore(':memory:')
   create(store)
-  const early = buildLensView({ store, paired: true, now: T0, signals: signals() })
-  const later = buildLensView({ store, paired: true, now: at(60), signals: signals() })
+  const early = buildLensView({ store, paired: true, now: T0 })
+  const later = buildLensView({ store, paired: true, now: at(60) })
   assert.equal(early.paired, true)
   assert.equal(later.paired, true)
   if (!early.paired || !later.paired) return
@@ -645,7 +541,7 @@ test('§8 version: the clock alone does not change it, but a shown change does',
   assert.equal(lensPayloadVersion(early), early.version)
 
   create(store, { terms: { ...VENDOR_A, payee: 'Test Vendor B' }, now: at(61) })
-  const changed = buildLensView({ store, paired: true, now: at(62), signals: signals() })
+  const changed = buildLensView({ store, paired: true, now: at(62) })
   assert.equal(changed.paired, true)
   if (!changed.paired) return
   assert.notEqual(changed.version, early.version)
