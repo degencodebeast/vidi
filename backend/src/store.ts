@@ -435,6 +435,18 @@ export class OutboxRows {
 
   insert(kind: OutboxEnqueue['kind'], payload: string, now: Date): number {
     const at = now.toISOString()
+    if (kind === 'telegram_edit') {
+      // A card ends on its newest edit: an older edit of the same message that is not sent yet
+      // (one waiting for a retry included) never goes out, so it cannot land after this one.
+      this.#db
+        .prepare(
+          `UPDATE outbox SET status = 'done', done_at = ?, last_error = 'replaced by a newer edit'
+           WHERE kind = 'telegram_edit' AND status = 'pending'
+             AND json_extract(payload, '$.chatId') = json_extract(?, '$.chatId')
+             AND json_extract(payload, '$.messageId') = json_extract(?, '$.messageId')`,
+        )
+        .run(at, payload, payload)
+    }
     const { lastInsertRowid } = this.#db
       .prepare('INSERT INTO outbox (kind, payload, status, attempts, due_at, created_at) VALUES (?, ?, ?, 0, ?, ?)')
       .run(kind, payload, 'pending', at, at)

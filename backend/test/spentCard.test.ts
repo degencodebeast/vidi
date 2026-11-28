@@ -39,6 +39,7 @@ async function open({ terms = VENDOR_A, holdCardSend = false }: { terms?: Terms;
   const store = new DecisionStore(dbPath, { refusalsPath: join(dir, 'refusals.log') })
   const sent: Sent[] = []
   const edited: Edited[] = []
+  let failNextEdit = false
   let releaseCard = (): void => {}
   const cardGate = holdCardSend ? new Promise<void>((resolve) => (releaseCard = resolve)) : Promise.resolve()
   const port: TelegramPort = {
@@ -48,6 +49,11 @@ async function open({ terms = VENDOR_A, holdCardSend = false }: { terms?: Terms;
       return { messageId: 1000 + sent.length }
     },
     async editMessageText(input) {
+      if (failNextEdit) {
+        // An unknown result: the row waits for a retry.
+        failNextEdit = false
+        throw new Error('socket hang up')
+      }
       edited.push(input)
     },
     async answerCallbackQuery() {},
@@ -97,7 +103,8 @@ async function open({ terms = VENDOR_A, holdCardSend = false }: { terms?: Terms;
     hold: () => post(`/api/requests/${id}/decision`, { action: 'hold', terms_hash: hash }, TOKEN),
     consume: (grantId: string, receiptRef = 'r-0012') =>
       post(`/api/requests/${id}/consume`, { grant_id: grantId, terms_hash: hash, receipt_ref: receiptRef }),
-    drain: () => store.outbox.drain(),
+    drain: (at?: Date) => store.outbox.drain(at),
+    failNextEdit: () => (failNextEdit = true),
     releaseCard: () => releaseCard(),
     close: async () => {
       server.closeAllConnections()
@@ -277,6 +284,52 @@ test('S5a-01 the spent card shows the payee as plain text', async () => {
     assert.equal((await f.consume(grantId)).status, 200)
     await f.drain()
     assert.match(f.edited.at(-1)?.text ?? '', /^\[APPROVED, SPENT\] #\d+ \| 7,800 USDC -> Vendor\?A \| grant used \d\d:\d\d$/)
+  } finally {
+    await f.close()
+  }
+})
+
+/** A drain far enough ahead that every retry wait is over. */
+const LATER = (): Date => new Date(Date.now() + 60 * 60_000)
+
+test('S5a-01 a retried older card edit never replaces the spent card', async () => {
+  const f = await open()
+  try {
+    f.failNextEdit()
+    const grantId = await f.approve()
+    await f.drain()
+    // The approved edit got an unknown result and waits for its retry.
+    assert.equal(f.edited.length, 0)
+
+    assert.equal((await f.consume(grantId)).status, 200)
+    await f.drain()
+    await f.drain(LATER())
+    const consumedAt = f.store.grants(f.id)[0]?.consumed_at ?? ''
+    assert.deepEqual(f.edited.at(-1), {
+      chatId: CHAT,
+      messageId: f.store.get(f.id)?.cardMessageId,
+      text: `[APPROVED, SPENT] #${f.id} | 7,800 USDC -> Test Vendor A | grant used ${hhmm(consumedAt)}`,
+    })
+    assert.equal(f.edited.filter((row) => row.text.startsWith('[APPROVED] ')).length, 0)
+  } finally {
+    await f.close()
+  }
+})
+
+test('S4-20 a retried approved edit never replaces the held card', async () => {
+  const f = await open()
+  try {
+    f.failNextEdit()
+    await f.approve()
+    await f.drain()
+    assert.equal(f.edited.length, 0)
+
+    assert.equal((await f.hold()).status, 200)
+    await f.drain()
+    await f.drain(LATER())
+    const last = f.edited.at(-1)
+    assert.match(last?.text ?? '', /^\[HELD BEFORE SPEND\] #\d+ \| 7,800 USDC \| approval withdrawn \d\d:\d\d$/)
+    assert.equal(f.edited.filter((row) => row.text.startsWith('[APPROVED] ')).length, 0)
   } finally {
     await f.close()
   }
