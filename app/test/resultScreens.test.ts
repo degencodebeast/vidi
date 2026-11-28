@@ -276,7 +276,7 @@ test('TC44 window null: no confirming screen, and no screen text names a cancel 
     { kind: 'held_before_spend', request_id: 12, amount_display: '7,800 USDC', payee: 'Test Vendor A', decided_at_display: '14:34' },
     { kind: 'approve_failed', request_id: 13 },
   ]
-  const cardSets = [[], [card()], [card({ kind: 'agent', requester: 'pagelog-stand-in', amount_display: '0.10 USD' })], [voidedCard()], [card({ why_asked: true })]]
+  const cardSets = [[], [card()], [card({ kind: 'agent', requester: 'pagelog-stand-in', amount_display: 'USD 0.10' })], [voidedCard()], [card({ why_asked: true })]]
   for (const cards of cardSets) {
     for (const last_event of events) {
       const s = screenFor(stateOf(body(cards, { window: null, last_event })), 0)

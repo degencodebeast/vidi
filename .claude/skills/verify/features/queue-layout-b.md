@@ -4,20 +4,20 @@ The lens shows one card at a time with four fixed containers (layout B). A swipe
 
 ## Trigger
 
-Three requests are pending. The approver swipes (simulator `down` or `up`). An agent card (`AGENT REQUEST`) can sit in the same queue.
+Three requests are pending. The approver swipes (simulator `down` or `up`). An agent card can sit in the same queue; it reads like any other L1 card.
 
 ## Screen
 
 - Card 1 of 3: `KNOWN PAYEE, last 2,400`, `78% of cap`, `1 of 3   #12`, the terms, the help line.
 - After one swipe down: `NEW PAYEE !`, `22% of cap`, `2 of 3   #13`.
-- After a second: `AGENT REQUEST`, `3 of 3   #15`.
+- After a second: the agent card, `3 of 3   #15`.
 
 ## Evidence
 
-- `evidence/lens-queue/l1-1of3-before-swipe.png`, then `evidence/lens-queue/l1-after-swipe-down.png`, then `evidence/lens-queue/l1a-agent-3of3.png` (stand-in data).
+- `evidence/lens-queue/l1-1of3-before-swipe.png`, then `evidence/lens-queue/l1-after-swipe-down.png` (stand-in data).
 - `evidence/live/lens-card-12.png` (live, known payee) and `evidence/live/lens-card-13.png` (live, new payee).
 - App test: `app/test/screens.test.ts`: `L1 pending (human): the banner follows the lens index through the queue`
-- App test: `app/test/screens.test.ts`: `L1a pending (agent): AGENT REQUEST banner and the ask in the body`
+- App test: `app/test/screens.test.ts`: `lens agent card shows the same amount currency payee and reason as the Telegram card`
 - Backend test: `backend/test/badges.test.ts`: `§10 cap_share_pct: round(100 * amount_minor / cap_minor) for the request currency`
 - A live three-card queue is not proved yet; the frames above come from a stand-in serving made-up test data.
 

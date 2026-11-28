@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { lensViewFrom, type LensCard, type LensState } from '../src/lensCopy.ts'
+import { renderCard } from '../../backend/src/card.ts'
+import { buildLensView } from '../../backend/src/lensView.ts'
+import { DecisionStore } from '../../backend/src/store.ts'
 import { CONTAINERS, clampIndex, paneChanges, screenFor, type Screen } from '../src/screens.ts'
 
 const HASH = 'a'.repeat(64)
@@ -91,16 +94,45 @@ test('L1 pending (human): a known payee with no last amount still reads KNOWN PA
   assert.equal(lines(s.banner.text)[0], 'KNOWN PAYEE')
 })
 
-test('L1a pending (agent): AGENT REQUEST banner and the ask in the body', () => {
-  const agent = card({ kind: 'agent', id: 15, amount_display: '0.10 USD', payee: 'Apify', reason: 'page check budget', requester: 'pagelog-stand-in', cap_share_pct: 10 })
-  const s = screenFor(stateOf(body([card(), agent, card({ id: 16 })])), 1)
-  const [first, second] = lines(s.banner.text)
-  assert.equal(first, 'AGENT REQUEST')
-  assert.match(second ?? '', /^10% of cap\s+2 of 3\s+#15$/)
-  assert.equal(s.banner.color, 3)
-  assert.deepEqual(lines(s.body.text), ['pagelog-stand-in asks:', 'raise my cap to USD 0.10?'])
-  assert.equal(s.body.color, 4)
-  assert.equal(s.help.text, 'tap approve . swipe next . say "hold"')
+const AGENT = { kind: 'agent' as const, id: 15, amount_display: 'USD 0.10', payee: 'Apify', reason: 'page check budget', requester: 'pagelog-stand-in', cap_share_pct: 10 }
+
+test('lens agent card shows the same amount currency payee and reason as the Telegram card', () => {
+  const now = new Date('2026-11-28T10:00:00.000Z')
+  const store = new DecisionStore(':memory:')
+  try {
+    store.create({
+      chatId: -100, requester: 'pagelog-stand-in', requesterKind: 'agent', requestKey: 'k', now, valid: true, actor: 'pagelog-stand-in', source: 'hook',
+      terms: { amountMinor: 10, currency: 'USD', payee: 'Pagelog', reason: 'page check budget' },
+    })
+    const telegram = renderCard({ request: store.get(1)!, grants: store.grants(1), versions: store.versions(1) })
+    const match = /^\[PENDING\] #1 \| (.+) -> (.+?) \| (.+?) \| from /.exec(telegram)
+    assert.notEqual(match, null)
+    const view = buildLensView({ store, paired: true, now })
+    const s = screenFor(stateOf(JSON.parse(JSON.stringify(view))), 0)
+    assert.deepEqual(lines(s.body.text).slice(0, 3), [match![1], `to ${match![2]}`, match![3]])
+    assert.equal(match![1], 'USD 0.10')
+    assert.match(lines(s.body.text)[3] ?? '', /^agent: pagelog-stand-in, /)
+  } finally {
+    store.close()
+  }
+})
+
+test('lens agent card with a 40-grapheme payee keeps amount and payee on screen', () => {
+  const payee = 'Aa1'.repeat(13) + 'B'
+  assert.equal([...payee].length, 40)
+  const s = screenFor(stateOf(body([card({ ...AGENT, payee })])), 0)
+  assert.deepEqual(lines(s.body.text).slice(0, 2), ['USD 0.10', `to ${payee}`])
+})
+
+test('lens agent card with a new payee shows NEW PAYEE !', () => {
+  const s = screenFor(stateOf(body([card({ ...AGENT, payee_status: 'new', payee_last_amount_display: undefined })])), 0)
+  assert.equal(lines(s.banner.text)[0], 'NEW PAYEE !')
+  assert.equal(s.banner.color, 4)
+})
+
+test('lens has no L1a screen', () => {
+  const s = screenFor(stateOf(body([card(AGENT)])), 0)
+  assert.doesNotMatch(`${s.banner.text}\n${s.body.text}`, /AGENT REQUEST|asks:|raise my cap/)
 })
 
 test('L10 not paired: the lens shows how to pair and draws no card', () => {
@@ -172,7 +204,7 @@ test('spec Lens app: a screen update touches only the containers that changed', 
 })
 
 test('spec Lens app: no screen shows a hash, a URL or a terms id', () => {
-  const state = stateOf(body([card(), card({ kind: 'agent', id: 15, amount_display: '0.10 USD', requester: 'pagelog-stand-in' })]))
+  const state = stateOf(body([card(), card({ kind: 'agent', id: 15, amount_display: 'USD 0.10', requester: 'pagelog-stand-in' })]))
   for (const index of [0, 1]) {
     const s = screenFor(state, index)
     const all = [s.banner.text, s.body.text, s.status.text, s.help.text].join('\n')
