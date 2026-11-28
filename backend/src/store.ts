@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import {
+  CURRENCY_CAPS_MINOR,
   type ApproveAttempt,
   type GrantRecord,
   type HoldSource,
@@ -145,6 +146,8 @@ export type DecisionStoreOptions = {
   refusalsPath?: string | null
   /** The outbox sender's ports (TC23). Intake wires the real Telegram client; this sets the log path. */
   outbox?: OutboxOptions
+  /** The per-request caps in force (config), so the lens share divides by the same cap the gate uses. Default: the frozen caps. */
+  capMinor?: Record<Currency, number>
 }
 
 export type DecisionResult = Outcome & { requestId: number }
@@ -496,6 +499,8 @@ export class DecisionStore {
   readonly #db: DatabaseSync
   readonly #refusals: RefusalLog
   readonly #outbox: Outbox
+  /** The caps the lens share divides by; the gate itself reads `config.capMinor`. */
+  readonly capMinor: Record<Currency, number>
   #depth = 0
   /** The outermost transaction's enqueue; nested calls reuse it (see `#transaction`). */
   #enqueue: ((item: OutboxEnqueue) => number) | null = null
@@ -508,6 +513,7 @@ export class DecisionStore {
 
   constructor(path: string, options: DecisionStoreOptions = {}) {
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true })
+    this.capMinor = options.capMinor ?? CURRENCY_CAPS_MINOR
     this.#db = new DatabaseSync(path)
     createSchema(this.#db)
     this.#migrate()

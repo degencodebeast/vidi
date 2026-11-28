@@ -266,6 +266,11 @@ test('seed known payee with a chosen payee and amount keeps next request 12', ()
   for (const bad of [['d', '-1', '--amount', '0'], ['d', '-1', '--amount', 'x'], ['d', '-1', '--payee'], ['d', '-1', '--payee', ' '], ['d', '-1', '--other', 'v']]) {
     assert.equal(parseSeedArgs(bad), null, bad.join(' '))
   }
+  const unsafe = ['Bad\u0007Name', 'Line\nBreak', 'Bidi\u202Ename', 'N'.repeat(41)]
+  for (const payee of unsafe) assert.equal(parseSeedArgs(['d', '-1', '--payee', payee]), null, JSON.stringify(payee))
+  assert.equal(parseSeedArgs(['d', '-1', '--payee', 'N'.repeat(40)])?.payee, 'N'.repeat(40))
+  assert.equal(parseSeedArgs(['d', '-1', '--amount', '10000'])?.amountMinor, 10_000_000_000)
+  assert.equal(parseSeedArgs(['d', '-1', '--amount', '10000.000001']), null, 'above the USDC cap')
   const { store, reader, close } = seedFixture()
   const seeded = seedKnownPayee(store, { chatId: CHAT, payee: args.payee, amountMinor: args.amountMinor, currency: 'USDC', nextRequestId: 12, now: new Date(AT) })
   assert.ok(seeded.requestId < 12)

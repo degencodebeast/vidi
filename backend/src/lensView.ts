@@ -189,18 +189,16 @@ function voidedFor(db: DatabaseSync, row: CardRow, currentVersion: number): Lens
   }
 }
 
-function toCard(db: DatabaseSync, row: CardRow): LensCard {
+function toCard(db: DatabaseSync, row: CardRow, capMinor: Record<Currency, number>): LensCard {
   const currency = cardCurrency(row.currency)
   const versionRow = db
     .prepare('SELECT COALESCE(MAX(version), 1) AS version FROM request_versions WHERE request_id = ?')
     .get(row.id) as { version: number } | undefined
-  const badges = trustBadges(db, {
-    id: row.id,
-    chat_id: Number(row.chat_id),
-    payee: row.payee,
-    amount_minor: Number(row.amount_minor),
-    currency,
-  })
+  const badges = trustBadges(
+    db,
+    { id: row.id, chat_id: Number(row.chat_id), payee: row.payee, amount_minor: Number(row.amount_minor), currency },
+    capMinor,
+  )
   const voided = voidedFor(db, row, Number(versionRow?.version ?? 1))
   return {
     kind: cardKind(row.requester_kind),
@@ -227,7 +225,7 @@ function toCard(db: DatabaseSync, row: CardRow): LensCard {
 }
 
 /** §8 `cards`: every request in `pending` or `approving`, oldest first. */
-function listCards(db: DatabaseSync): LensCard[] {
+function listCards(db: DatabaseSync, capMinor: Record<Currency, number>): LensCard[] {
   const rows = db
     .prepare(
       `SELECT id, chat_id, requester, requester_name, requester_kind, amount_minor, currency, payee, reason, terms_hash,
@@ -237,7 +235,7 @@ function listCards(db: DatabaseSync): LensCard[] {
        ORDER BY created_at, id`,
     )
     .all() as CardRow[]
-  return rows.map((row) => toCard(db, row))
+  return rows.map((row) => toCard(db, row, capMinor))
 }
 
 /** §8 `last_decision`: the newest approval, hold or spend, for the L0 "Last:" line. */
@@ -287,7 +285,7 @@ export function buildLensView({ store, paired, now }: BuildLensViewInput): LensR
   }
 
   const snapshot = store.read((db) => ({
-    cards: listCards(db),
+    cards: listCards(db, store.capMinor),
     lastDecision: lastDecision(db),
   }))
   const signals = store.lensSignals(now)

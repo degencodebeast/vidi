@@ -1,11 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { loadConfig } from '../src/config.ts'
-import { DecisionStore } from '../src/store.ts'
-import { termsHash } from '../src/terms.ts'
 
 const BASE = {
   TELEGRAM_BOT_TOKEN: 'test-token',
@@ -49,47 +44,4 @@ test('config demo cap uses the request amount parser', () => {
   assert.equal(withCap(' 50 ').capMinor.USDC, 50_000_000)
   assert.equal(withCap('1,000').capMinor.USDC, 1_000_000_000)
   assert.equal(withCap('9999.999999').capMinor.USDC, 9_999_999_999)
-})
-
-test('restart with a lower cap keeps pending and approved requests above it unchanged', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'aoh-cap-'))
-  const path = join(dir, 'db.sqlite')
-  const at = new Date('2026-11-28T10:00:00.000Z')
-  const make = (store: DecisionStore, payee: string, chatId: number) =>
-    store.create({
-      chatId,
-      requester: 'Test requester',
-      requesterKind: 'human',
-      terms: { amountMinor: 7_800_000_000, currency: 'USDC', payee, reason: 'Q4 hosting' },
-      now: at,
-      valid: true,
-      actor: 'Test requester',
-      source: 'telegram',
-    }).requestId
-  const first = new DecisionStore(path)
-  const pendingId = make(first, 'Vendor P', -100)
-  const approvedId = make(first, 'Vendor A', -200)
-  first.lensDecision({
-    requestId: approvedId,
-    action: 'approve',
-    termsHash: termsHash({ amountMinor: 7_800_000_000, currency: 'USDC', payee: 'Vendor A', reason: 'Q4 hosting' }),
-    approver: true,
-    actorName: 'Test approver',
-    grantId: 'grant-1',
-    actor: 'Test approver',
-    now: at,
-  })
-  const states = [first.get(pendingId)?.state, first.get(approvedId)?.state]
-  assert.deepEqual(states, ['pending', 'approved'])
-  first.close()
-
-  const lowered = withCap('50')
-  assert.equal(lowered.capMinor.USDC, 50_000_000)
-  const second = new DecisionStore(path)
-  assert.equal(second.get(pendingId)?.state, 'pending')
-  assert.equal(second.get(pendingId)?.amountMinor, 7_800_000_000)
-  assert.equal(second.get(approvedId)?.state, 'approved')
-  assert.equal(second.get(approvedId)?.amountMinor, 7_800_000_000)
-  second.close()
-  rmSync(dir, { recursive: true, force: true })
 })

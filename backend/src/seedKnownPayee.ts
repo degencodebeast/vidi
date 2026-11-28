@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
-import type { Currency } from './contract.ts'
+import { CURRENCY_CAPS_MINOR, type Currency } from './contract.ts'
 import { parseAmount } from './money.ts'
+import { plainOneLine } from './plainText.ts'
 import type { DecisionStore } from './store.ts'
 import { canonicalPayee, termsHash } from './terms.ts'
 
@@ -110,14 +111,17 @@ export function parseSeedArgs(argv: readonly string[]): SeedArgs | null {
       positional.push(arg)
       continue
     }
-    const value = argv[i + 1]?.trim()
-    if (!value) return null
+    const value = argv[i + 1]
+    if (value === undefined) return null
     i += 1
     if (arg === '--payee') {
-      payee = value
+      // The same payee rule as a request: no control or bidi character, one line, at most 40 characters.
+      const plain = plainOneLine(value, 'payee')
+      if (plain === null) return null
+      payee = plain
     } else {
       const parsed = parseAmount({ text: value, currency: 'USDC' })
-      if (!parsed.ok) return null
+      if (!parsed.ok || parsed.minor > CURRENCY_CAPS_MINOR.USDC) return null
       amountMinor = parsed.minor
     }
   }
