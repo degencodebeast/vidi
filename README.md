@@ -21,6 +21,10 @@ Tested in the simulator only (Even Hub simulator 0.9.5, SDK 0.0.16). Not tested 
 - The payee and reason text rule still accepts some rare invisible or stacking characters: accent marks stacked on one letter, a few rare joining letters that attach to the next character, hidden variation marks after Chinese or Japanese characters, hidden tag characters, and the object replacement character U+FFFC.
 - NOT CHECKED HERE: strict time order across a Telegram line (no test covers this; see README Known limits)
 
+## Future work
+
+- Voice approve and a short cancel window after an approve are planned. They are not in this build: an approve on the lens commits at once.
+
 ## Prior work and outside material
 
 - Prior work: app/ started as a copy of Even Realities' minimal Even Hub template (the official starter), upgraded to SDK 0.0.16. The video tools come from outside this repo: video-studio, from my earlier NEAR hackathon project, and world-view-proto (take.mjs, render.mjs, server.mjs), which I built on Nov 24, during the contest.
