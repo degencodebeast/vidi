@@ -406,12 +406,13 @@ test('S4-13 a lens hold queues the HELD thread reply and the card edit', async (
     assert.equal(fixture.telegram.edited[0]?.messageId, cardMessageId)
     assert.match(fixture.telegram.edited[0]?.text ?? '', new RegExp(`^\\[HELD\\] #${id} \\| 7,800 USDC -> Test Vendor A \\| by Magic `))
 
-    // A why from the lens queues no thread post or card edit here (the why flow owns "Why?").
+    // A why from the lens posts "Why?" in the thread and edits no card (S4-30).
     const other = createRequest(fixture, VENDOR_A_MORE)
     await postCard(fixture, other)
     await decide(fixture, other, { action: 'why', terms_hash: termsHash(VENDOR_A_MORE) })
     await fixture.store.outbox.drain()
-    assert.equal(fixture.telegram.sent.length, 3)
+    assert.equal(fixture.telegram.sent.length, 4)
+    assert.equal(fixture.telegram.sent.at(-1)?.text, 'Why? (asked from the glasses)')
     assert.equal(fixture.telegram.edited.length, 1)
   } finally {
     await fixture.close()
@@ -510,6 +511,32 @@ test('S4-30 a lens why leaves the state unchanged and sets why_asked on the card
     assert.equal(whyApproved.body.state, 'approved')
     assert.equal(fixture.store.get(id)?.state, 'approved')
     assert.deepEqual(await logLines(fixture), [])
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('S4-30 a lens why posts Why? asked from the glasses', async () => {
+  const fixture = await open()
+  try {
+    const id = createRequest(fixture)
+    const cardMessageId = await postCard(fixture, id)
+
+    const why = await decide(fixture, id, { action: 'why', terms_hash: HASH_A })
+    await fixture.store.outbox.drain()
+
+    assert.equal(why.status, 200)
+    assert.deepEqual(fixture.telegram.sent.slice(1), [
+      { chatId: CHAT, text: 'Why? (asked from the glasses)', replyToMessageId: cardMessageId },
+    ])
+    assert.equal(fixture.telegram.edited.length, 0)
+    // The post's message id is kept, so the requester's reply to it reaches the lens (§10).
+    assert.equal(fixture.store.requestIdByWhyMessage({ chatId: CHAT, messageId: 1002 }), id)
+
+    // A refused lens why (stale terms) posts nothing.
+    await decide(fixture, id, { action: 'why', terms_hash: termsHash(VENDOR_A_MORE) })
+    await fixture.store.outbox.drain()
+    assert.equal(fixture.telegram.sent.length, 2)
   } finally {
     await fixture.close()
   }

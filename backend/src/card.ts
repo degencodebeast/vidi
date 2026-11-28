@@ -290,8 +290,8 @@ export type CardService = {
   /**
    * A decision from the paired lens (§8), queued in the lens decision's own transaction: a hold
    * gets the same HELD thread reply and card edit as a Telegram hold (S4-13, S4-20), an approve
-   * edits the card to its approved state. A refusal or a why queues nothing here: the lens shows
-   * the refusal itself, and the "Why?" thread post belongs to the why flow.
+   * edits the card to its approved state, and a why posts "Why? (asked from the glasses)" through
+   * `postWhy` (S4-30). A refusal queues nothing here: the lens shows the refusal itself.
    */
   afterLensDecision(input: { action: 'approve' | 'hold' | 'why' | 'cancel'; result: DecisionResult }, enqueue: Enqueue): void
   /** The outbox listener: keeps a sent card's message id and catches the card up if it changed. */
@@ -598,6 +598,11 @@ export function createCardService({
     if (result.code !== null || !result.applied) return
     const request = store.get(result.requestId)
     if (request === null) return
+    if (action === 'why') {
+      // S4-30: the same "Why?" post as the card button, in the card's thread.
+      postWhy({ requestId: request.id, from: 'glasses' }, enqueue)
+      return
+    }
     if (action === 'hold' && result.state === 'held') {
       // The lens sends no reason, so the reply uses the same default as a bare Telegram Hold.
       replyInThread(enqueue, {
