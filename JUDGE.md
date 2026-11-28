@@ -43,7 +43,7 @@ node --test 'backend/test/**/*.test.ts'
 node --test 'app/test/**/*.test.ts'
 ```
 
-Each prints one line per test, then a summary. A good run shows `ℹ fail 0`. The backend run shows 578 tests. The app run shows 105 tests.
+Each prints one line per test, then a summary. A good run shows `ℹ fail 0`. The backend run shows 579 tests. The app run shows 105 tests.
 
 Type checks (run `npm install` here and in `app/` first; no output means no errors):
 
@@ -65,17 +65,20 @@ The README proof table has one row per claim. Each row names the command and the
 | Claim | Command | Proof files |
 | --- | --- | --- |
 | Only the paired lens can approve | `bash scripts/replay.sh` (rows `S4-03`, `§9-NOT_PAIRED`) | `evidence/lens-tap/l1-before-tap.png`, `evidence/lens-tap/l3-after-tap.png` |
-| Any change voids the approval | `bash scripts/replay.sh` (rows `S5-04`, `S5a-03`) | `evidence/b3/spender-voided.txt`, `evidence/b3/lens-voided.png` |
+| Any change voids the approval | `bash scripts/replay.sh` (rows `S5-04`, `S5a-03`) | `evidence/grant-and-consume/spender-voided.txt`, `evidence/grant-and-consume/lens-voided.png` |
 | Hold works until the spend happens | `bash scripts/replay.sh` (rows `S5a-06`, `S4-24`): the gate answers `held_after_approval` | no screen file; the replay line is the proof |
-| One spend per grant | `bash scripts/replay.sh` (rows `S5a-01`, `S5a-02`) | `evidence/b3/spender-consume.txt`, `evidence/b3/receipts.jsonl` |
-| The refusal count | `node scripts/refusal-count.ts <path to refusals.log>` | none stored; the replay prints one `§9-<CODE>` line per refusal code |
+| One spend per grant | `bash scripts/replay.sh` (rows `S5a-01`, `S5a-02`) | `evidence/grant-and-consume/spender-consume.txt`, `evidence/grant-and-consume/receipts.jsonl` |
+| The refusal count | `node scripts/refusal-count.ts <path to refusals.log>` | none stored; the count needs a live backend run (see below). The replay prints `§9-<CODE>` lines for 13 of the 15 refusal codes |
 
 The stand-in spender is `scripts/spender.ts`. `spender grant <id> --terms "..."` polls the gate until it answers `granted`. `spender consume <id>` spends once. `spender consume <id> --again` tries a second spend and must fail.
 
-The refusal count reads the `refusals.log` file that the backend writes (the path is `AOH_REFUSALS_LOG`, default `refusals.log`). It prints one line: `refusals: <total> total (<CODE> <n>, ...)`. The replay deletes its own log on a pass, so run the count on the log of a normal backend run.
+The refusal count reads the `refusals.log` file that the backend writes (the path is `AOH_REFUSALS_LOG`, default `refusals.log`). It prints one line: `refusals: <total> total (<CODE> <n>, ...)`. The replay deletes its own log on a pass, so the count cannot run on a replay. It needs a log from a live backend run, which needs bot settings; no sample log is stored. The count code is tested in `backend/test/refusalCount.test.ts`.
+
+The replay prints a `§9-<CODE>` line for 13 of the 15 refusal codes: `OVER_CAP`, `NOT_APPROVER`, `NOT_REQUESTER`, `NOT_ORIGINAL_REQUESTER`, `ALREADY_DECIDED`, `STALE_TERMS`, `BAD_FORMAT`, `ALREADY_CONSUMED`, `PAIR_LOCKED`, `NOT_PAIRED`, `BAD_PAIR_CODE`, `VOIDED_AFTER_EDIT` and `HELD_AFTER_APPROVAL`. The other two, `BAD_SIGNATURE` and `DUPLICATE_REQUEST_KEY`, need the signed agent hook. The hook is not in this build, so no test produces them.
 
 ## 4. What is not proved
 
+- No JSON proof files by endpoint, status and state (for example `grant-202-pending.json`). They are future work. Today the replay lines are the proof.
 - No G2 hardware test.
 - No test of the Even app in the background.
 - The text rule for payee and reason still accepts some rare invisible characters. `README.md` lists them under Known limits.

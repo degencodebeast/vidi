@@ -1,7 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -10,12 +11,37 @@ import { fileURLToPath } from 'node:url'
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url))
 const read = (path: string): string => readFileSync(join(ROOT, path), 'utf8')
-const tracked = (): string[] =>
-  execFileSync('git', ['ls-files', '-z'], { cwd: ROOT, encoding: 'utf8' })
-    .split('\0')
-    .filter((path) => path !== '' && existsSync(join(ROOT, path)))
+// Walk the folders, not `git ls-files`: a judge may hold a ZIP with no .git folder.
+const SKIP = new Set(['node_modules', '.git', 'dist', 'data', 'raw', 'SIM.lock'])
+function walk(dir: string, prefix = ''): string[] {
+  const out: string[] = []
+  for (const entry of readdirSync(join(dir, prefix), { withFileTypes: true })) {
+    if (SKIP.has(entry.name)) continue
+    const path = prefix === '' ? entry.name : `${prefix}/${entry.name}`
+    if (entry.isDirectory()) out.push(...walk(dir, path))
+    else if (entry.isFile()) out.push(path)
+  }
+  return out
+}
+const tracked = (): string[] => walk(ROOT)
 
-const TICKET_ID = /\b[KNBT]\d{2}[a-z]?\b/i
+const TICKET_ID = /\b[KNBT]\d{1,2}[a-z]?\b/i
+
+test('judge pack checks run without a git checkout', { skip: process.env.AOH_JUDGE_COPY !== undefined }, () => {
+  const copy = mkdtempSync(join(tmpdir(), 'aoh-judge-copy-'))
+  try {
+    for (const part of walk(ROOT)) cpSync(join(ROOT, part), join(copy, part), { recursive: true })
+    assert.equal(existsSync(join(copy, '.git')), false)
+    const result = spawnSync('node', ['--test', 'backend/test/judgePack.test.ts'], {
+      cwd: copy,
+      env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '', AOH_JUDGE_COPY: '1' },
+      encoding: 'utf8',
+    })
+    assert.equal(result.status, 0, result.stdout + result.stderr)
+  } finally {
+    rmSync(copy, { recursive: true, force: true })
+  }
+})
 
 /** The backtick-quoted paths in the Proof file column of the README table. */
 function proofFiles(table: string): string[] {
