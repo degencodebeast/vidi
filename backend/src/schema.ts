@@ -93,7 +93,8 @@ export const SCHEMA_SQL = `
     http_status INTEGER NOT NULL,
     request_id INTEGER,
     actor TEXT NOT NULL,
-    source TEXT NOT NULL CHECK (source IN ('telegram', 'lens', 'voice', 'hook', 'grant', 'consume', 'pair'))
+    source TEXT NOT NULL CHECK (source IN ('telegram', 'lens', 'voice', 'hook', 'grant', 'consume', 'pair')),
+    terms_hash TEXT
   );
 
   CREATE TABLE IF NOT EXISTS processed_updates (

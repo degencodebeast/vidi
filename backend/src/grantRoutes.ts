@@ -1,12 +1,41 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { GrantRecord } from './contract.ts'
-import type { DecisionStore, RequestSnapshot } from './store.ts'
+import type { OutcomeState } from './decision.ts'
+import type { DecisionResult, DecisionStore, RequestSnapshot } from './store.ts'
 import { json, readBody } from './httpShared.ts'
 
+/** Matched on the raw path, before `new URL` can normalise dot segments away (§12 W5). */
 const ROUTE = /^\/api\/requests\/([^/]*)\/(grant|consume)$/
+const GATE_PREFIX = /^\/api\/requests\//
+const GATE_SUFFIX = /\/(grant|consume)$/
 const DIGITS = /^\d+$/
 const HEX = /^[0-9a-f]+$/
 const MAX_CONSUME_BODY = 4_096
+
+/** The raw request path, with the query cut off and no normalising. */
+function rawPath(req: IncomingMessage): string {
+  const raw = req.url ?? '/'
+  const query = raw.indexOf('?')
+  return query === -1 ? raw : raw.slice(0, query)
+}
+
+/** §5 TC21: only the four answers that map to a §9 code write a `grant` refusal line. */
+function grantRefusalCode(
+  state: OutcomeState,
+): 'ALREADY_CONSUMED' | 'STALE_TERMS' | 'VOIDED_AFTER_EDIT' | 'HELD_AFTER_APPROVAL' | null {
+  switch (state) {
+    case 'already_consumed':
+      return 'ALREADY_CONSUMED'
+    case 'stale_terms':
+      return 'STALE_TERMS'
+    case 'voided_after_edit':
+      return 'VOIDED_AFTER_EDIT'
+    case 'held_after_approval':
+      return 'HELD_AFTER_APPROVAL'
+    default:
+      return null
+  }
+}
 
 function requestIdOf(raw: string): number | null {
   if (!DIGITS.test(raw)) return null
@@ -52,6 +81,18 @@ function serveGrant({
 }): void {
   const outcome = decisionStore.checkGrant({ requestId, termsHash })
   const snapshot = decisionStore.get(requestId)
+
+  // §5 TC21: one `grant` line per (request_id, terms_hash, code); a repeat poll writes nothing.
+  const refusalCode = grantRefusalCode(outcome.state)
+  if (refusalCode !== null) {
+    decisionStore.recordGrantRefusal({
+      requestId,
+      termsHash,
+      code: refusalCode,
+      at: new Date(),
+      actor: 'spender',
+    })
+  }
 
   if (outcome.status === 400) return json(res, 400, { state: 'bad_request' })
   if (outcome.status === 404) return json(res, 404, { state: 'unknown' })
@@ -139,16 +180,30 @@ async function serveConsume({
   const body = parseConsumeBody(raw)
   if (body === null || !HEX.test(body.termsHash)) return json(res, 400, { state: 'bad_request' })
 
-  const result = decisionStore.consume({
-    requestId,
-    grantId: body.grantId,
-    termsHash: body.termsHash,
-    receiptRef: body.receiptRef,
-    now: new Date(),
-    actor: 'spender',
-    source: 'consume',
-  })
-  const grant = decisionStore.grants(requestId).find((row) => row.grant_id === body.grantId)
+  let result: DecisionResult
+  try {
+    result = decisionStore.consume({
+      requestId,
+      grantId: body.grantId,
+      termsHash: body.termsHash,
+      receiptRef: body.receiptRef,
+      now: new Date(),
+      actor: 'spender',
+      source: 'consume',
+    })
+  } catch {
+    // §5a TC21: `503` only when the consume transaction rolled back. Nothing was consumed.
+    return json(res, 503, { state: 'unavailable' })
+  }
+
+  // §5a TC21: after a committed consume, a later store error never answers 503; the committed
+  // result stands and only the detail fields it could not read come back empty.
+  let grant: GrantRecord | undefined
+  try {
+    grant = decisionStore.grants(requestId).find((row) => row.grant_id === body.grantId)
+  } catch {
+    grant = undefined
+  }
 
   switch (result.state) {
     case 'consumed':
@@ -189,31 +244,47 @@ export function handleGrantRequest({
   req: IncomingMessage
   res: ServerResponse
 }): boolean {
-  const url = new URL(req.url ?? '/', 'http://localhost')
-  const match = ROUTE.exec(url.pathname)
-  if (match === null) return false
+  const path = rawPath(req)
+  const match = ROUTE.exec(path)
+  if (match === null) {
+    // §12 W5: a malformed grant-gate path (dot segments, extra segments) is a bad request, not a
+    // 404 and never a normalised match. Matched on the raw path before any URL normalising.
+    if (GATE_PREFIX.test(path) && GATE_SUFFIX.test(path)) {
+      json(res, 400, { state: 'bad_request' })
+      return true
+    }
+    return false
+  }
 
   const rawId = match[1] ?? ''
   const kind = match[2]
-  if (kind === 'grant' && req.method === 'GET') {
-    const requestId = requestIdOf(rawId)
-    const termsHash = url.searchParams.get('terms_hash')
-    if (requestId === null || termsHash === null || !HEX.test(termsHash)) {
-      json(res, 400, { state: 'bad_request' })
+  try {
+    if (kind === 'grant' && req.method === 'GET') {
+      const url = new URL(req.url ?? '/', 'http://localhost')
+      const requestId = requestIdOf(rawId)
+      const termsHash = url.searchParams.get('terms_hash')
+      if (requestId === null || termsHash === null || !HEX.test(termsHash)) {
+        json(res, 400, { state: 'bad_request' })
+        return true
+      }
+      serveGrant({ decisionStore, res, requestId, termsHash })
       return true
     }
-    serveGrant({ decisionStore, res, requestId, termsHash })
-    return true
-  }
-  if (kind === 'consume' && req.method === 'POST') {
-    const requestId = requestIdOf(rawId)
-    if (requestId === null) {
-      json(res, 400, { state: 'bad_request' })
+    if (kind === 'consume' && req.method === 'POST') {
+      const requestId = requestIdOf(rawId)
+      if (requestId === null) {
+        json(res, 400, { state: 'bad_request' })
+        return true
+      }
+      void serveConsume({ decisionStore, req, res, requestId }).catch(() => {
+        // A body-stream error is not a store error, but the route still never crashes the process.
+        if (!res.writableEnded) json(res, 503, { state: 'unavailable' })
+      })
       return true
     }
-    void serveConsume({ decisionStore, req, res, requestId }).catch(() => {
-      if (!res.writableEnded) json(res, 400, { state: 'bad_request' })
-    })
+  } catch {
+    // §5, §5a TC21: a store error answers 503 and writes no line; the process stays up.
+    if (!res.writableEnded) json(res, 503, { state: 'unavailable' })
     return true
   }
   return false

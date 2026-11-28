@@ -1,9 +1,11 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { mkdtempSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
+import { request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { RefusalRecord } from '../src/contract.ts'
 import { startHttp } from '../src/http.ts'
 import { DecisionStore, Store, type DecisionResult } from '../src/store.ts'
 import { termsHash, type Terms } from '../src/terms.ts'
@@ -34,7 +36,7 @@ const USDC = (amountMinor: number, payee = 'Test Vendor A', reason = 'Q4 hosting
 
 type Answer = { status: number; body: Record<string, unknown> }
 
-type Fixture = { store: DecisionStore; base: string; close: () => Promise<void> }
+type Fixture = { store: DecisionStore; base: string; port: number; dir: string; close: () => Promise<void> }
 
 async function openServer(): Promise<Fixture> {
   const dir = mkdtempSync(join(tmpdir(), 'aoh-grant-'))
@@ -47,6 +49,8 @@ async function openServer(): Promise<Fixture> {
   return {
     store,
     base: `http://127.0.0.1:${address.port}`,
+    port: address.port,
+    dir,
     close: async () => {
       await new Promise<void>((resolve) => server.close(() => resolve()))
       legacy.close()
@@ -148,6 +152,31 @@ async function consume(base: string, requestId: number | string, body: unknown):
     body: JSON.stringify(body),
   })
   return answer(res)
+}
+
+/** Sends the path exactly as written, so the server sees dot segments a fetch would normalise away. */
+function rawRequest(port: number, method: string, path: string, body?: string): Promise<Answer> {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(
+      { host: '127.0.0.1', port, method, path, headers: body === undefined ? {} : { 'content-type': 'application/json' } },
+      (res) => {
+        let text = ''
+        res.on('data', (chunk) => (text += chunk))
+        res.on('end', () => resolve({ status: res.statusCode ?? 0, body: text === '' ? {} : (JSON.parse(text) as Record<string, unknown>) }))
+      },
+    )
+    req.on('error', reject)
+    req.end(body)
+  })
+}
+
+function logLines(dir: string): RefusalRecord[] {
+  const path = join(dir, 'refusals.log')
+  if (!existsSync(path)) return []
+  return readFileSync(path, 'utf8')
+    .split('\n')
+    .filter((line) => line !== '')
+    .map((line) => JSON.parse(line) as RefusalRecord)
 }
 
 // ---------------------------------------------------------------- Section 5, grant gate
@@ -591,5 +620,164 @@ test('§12 W5 path-safe parameters: both routes reject a non-digit id and an upp
     const uppercaseHash = await getGrant(base, id, hash.slice(0, 32).toUpperCase() + hash.slice(32))
     assert.equal(uppercaseHash.status, 400)
     assert.deepEqual(uppercaseHash.body, { state: 'bad_request' })
+  })
+})
+
+// ---------------------------------------------------------------- TC21 (contract §5, §5a, §9, §12 W5)
+
+test('TC21 ten polls with a voided hash write one line', async (t) => {
+  await withServer(t, async ({ store, base, dir }) => {
+    const terms = USDC(7_800_000_000)
+    const oldHash = termsHash(terms)
+    const id = create(store, terms).requestId
+    grant(store, id, oldHash)
+    amend(store, id, USDC(9_000_000_000), false, T3)
+
+    for (let poll = 0; poll < 10; poll += 1) {
+      const result = await getGrant(base, id, oldHash)
+      assert.equal(result.status, 409)
+      assert.equal(result.body.state, 'voided_after_edit')
+    }
+
+    const grantLines = store.refusals().filter((line) => line.source === 'grant')
+    assert.equal(grantLines.length, 1)
+    const line = grantLines[0]
+    assert.ok(line !== undefined)
+    const { at: _at, ...shape } = line
+    assert.deepEqual(shape, {
+      code: 'VOIDED_AFTER_EDIT',
+      http_status: 409,
+      request_id: id,
+      actor: 'spender',
+      source: 'grant',
+    })
+    assert.equal(logLines(dir).filter((line) => line.source === 'grant' && line.code === 'VOIDED_AFTER_EDIT').length, 1)
+  })
+})
+
+test('TC21 consume of a voided grant writes VOIDED_AFTER_EDIT', async (t) => {
+  await withServer(t, async ({ store, base, dir }) => {
+    const terms = USDC(7_800_000_000)
+    const oldHash = termsHash(terms)
+    const id = create(store, terms).requestId
+    grant(store, id, oldHash)
+    amend(store, id, USDC(9_000_000_000), false, T3)
+
+    const result = await consume(base, id, { grant_id: GRANT_1, terms_hash: oldHash, receipt_ref: 'receipt-1' })
+    assert.equal(result.status, 409)
+    assert.equal(result.body.state, 'voided_after_edit')
+
+    const consumeLines = store.refusals().filter((line) => line.source === 'consume')
+    assert.equal(consumeLines.length, 1)
+    assert.equal(consumeLines[0]?.code, 'VOIDED_AFTER_EDIT')
+    assert.equal(consumeLines[0]?.http_status, 409)
+    assert.equal(consumeLines[0]?.request_id, id)
+    assert.equal(logLines(dir).filter((line) => line.source === 'consume' && line.code === 'VOIDED_AFTER_EDIT').length, 1)
+  })
+})
+
+test('TC21 consume of a revoked grant writes HELD_AFTER_APPROVAL', async (t) => {
+  await withServer(t, async ({ store, base, dir }) => {
+    const terms = USDC(7_800_000_000)
+    const hash = termsHash(terms)
+    const id = create(store, terms).requestId
+    grant(store, id, hash)
+    hold(store, id, hash, T3)
+
+    const result = await consume(base, id, { grant_id: GRANT_1, terms_hash: hash, receipt_ref: 'receipt-1' })
+    assert.equal(result.status, 409)
+    assert.deepEqual(result.body, { state: 'held_after_approval', revoked_at: T3.toISOString() })
+
+    const consumeLines = store.refusals().filter((line) => line.source === 'consume')
+    assert.equal(consumeLines.length, 1)
+    assert.equal(consumeLines[0]?.code, 'HELD_AFTER_APPROVAL')
+    assert.equal(consumeLines[0]?.http_status, 409)
+    assert.equal(consumeLines[0]?.request_id, id)
+    assert.equal(logLines(dir).filter((line) => line.source === 'consume' && line.code === 'HELD_AFTER_APPROVAL').length, 1)
+  })
+})
+
+test('TC21 a store error before commit answers 503 and a retry consumes', async (t) => {
+  await withServer(t, async ({ store, base }) => {
+    const terms = USDC(7_800_000_000)
+    const hash = termsHash(terms)
+    const id = create(store, terms).requestId
+    grant(store, id, hash)
+
+    const realConsume = store.consume.bind(store)
+    store.consume = () => {
+      throw new Error('store down before commit')
+    }
+    const failed = await consume(base, id, { grant_id: GRANT_1, terms_hash: hash, receipt_ref: 'receipt-1' })
+    assert.deepEqual(failed, { status: 503, body: { state: 'unavailable' } })
+    assert.equal(store.refusals().filter((line) => line.source === 'consume').length, 0)
+    assert.equal(store.grants(id)[0]?.consumed_at, null)
+
+    store.consume = realConsume
+    const retried = await consume(base, id, { grant_id: GRANT_1, terms_hash: hash, receipt_ref: 'receipt-1' })
+    assert.equal(retried.status, 200)
+    assert.equal(retried.body.state, 'consumed')
+    assert.notEqual(store.grants(id)[0]?.consumed_at, null)
+  })
+})
+
+test('TC21 a store error after a committed consume still answers 200 consumed', async (t) => {
+  await withServer(t, async ({ store, base }) => {
+    const terms = USDC(7_800_000_000)
+    const hash = termsHash(terms)
+    const id = create(store, terms).requestId
+    grant(store, id, hash)
+
+    const realGrants = store.grants.bind(store)
+    store.grants = () => {
+      throw new Error('store down after commit')
+    }
+    const result = await consume(base, id, { grant_id: GRANT_1, terms_hash: hash, receipt_ref: 'receipt-1' })
+    assert.equal(result.status, 200)
+    assert.deepEqual(result.body, { state: 'consumed', request_id: id, grant_id: GRANT_1, consumed_at: null })
+
+    store.grants = realGrants
+    assert.notEqual(store.grants(id)[0]?.consumed_at, null)
+  })
+})
+
+test('TC21 a store error on grant answers 503 and the server answers the next request', async (t) => {
+  await withServer(t, async ({ store, base, dir }) => {
+    const terms = USDC(7_800_000_000)
+    const hash = termsHash(terms)
+    const id = create(store, terms).requestId
+
+    const realCheck = store.checkGrant.bind(store)
+    store.checkGrant = () => {
+      throw new Error('store down on grant')
+    }
+    const failed = await getGrant(base, id, hash)
+    assert.deepEqual(failed, { status: 503, body: { state: 'unavailable' } })
+    assert.equal(store.refusals().length, 0)
+    assert.equal(logLines(dir).length, 0)
+
+    store.checkGrant = realCheck
+    const next = await getGrant(base, id, hash)
+    assert.equal(next.status, 202)
+    assert.deepEqual(next.body, { state: 'pending', request_id: id })
+  })
+})
+
+test('W5 dot segments in the route answer 400', async (t) => {
+  await withServer(t, async ({ port }) => {
+    const hash = 'ab'.repeat(32)
+    const body = JSON.stringify({ grant_id: GRANT_1, terms_hash: hash, receipt_ref: 'receipt-1' })
+    const cases: [string, string, string | undefined][] = [
+      ['GET', `/api/requests/%2e%2e/grant?terms_hash=${hash}`, undefined],
+      ['GET', `/api/requests/../grant?terms_hash=${hash}`, undefined],
+      ['GET', `/api/requests/abc/%2e%2e/1/grant?terms_hash=${hash}`, undefined],
+      ['POST', '/api/requests/%2e%2e/consume', body],
+      ['POST', '/api/requests/../consume', body],
+      ['POST', '/api/requests/abc/%2e%2e/1/consume', body],
+    ]
+    for (const [method, path, requestBody] of cases) {
+      const got = await rawRequest(port, method, path, requestBody)
+      assert.deepEqual({ method, path, ...got }, { method, path, status: 400, body: { state: 'bad_request' } })
+    }
   })
 })
