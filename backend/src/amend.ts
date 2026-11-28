@@ -2,6 +2,7 @@ import type { RefusalCode } from './contract.ts'
 import type { CardService, Enqueue } from './card.ts'
 import type { Config } from './config.ts'
 import { formatAmount, parseAmount } from './money.ts'
+import { plainOneLine } from './plainText.ts'
 import { parseRequestCommand } from './requestCommand.ts'
 import type { DecisionStore } from './store.ts'
 import type { TgMessage } from './telegram.ts'
@@ -37,11 +38,12 @@ export function parseAmendCommand({ text, botUsername }: { text: string; botUser
   const rest = (body[2] ?? '').trim()
   const named = NAMED.exec(rest)
   if (named) {
-    const value = (named[2] ?? '').trim()
     const field = named[1]?.toLowerCase() === 'payee' ? 'payee' : 'reason'
+    // §7: one line of plain text, at most 40 or 80 characters after the space collapse.
+    const value = plainOneLine(named[2] ?? '', field)
     // One field per amend. A reason is the whole text after `reason=`, as for /hold, so words
     // inside it never count; a payee refuses a second ` payee=` or ` reason=` field.
-    if (!value || (field === 'payee' && /\s(?:payee|reason)\s*=/i.test(value))) return { kind: 'bad_format' }
+    if (value === null || (field === 'payee' && /\s(?:payee|reason)\s*=/i.test(value))) return { kind: 'bad_format' }
     return { kind: 'amend', requestId, idText, change: { field, text: value } }
   }
   if (rest.includes('=') || /\s/.test(rest)) return { kind: 'bad_format' }
