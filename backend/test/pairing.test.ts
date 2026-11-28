@@ -15,7 +15,7 @@ import {
   type PairResult,
   type Pairing,
 } from '../src/pairing.ts'
-import { DecisionStore, Store } from '../src/store.ts'
+import { DecisionStore } from '../src/store.ts'
 import type { TelegramPort, TgMessage, TgUpdate } from '../src/telegram.ts'
 import { parseRefusalsLog } from '../../scripts/refusal-count.ts'
 
@@ -118,8 +118,8 @@ function assertRefused(result: PairResult, status: 401 | 403, code: 'BAD_PAIR_CO
 }
 
 async function withServer(pairing: Pairing, run: (base: string) => Promise<void>): Promise<void> {
-  const store = new Store(':memory:')
-  const server = startHttp({ store, pairing, port: 0 })
+  const store = new DecisionStore(':memory:')
+  const server = startHttp({ store, pairing, approvers: [String(APPROVER)], port: 0 })
   await once(server, 'listening')
   const address = server.address()
   assert.ok(address !== null && typeof address === 'object')

@@ -1,9 +1,12 @@
+import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import {
   type ApproveAttempt,
   type GrantRecord,
+  type LensEvent,
+  type LensHeard,
   type RefusalCode,
   type RefusalRecord,
   type RefusalSource,
@@ -20,137 +23,12 @@ import {
   type OutcomeState,
   type RequestState as DecisionRequestState,
 } from './decision.ts'
-import { isCurrency, type Currency } from './money.ts'
+import { clock } from './copy.ts'
+import { formatAmount, isCurrency, type Currency } from './money.ts'
 import { Outbox, type OutboxEnqueue, type OutboxOptions } from './outbox.ts'
 import { RefusalLog, refusalRecord, type RefusalLogInput } from './refusals.ts'
 import { createSchema } from './schema.ts'
 import { termsHash, type Terms } from './terms.ts'
-
-export type RequestState = 'pending' | 'approved' | 'held' | 'consumed'
-
-export type StoredRequest = Terms & {
-  id: number
-  chatId: number
-  requesterId: number
-  requesterName: string
-  termsHash: string
-  state: RequestState
-  cardMessageId: number | null
-  requestMessageId: number
-  createdAt: string
-}
-
-const STATES: readonly RequestState[] = ['pending', 'approved', 'held', 'consumed']
-const isState = (v: unknown): v is RequestState => typeof v === 'string' && (STATES as readonly string[]).includes(v)
-
-function toRequest(row: Record<string, unknown>): StoredRequest {
-  const { currency, state } = row
-  if (typeof currency !== 'string' || !isCurrency(currency) || !isState(state)) {
-    throw new Error(`corrupt request row ${String(row.id)}`)
-  }
-  return {
-    id: Number(row.id),
-    chatId: Number(row.chat_id),
-    requesterId: Number(row.requester_id),
-    requesterName: String(row.requester_name),
-    amountMinor: Number(row.amount_minor),
-    currency: currency satisfies Currency,
-    payee: String(row.payee),
-    reason: String(row.reason),
-    termsHash: String(row.terms_hash),
-    state,
-    cardMessageId: row.card_message_id === null ? null : Number(row.card_message_id),
-    requestMessageId: Number(row.request_message_id),
-    createdAt: String(row.created_at),
-  }
-}
-
-export class Store {
-  readonly #db: DatabaseSync
-
-  constructor(path: string) {
-    if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true })
-    this.#db = new DatabaseSync(path)
-    this.#db.exec(`
-      PRAGMA journal_mode = WAL;
-      CREATE TABLE IF NOT EXISTS requests (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        chat_id INTEGER NOT NULL,
-        requester_id INTEGER NOT NULL,
-        requester_name TEXT NOT NULL,
-        amount_minor INTEGER NOT NULL,
-        currency TEXT NOT NULL,
-        payee TEXT NOT NULL,
-        reason TEXT NOT NULL,
-        terms_hash TEXT NOT NULL,
-        state TEXT NOT NULL,
-        card_message_id INTEGER,
-        request_message_id INTEGER NOT NULL,
-        created_at TEXT NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS processed_updates (
-        update_id INTEGER PRIMARY KEY
-      );
-      CREATE TABLE IF NOT EXISTS request_versions (
-        request_id INTEGER NOT NULL REFERENCES requests(id),
-        version INTEGER NOT NULL,
-        amount_minor INTEGER NOT NULL,
-        currency TEXT NOT NULL,
-        payee TEXT NOT NULL,
-        reason TEXT NOT NULL,
-        terms_hash TEXT NOT NULL,
-        at TEXT NOT NULL,
-        by_user_id INTEGER NOT NULL,
-        PRIMARY KEY (request_id, version)
-      );
-    `)
-  }
-
-  createPending(input: { chatId: number; requesterId: number; requesterName: string; requestMessageId: number; terms: Terms; now: Date }): StoredRequest {
-    const hash = termsHash(input.terms)
-    const at = input.now.toISOString()
-    const { amountMinor, currency, payee, reason } = input.terms
-    this.#db.exec('BEGIN')
-    try {
-      const { lastInsertRowid } = this.#db
-        .prepare(`INSERT INTO requests (chat_id, requester_id, requester_name, amount_minor, currency, payee, reason, terms_hash, state, request_message_id, created_at)
-                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`)
-        .run(input.chatId, input.requesterId, input.requesterName, amountMinor, currency, payee, reason, hash, input.requestMessageId, at)
-      this.#db
-        .prepare('INSERT INTO request_versions (request_id, version, amount_minor, currency, payee, reason, terms_hash, at, by_user_id) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?)')
-        .run(lastInsertRowid, amountMinor, currency, payee, reason, hash, at, input.requesterId)
-      this.#db.exec('COMMIT')
-      return this.get(Number(lastInsertRowid))
-    } catch (error) {
-      this.#db.exec('ROLLBACK')
-      throw error
-    }
-  }
-
-  /** Records a Telegram update_id once. Returns false when it was already seen, so a retry is dropped. */
-  claimUpdate(updateId: number): boolean {
-    const { changes } = this.#db.prepare('INSERT OR IGNORE INTO processed_updates (update_id) VALUES (?)').run(updateId)
-    return Number(changes) > 0
-  }
-
-  setCardMessageId({ id, cardMessageId }: { id: number; cardMessageId: number }): void {
-    this.#db.prepare('UPDATE requests SET card_message_id = ? WHERE id = ?').run(cardMessageId, id)
-  }
-
-  get(id: number): StoredRequest {
-    const row = this.#db.prepare('SELECT * FROM requests WHERE id = ?').get(id)
-    if (!row) throw new Error(`no request ${id}`)
-    return toRequest(row)
-  }
-
-  pending(): StoredRequest[] {
-    return this.#db.prepare("SELECT * FROM requests WHERE state = 'pending' ORDER BY id").all().map(toRequest)
-  }
-
-  close(): void {
-    this.#db.close()
-  }
-}
 
 // ---------------------------------------------------------------------------------------------
 // Decision store
@@ -349,6 +227,46 @@ export type ConsumeInput = {
   source: RefusalSource
 }
 
+/** A decision from the paired lens (§8). The route checked the token; `approver` is the allowlist check. */
+export type LensDecisionInput = {
+  requestId: number
+  action: 'approve' | 'hold' | 'why' | 'cancel'
+  termsHash: string
+  approver: boolean
+  /** The paired device's approver id, for refusal rows. */
+  actor: string
+  /** The approver's display name for the grant's `decided_by` and the hold's `held_by` (§10). */
+  actorName?: string
+  now: Date
+  /** Ids for the approve; omitted, they are random. */
+  attemptId?: string
+  grantId?: string
+}
+
+/**
+ * Work a lens decision queues in its own transaction after the decision, such as the card's
+ * thread reply and edit. It must be synchronous and only enqueue; a throw rolls the decision back.
+ */
+export type LensDecisionFollowUp = (result: DecisionResult, enqueue: (item: OutboxEnqueue) => number) => void
+
+/** §8: `last_event` and `heard` show for 3 seconds. */
+export const LENS_SIGNAL_MS = 3_000
+
+/**
+ * The one expiry rule for `last_event` and `heard` (TC29): a slot whose `expires_at` is at or
+ * before now reads as null. The store's signal read and so the lens view and the long poll use it.
+ */
+export function signalLive(expiresAt: string, now: Date): boolean {
+  return Date.parse(expiresAt) > now.getTime()
+}
+
+export type LensSignalsRead = {
+  lastEvent: LensEvent | null
+  heard: LensHeard | null
+  /** The earliest `expires_at` of a slot still shown, so a long poll can answer when it clears. */
+  nextExpiry: string | null
+}
+
 export type PairCodeRecord = {
   code: string
   approver: string
@@ -363,7 +281,18 @@ export const PAIR_CODE_WRONG_LIMIT = 5
 export type PairedDevice = {
   deviceToken: string
   approver: string
+  /** The approver's Telegram display name from their own `/pair` message (§10), when known. */
+  approverName?: string
   pairedAt: string
+}
+
+function toPairedDevice(row: { device_token: string; approver: string; approver_name: string | null; paired_at: string }): PairedDevice {
+  return {
+    deviceToken: row.device_token,
+    approver: row.approver,
+    ...(row.approver_name === null ? {} : { approverName: row.approver_name }),
+    pairedAt: row.paired_at,
+  }
 }
 
 export type PairDeviceResult =
@@ -521,6 +450,17 @@ export class DecisionStore {
     if (!pairColumns.has('wrong_attempts')) {
       this.#db.exec('ALTER TABLE pair_codes ADD COLUMN wrong_attempts INTEGER NOT NULL DEFAULT 0')
     }
+    if (!pairColumns.has('approver_name')) this.#db.exec('ALTER TABLE pair_codes ADD COLUMN approver_name TEXT')
+    const pairingColumns = new Set(
+      (this.#db.prepare('PRAGMA table_info(pairing)').all() as { name: string }[]).map((column) => column.name),
+    )
+    if (!pairingColumns.has('approver_name')) this.#db.exec('ALTER TABLE pairing ADD COLUMN approver_name TEXT')
+    // §8 short-lived lens slots. Each holds one JSON payload until its `expires_at` (TC29: read lazily).
+    this.#db.exec(`CREATE TABLE IF NOT EXISTS lens_signals (
+      slot TEXT PRIMARY KEY CHECK (slot IN ('last_event', 'heard')),
+      payload TEXT NOT NULL,
+      expires_at TEXT NOT NULL
+    )`)
     const refusalColumns = new Set(
       (this.#db.prepare('PRAGMA table_info(refusals)').all() as { name: string }[]).map((column) => column.name),
     )
@@ -1005,6 +945,181 @@ export class DecisionStore {
     )
   }
 
+  // -------------------------------------------------------------------------------------------
+  // Lens decisions (§8, TC29). The route has checked the device token; these run the reducer and
+  // set the lens `last_event` in the same transaction as the decision.
+  // -------------------------------------------------------------------------------------------
+
+  /**
+   * One lens decision. An approve commits at once (TC29): the reducer's approve and its timer
+   * commit run in one transaction, so `approving` is never stored. A store error rolls the whole
+   * approve back (`pending`, no grant) and sets `last_event` `approve_failed` (S4-35), then
+   * rethrows for the route to answer `503`. Hold, why and cancel are the usual commands.
+   */
+  lensDecision(input: LensDecisionInput, after?: LensDecisionFollowUp): DecisionResult {
+    if (input.action === 'approve') return this.#approveNow(input, after)
+    return this.#transaction(input.now, (enqueue) => {
+      const before = this.#load(input.requestId)
+      const common = { requestId: input.requestId, termsHash: input.termsHash, approver: input.approver, actor: input.actor, source: 'lens' as const, now: input.now }
+      const result =
+        input.action === 'hold'
+          ? this.hold({ ...common, ...(input.actorName === undefined ? {} : { actorName: input.actorName }) })
+          : input.action === 'why'
+            ? this.why(common)
+            : this.cancel({ ...common, paired: true })
+      // S4-32: a cancel the reducer left alone writes nothing, not even a lens slot; a why is
+      // shown on the card (L7), not as a result screen.
+      if (result.code !== null) this.#setRefusedEvent(before, result.code, input.now)
+      else if (input.action === 'hold' && result.applied) this.#setHeldEvent(before, input.now)
+      after?.(result, enqueue)
+      return result
+    })
+  }
+
+  #approveNow(input: LensDecisionInput, after?: LensDecisionFollowUp): DecisionResult {
+    const at = input.now.toISOString()
+    const attemptId = input.attemptId ?? randomUUID()
+    const grantId = input.grantId ?? randomUUID()
+    try {
+      return this.#transaction(input.now, (enqueue) => {
+        const before = this.#load(input.requestId)
+        const opened = reduce(before, {
+          type: 'approve',
+          attemptId,
+          termsHash: input.termsHash,
+          paired: true,
+          approver: input.approver,
+          actor: input.actorName ?? input.actor,
+          at,
+        })
+        if (opened.outcome.state !== 'approving') {
+          // A refusal or an unknown request: the reducer left the gate alone, so only the refusal
+          // row and the lens result screen are written.
+          const code = opened.outcome.code
+          if (code !== null) {
+            this.#setRefusedEvent(before, code, input.now)
+            this.#recordRefusal(
+              { at, code, ...(before.exists ? { request_id: input.requestId } : {}), actor: input.actor, source: 'lens' },
+              enqueue,
+            )
+          }
+          return { ...opened.outcome, requestId: input.requestId }
+        }
+        // The window commit at once: the same reducer timer event the cut window would have fired.
+        const committed = reduce(opened.gate, { type: 'timer', attemptId, grantId, at })
+        this.#persist(before, committed.gate, { now: input.now, by: input.actor })
+        this.#setApprovedEvent(input.requestId, input.now)
+        const result = { ...committed.outcome, requestId: input.requestId }
+        after?.(result, enqueue)
+        return result
+      })
+    } catch (error) {
+      // The approve rolled back. The lens learns it from `last_event` (fail closed, no retry). This
+      // write is its own top-level transaction; if the store is down for it too, the route still
+      // answers 503 from the first error, so this second failure is dropped on purpose.
+      try {
+        this.#transaction(input.now, () => {
+          if (this.#load(input.requestId).exists) {
+            this.#setSignal('last_event', { kind: 'approve_failed', request_id: input.requestId }, input.now)
+          }
+        })
+      } catch {
+        // See above: the decision error is the one the caller gets.
+      }
+      throw error
+    }
+  }
+
+  /** §9 NOT_PAIRED: the route's token check refused before any request lookup; one line per call. */
+  recordNotPaired({ at, actor, source }: { at: Date; actor: string; source: 'lens' | 'voice' }): void {
+    this.#transaction(at, (enqueue) => {
+      this.#recordRefusal({ at: at.toISOString(), code: 'NOT_PAIRED', actor, source }, enqueue)
+    })
+  }
+
+  /** §8 `heard`: the last voice command, shown for 3 seconds. Voice (a later route) is its writer. */
+  setHeard({ heard, now }: { heard: Omit<LensHeard, 'expires_at'>; now: Date }): void {
+    this.#transaction(now, () => {
+      const expiresAt = new Date(now.getTime() + LENS_SIGNAL_MS).toISOString()
+      this.#setSignal('heard', { ...heard, expires_at: expiresAt }, now)
+    })
+  }
+
+  /** The lens slots still shown at `now`, under the one expiry rule (`signalLive`). */
+  lensSignals(now: Date): LensSignalsRead {
+    const rows = this.#db.prepare('SELECT slot, payload, expires_at FROM lens_signals').all() as {
+      slot: string
+      payload: string
+      expires_at: string
+    }[]
+    let lastEvent: LensEvent | null = null
+    let heard: LensHeard | null = null
+    let nextExpiry: string | null = null
+    for (const row of rows) {
+      if (!signalLive(row.expires_at, now)) continue
+      if (row.slot === 'last_event') lastEvent = JSON.parse(row.payload) as LensEvent
+      if (row.slot === 'heard') heard = JSON.parse(row.payload) as LensHeard
+      if (nextExpiry === null || Date.parse(row.expires_at) < Date.parse(nextExpiry)) nextExpiry = row.expires_at
+    }
+    return { lastEvent, heard, nextExpiry }
+  }
+
+  #setSignal(slot: 'last_event' | 'heard', payload: LensEvent | LensHeard, now: Date): void {
+    const expiresAt = slot === 'heard' ? (payload as LensHeard).expires_at : new Date(now.getTime() + LENS_SIGNAL_MS).toISOString()
+    this.#db
+      .prepare('INSERT OR REPLACE INTO lens_signals (slot, payload, expires_at) VALUES (?, ?, ?)')
+      .run(slot, JSON.stringify(payload), expiresAt)
+  }
+
+  #requestFace(requestId: number): { amount_display: string; payee: string } | null {
+    const row = this.#db.prepare('SELECT amount_minor, currency, payee FROM requests WHERE id = ?').get(requestId) as
+      | { amount_minor: number; currency: string; payee: string }
+      | undefined
+    if (row === undefined) return null
+    return { amount_display: formatAmount({ minor: Number(row.amount_minor), currency: toCurrency(row.currency) }), payee: row.payee }
+  }
+
+  #setApprovedEvent(requestId: number, now: Date): void {
+    const face = this.#requestFace(requestId)
+    if (face === null) return
+    const queue = this.#db.prepare("SELECT count(*) AS n FROM requests WHERE state IN ('pending', 'approving')").get() as { n: number }
+    this.#setSignal(
+      'last_event',
+      { kind: 'approved', request_id: requestId, ...face, decided_at_display: clock(now.toISOString()), queue_count: Number(queue.n) },
+      now,
+    )
+  }
+
+  /** L4 for a hold before any grant, L4a for a hold that revoked a grant before the spend. */
+  #setHeldEvent(before: Gate, now: Date): void {
+    const face = this.#requestFace(before.requestId)
+    if (face === null) return
+    const kind = before.state === 'approved' ? 'held_before_spend' : 'held'
+    this.#setSignal('last_event', { kind, request_id: before.requestId, ...face, decided_at_display: clock(now.toISOString()) }, now)
+  }
+
+  /** L6. The already-decided variant names the state and, when known, who decided and when. */
+  #setRefusedEvent(before: Gate, code: RefusalCode, now: Date): void {
+    if (!before.exists) return
+    const fields: Record<string, string> = {}
+    if (code === 'ALREADY_DECIDED') {
+      fields.state = before.state
+      const grant = before.grants.findLast((row) => row.version === before.version)
+      if ((before.state === 'approved' || before.state === 'consumed') && grant !== undefined) {
+        fields.decided_by = grant.decidedBy
+        fields.decided_at_display = clock(grant.decidedAt)
+      } else {
+        const row = this.#db.prepare('SELECT held_by, last_decision_at FROM requests WHERE id = ?').get(before.requestId) as
+          | { held_by: string | null; last_decision_at: string | null }
+          | undefined
+        // §10: a held request names the holder as the hold stored it (the display name).
+        if (before.state === 'held' && row?.held_by) fields.decided_by = row.held_by
+        if (row?.last_decision_at) fields.decided_at_display = clock(row.last_decision_at)
+      }
+    }
+    this.#setSignal('last_event', { kind: 'refused', request_id: before.requestId, code, copy_key: code.toLowerCase(), fields }, now)
+  }
+
   /** The sender's read side. Routes answer from the committed decision, never from an outbox row. */
   get outbox(): Outbox {
     return this.#outbox
@@ -1197,10 +1312,20 @@ export class DecisionStore {
   // Pairing (§8, §9): the same writer records the code, the one paired device and the refusal line.
   // -------------------------------------------------------------------------------------------
 
-  createPairCode({ code, approver, expiresAt }: { code: string; approver: string; expiresAt: string }): void {
+  createPairCode({
+    code,
+    approver,
+    approverName,
+    expiresAt,
+  }: {
+    code: string
+    approver: string
+    approverName?: string
+    expiresAt: string
+  }): void {
     this.#db
-      .prepare('INSERT INTO pair_codes (code, approver, expires_at, used_at) VALUES (?, ?, ?, NULL)')
-      .run(code, approver, expiresAt)
+      .prepare('INSERT INTO pair_codes (code, approver, approver_name, expires_at, used_at) VALUES (?, ?, ?, ?, NULL)')
+      .run(code, approver, approverName ?? null, expiresAt)
   }
 
   /**
@@ -1223,26 +1348,16 @@ export class DecisionStore {
 
   pairedDevice(): PairedDevice | null {
     const row = this.#db.prepare('SELECT * FROM pairing ORDER BY paired_at, rowid LIMIT 1').get() as
-      | { device_token: string; approver: string; paired_at: string }
+      | { device_token: string; approver: string; approver_name: string | null; paired_at: string }
       | undefined
-    if (row === undefined) return null
-    return {
-      deviceToken: row.device_token,
-      approver: row.approver,
-      pairedAt: row.paired_at,
-    }
+    return row === undefined ? null : toPairedDevice(row)
   }
 
   deviceByToken(deviceToken: string): PairedDevice | null {
     const row = this.#db.prepare('SELECT * FROM pairing WHERE device_token = ?').get(deviceToken) as
-      | { device_token: string; approver: string; paired_at: string }
+      | { device_token: string; approver: string; approver_name: string | null; paired_at: string }
       | undefined
-    if (row === undefined) return null
-    return {
-      deviceToken: row.device_token,
-      approver: row.approver,
-      pairedAt: row.paired_at,
-    }
+    return row === undefined ? null : toPairedDevice(row)
   }
 
   /**
@@ -1278,12 +1393,16 @@ export class DecisionStore {
       if (usable && current.code === code) {
         const pairedAt = now.toISOString()
         this.#db.prepare('UPDATE pair_codes SET used_at = ? WHERE code = ?').run(pairedAt, code)
+        const nameRow = this.#db.prepare('SELECT approver_name FROM pair_codes WHERE code = ?').get(code) as
+          | { approver_name: string | null }
+          | undefined
+        const approverName = nameRow?.approver_name ?? null
         this.#db
-          .prepare('INSERT INTO pairing (device_token, approver, paired_at) VALUES (?, ?, ?)')
-          .run(deviceToken, current.approver, pairedAt)
+          .prepare('INSERT INTO pairing (device_token, approver, approver_name, paired_at) VALUES (?, ?, ?, ?)')
+          .run(deviceToken, current.approver, approverName, pairedAt)
         return {
           paired: true,
-          device: { deviceToken, approver: current.approver, pairedAt },
+          device: toPairedDevice({ device_token: deviceToken, approver: current.approver, approver_name: approverName, paired_at: pairedAt }),
         } as const
       }
 

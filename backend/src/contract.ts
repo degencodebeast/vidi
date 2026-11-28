@@ -184,6 +184,11 @@ export type LensHeard = {
 
 export type LensEvent =
   | {
+      /** L6 variant "Not approved. Try again." (TC25, TC29): the one-transaction approve rolled back. */
+      kind: 'approve_failed'
+      request_id: number
+    }
+  | {
       kind: 'approved'
       request_id: number
       amount_display: string

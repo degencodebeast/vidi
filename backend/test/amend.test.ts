@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { parseAmendCommand } from '../src/amend.ts'
 import { loadConfig } from '../src/config.ts'
 import { createIntake, handleUpdates, type Intake } from '../src/intake.ts'
-import { buildLensView, type LensSignals } from '../src/lensView.ts'
+import { buildLensView } from '../src/lensView.ts'
 import { DecisionStore } from '../src/store.ts'
 import { termsHash, type Terms } from '../src/terms.ts'
 import type { InlineKeyboardButton, TelegramPort, TgMessage, TgUpdate } from '../src/telegram.ts'
@@ -124,8 +124,6 @@ function lastEdit(h: Harness): Edited {
   assert.notEqual(last, undefined)
   return last as Edited
 }
-
-const signals = (): LensSignals => ({ window: null, heard: null, last_event: null })
 
 // ---------------------------------------------------------------- S7-04
 
@@ -334,7 +332,7 @@ test('S4-17 an amend after approval voids the grant, shows the voided card and l
     `[VOIDED: 7,800 -> 8,100 USDC] #1 | approval #${termsHash(terms).slice(0, 4)} is void | new terms #${termsHash(amended).slice(0, 4)} | pending again`,
   )
   assert.equal(h.store.checkGrant({ requestId: 1, termsHash: termsHash(terms) }).state, 'voided_after_edit')
-  const view = buildLensView({ store: h.store, paired: true, now: T3, signals: signals() })
+  const view = buildLensView({ store: h.store, paired: true, now: T3 })
   assert.equal(view.paired, true)
   if (view.paired) {
     assert.equal(view.cards[0]?.voided?.amount_old_display, '7,800 USDC')

@@ -30,7 +30,7 @@ export type PairCommandOutcome =
 
 export type Pairing = {
   /** Gives the configured approver a fresh six-digit code with its ten-minute expiry. */
-  issueCode(input: { now: Date }): { code: string; expiresAt: string }
+  issueCode(input: { now: Date; approverName?: string }): { code: string; expiresAt: string }
   /** Spends a code once and stores the device token; the first success locks every later attempt. */
   pair(input: { code: string; now?: Date; actor?: string }): PairResult
   device(token: string | null | undefined): PairedDevice | null
@@ -72,13 +72,13 @@ export function createPairing({
   ttlMs?: number
 }): Pairing {
   return {
-    issueCode({ now: issuedAt }) {
+    issueCode({ now: issuedAt, approverName }) {
       const expiresAt = new Date(issuedAt.getTime() + ttlMs).toISOString()
       for (let attempt = 0; attempt < 5; attempt += 1) {
         const code = generateCode()
         if (!SIX_DIGITS.test(code)) throw new Error('a pair code must be six digits')
         try {
-          store.createPairCode({ code, approver, expiresAt })
+          store.createPairCode({ code, approver, ...(approverName === undefined ? {} : { approverName }), expiresAt })
           return { code, expiresAt }
         } catch (error) {
           if (attempt === 4) throw error
@@ -153,7 +153,9 @@ export async function handlePairCommand({
     return { kind: 'refused', code: 'PAIR_LOCKED' }
   }
 
-  const issued = pairing.issueCode({ now })
+  // §10: the lens names the approver as Telegram does; the name comes from their own /pair message.
+  const approverName = [from.first_name, from.last_name].filter(Boolean).join(' ')
+  const issued = pairing.issueCode({ now, ...(approverName === '' ? {} : { approverName }) })
   const { messageId } = await telegram.sendMessage({
     chatId,
     text: pairCodeText(issued.code),

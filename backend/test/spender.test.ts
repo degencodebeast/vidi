@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runConsume, runGrant, type Receipt } from '../../scripts/spender.ts'
 import { startHttp } from '../src/http.ts'
-import { DecisionStore, Store } from '../src/store.ts'
+import { DecisionStore } from '../src/store.ts'
 import { termsHash, type Terms } from '../src/terms.ts'
 
 const GROUP = -100
@@ -31,14 +31,12 @@ type Fixture = { store: DecisionStore; base: string; receipts: string }
 async function withServer(t: TestContext, run: (fixture: Fixture) => Promise<void>): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), 'aoh-spender-'))
   const store = new DecisionStore(join(dir, 'decisions.db'), { refusalsPath: join(dir, 'refusals.log') })
-  const legacy = new Store(':memory:')
-  const server = startHttp({ store: legacy, decisionStore: store, port: 0 })
+  const server = startHttp({ store, port: 0 })
   await once(server, 'listening')
   const address = server.address()
   assert.ok(address !== null && typeof address === 'object')
   t.after(async () => {
     await new Promise<void>((done) => server.close(() => done()))
-    legacy.close()
     store.close()
   })
   await run({ store, base: `http://127.0.0.1:${address.port}`, receipts: join(dir, 'receipts.jsonl') })

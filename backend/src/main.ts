@@ -19,7 +19,14 @@ const telegram = new TelegramClient(config.botToken)
 // every second, so a reply that failed or never left before a crash is sent (TC23).
 const intake = createIntake({ config, store: decisionStore, telegram, startedAt: new Date(), pairing })
 const stopOutbox = decisionStore.outbox.start()
-const server = startHttp({ store: decisionStore, decisionStore, pairing, port: config.port })
+// The decision store serves the lens, decision, grant and consume routes.
+const server = startHttp({
+  store: decisionStore,
+  pairing,
+  approvers: config.approverUserIds.map(String),
+  ...(intake.cards === undefined ? {} : { cards: intake.cards }),
+  port: config.port,
+})
 
 let running = true
 const stop = (): void => {
