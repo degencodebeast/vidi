@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { authenticate } from './auth.ts'
+import { rawPath } from './grantRoutes.ts'
 import type { CardService } from './card.ts'
 import { isPathSafeParam } from './contract.ts'
 import { json, readBody } from './httpShared.ts'
@@ -21,7 +22,7 @@ const ACTIONS: readonly LensDecisionInput['action'][] = ['approve', 'hold', 'why
 
 export type LensRoutesContext = {
   store: DecisionStore
-  pairing: Pairing
+  pairing: Pairing | undefined
   /** Telegram user ids on the approver allowlist, as the pairing stores them. */
   approvers: readonly string[]
   /** The name for a device whose pairing has no display name (paired before names were kept). */
@@ -37,12 +38,13 @@ export type LensRoutesContext = {
  * the request is for another route, so `http.ts` can go on.
  */
 export function handleLensRequest(context: LensRoutesContext, req: IncomingMessage, res: ServerResponse): boolean {
-  const rawPath = (req.url ?? '/').split('?')[0] ?? '/'
-  if (req.method === 'GET' && rawPath === '/api/lens') {
+  // Matched on the raw path, so a dot segment is never normalised into a lens route (§12 W5).
+  const path = rawPath(req)
+  if (req.method === 'GET' && path === '/api/lens') {
     serveLens(context, req, res)
     return true
   }
-  const decision = DECISION_PATH.exec(rawPath)
+  const decision = DECISION_PATH.exec(path)
   if (req.method === 'POST' && decision !== null) {
     void serveDecision(context, req, res, decision[1] ?? '')
     return true

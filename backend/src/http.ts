@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { CardService } from './card.ts'
+import { handleGrantRequest, hasDotSegment, rawPath } from './grantRoutes.ts'
 import { CORS, json, readBody } from './httpShared.ts'
 import { handleLensRequest, LENS_HOLD_MS } from './lensRoutes.ts'
 import { log } from './log.ts'
@@ -30,20 +31,55 @@ function servePair({ pairing, req, res }: { pairing: Pairing; req: IncomingMessa
     .catch(() => json(res, 401, { state: 'refused', code: 'BAD_PAIR_CODE' }))
 }
 
+function parseTarget(target: string | undefined): URL | null {
+  try {
+    return new URL(target ?? '/', 'http://localhost')
+  } catch {
+    return null
+  }
+}
+
+type Handler = (req: IncomingMessage, res: ServerResponse) => void | Promise<void>
+
+/**
+ * §12 W5: one try/catch around the whole request handler, sync throws and async rejections alike.
+ * An uncaught error answers 500 and is logged; the process stays up. If the headers already left,
+ * the response ends with no body.
+ */
+export function guarded(handler: Handler): (req: IncomingMessage, res: ServerResponse) => void {
+  return (req, res) => {
+    void (async () => {
+      try {
+        await handler(req, res)
+      } catch (error) {
+        try {
+          log('error', 'http.uncaught', { message: error instanceof Error ? error.message : 'unknown' })
+          if (res.headersSent) res.end()
+          else json(res, 500, { state: 'error' })
+        } catch {
+          res.destroy()
+        }
+      }
+    })()
+  }
+}
+
 export function startHttp({
   store,
   pairing,
-  approvers,
+  approvers = [],
   approverName = 'the approver',
   cards,
   port,
   now = () => new Date(),
   lensHoldMs = LENS_HOLD_MS,
 }: {
+  /** The decision module: the lens, decision, grant and consume routes all use it (§12 W1). */
   store: DecisionStore
-  pairing: Pairing
+  /** Without it every lens caller is unpaired and `POST /api/pair` answers 503. */
+  pairing?: Pairing
   /** Telegram user ids on the approver allowlist; a paired token outside it gets `403 NOT_APPROVER`. */
-  approvers: readonly string[]
+  approvers?: readonly string[]
   /** The name for a lens decision when the paired device has no display name (§10). */
   approverName?: string
   /** The Telegram card service, so a lens hold or approve edits the card through the outbox. */
@@ -53,19 +89,28 @@ export function startHttp({
   lensHoldMs?: number
 }): Server {
   const lens = { store, pairing, approvers, approverName, ...(cards === undefined ? {} : { cards }), now, holdMs: lensHoldMs }
-  const server = createServer((req, res) => {
-    const url = new URL(req.url ?? '/', 'http://localhost')
+  const server = createServer(guarded((req, res) => {
+    const url = parseTarget(req.url)
+    // §12 W5: a target `new URL` cannot parse (`//`, `http://[`) is a bad request, not a crash.
+    if (url === null) return json(res, 400, { state: 'bad_request' })
     // §8: every preflight answers 204 with no auth.
     if (req.method === 'OPTIONS') {
       res.writeHead(204, CORS)
       res.end()
       return
     }
+    // §12 W5: a `.` or `..` segment (also `%2e`) is a bad request before any route matches, so
+    // `/api/requests/1/../../lens` never reaches the lens or the health check.
+    if (hasDotSegment(rawPath(req))) return json(res, 400, { state: 'bad_request' })
     if (req.method === 'GET' && url.pathname === '/api/health') return json(res, 200, { ok: true })
     if (handleLensRequest(lens, req, res)) return
-    if (req.method === 'POST' && url.pathname === '/api/pair') return servePair({ pairing, req, res })
+    if (handleGrantRequest({ decisionStore: store, req, res })) return
+    if (req.method === 'POST' && url.pathname === '/api/pair') {
+      if (pairing === undefined) return json(res, 503, { state: 'unavailable' })
+      return servePair({ pairing, req, res })
+    }
     json(res, 404, { state: 'unknown' })
-  })
+  }))
   server.listen(port, '127.0.0.1', () => log('info', 'http.listening', { port }))
   return server
 }

@@ -229,6 +229,8 @@ test('§9 refusal codes: every code has its contract HTTP status and log shape',
     'PAIR_LOCKED',
     'NOT_PAIRED',
     'BAD_PAIR_CODE',
+    'VOIDED_AFTER_EDIT',
+    'HELD_AFTER_APPROVAL',
   ])
   assert.deepEqual(REFUSAL_HTTP_STATUS, {
     OVER_CAP: 422,
@@ -244,6 +246,8 @@ test('§9 refusal codes: every code has its contract HTTP status and log shape',
     PAIR_LOCKED: 403,
     NOT_PAIRED: 401,
     BAD_PAIR_CODE: 401,
+    VOIDED_AFTER_EDIT: 409,
+    HELD_AFTER_APPROVAL: 409,
   })
 
   const refusal = {
@@ -257,7 +261,7 @@ test('§9 refusal codes: every code has its contract HTTP status and log shape',
   assert.equal(refusal.http_status, REFUSAL_HTTP_STATUS[refusal.code])
 
   const db = openSchema()
-  assert.deepEqual(columnNames(db, 'refusals'), ['id', 'at', 'code', 'http_status', 'request_id', 'actor', 'source'])
+  assert.deepEqual(columnNames(db, 'refusals'), ['id', 'at', 'code', 'http_status', 'request_id', 'actor', 'source', 'terms_hash'])
   db.close()
 })
 

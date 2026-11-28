@@ -25,12 +25,13 @@ export function authenticate({
   approvers,
 }: {
   req: IncomingMessage
-  pairing: Pairing
+  /** No pairing service wired (a server with no Telegram): every caller is unpaired. */
+  pairing: Pairing | undefined
   approvers: readonly string[]
 }): DeviceAuth {
   const header = req.headers[DEVICE_TOKEN_HEADER]
   const token = typeof header === 'string' ? header.trim() : ''
-  if (token === '') return { paired: false }
+  if (token === '' || pairing === undefined) return { paired: false }
   const device = pairing.device(token)
   if (device === null) return { paired: false }
   return { paired: true, device, approver: approvers.includes(device.approver) }

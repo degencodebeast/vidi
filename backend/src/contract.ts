@@ -107,6 +107,8 @@ export const REFUSAL_CODES = [
   'PAIR_LOCKED',
   'NOT_PAIRED',
   'BAD_PAIR_CODE',
+  'VOIDED_AFTER_EDIT',
+  'HELD_AFTER_APPROVAL',
 ] as const
 export type RefusalCode = (typeof REFUSAL_CODES)[number]
 
@@ -124,6 +126,8 @@ export const REFUSAL_HTTP_STATUS: Record<RefusalCode, number> = {
   PAIR_LOCKED: 403,
   NOT_PAIRED: 401,
   BAD_PAIR_CODE: 401,
+  VOIDED_AFTER_EDIT: 409,
+  HELD_AFTER_APPROVAL: 409,
 }
 
 export type RefusalRecord = {
