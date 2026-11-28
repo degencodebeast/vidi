@@ -782,7 +782,7 @@ test('S4-29 a Hold button whose version is not current is refused with STALE_TER
   assert.equal(store.refusals().at(-1)?.code, 'STALE_TERMS')
   const edited = tg.edited.at(-1)
   assert.equal(edited?.messageId, cardId)
-  assert.match(edited?.text ?? '', /^\[PENDING\] #1 \| 8,100 USDC -> Test Vendor A \| Q4 hosting \| from /)
+  assert.match(edited?.text ?? '', /^\[PENDING, CHANGED\] #1 \| 8,100 USDC -> Test Vendor A \| Q4 hosting \| from /)
   assert.match(edited?.text ?? '', new RegExp(`terms #${termsHash(newTerms).slice(0, 4)}`))
   assert.deepEqual(edited?.buttons, [[{ text: 'Hold', callback_data: 'h:1:2' }, { text: 'Why', callback_data: 'w:1:2' }]])
   store.close()

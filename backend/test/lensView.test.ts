@@ -556,6 +556,50 @@ test('§8 why_asked clears at the next decision', () => {
   store.close()
 })
 
+test('§8 why_asked clears on a hold', () => {
+  const store = new DecisionStore(':memory:')
+  const id = create(store)
+  store.why({ requestId: id, approver: true, actor: 'Magic', source: 'lens', now: at(2) })
+  store.setTeammateReply({ requestId: id, reply: 'Renewal is due Friday' })
+  assert.equal(store.get(id)?.whyAsked, true)
+
+  store.hold({ requestId: id, approver: true, actor: 'Magic', source: 'lens', now: at(3) })
+
+  assert.equal(store.get(id)?.state, 'held')
+  assert.equal(store.get(id)?.whyAsked, false)
+  assert.equal(store.get(id)?.teammateReply, null)
+  store.setTeammateReply({ requestId: id, reply: 'late reply' })
+  assert.equal(store.get(id)?.teammateReply, null)
+  store.close()
+})
+
+test('§8 why_asked clears on an amend', () => {
+  const store = new DecisionStore(':memory:')
+  const id = create(store)
+  store.why({ requestId: id, approver: true, actor: 'Magic', source: 'lens', now: at(2) })
+  store.setTeammateReply({ requestId: id, reply: 'Renewal is due Friday' })
+  assert.equal(store.get(id)?.whyAsked, true)
+
+  store.amend({
+    requestId: id,
+    terms: { ...VENDOR_A, amountMinor: 8_100_000_000 },
+    overCap: false,
+    originalRequester: true,
+    actor: 'Test requester',
+    source: 'telegram',
+    now: at(3),
+  })
+
+  const view = buildLensView({ store, paired: true, now: at(4), signals: signals() })
+  assert.equal(view.paired, true)
+  if (!view.paired) return
+  assert.equal(view.cards[0]?.why_asked, false)
+  assert.equal(view.cards[0]?.teammate_reply, undefined)
+  store.setTeammateReply({ requestId: id, reply: 'late reply' })
+  assert.equal(store.get(id)?.teammateReply, null)
+  store.close()
+})
+
 test('§8 why_asked survives a cancel in the approve window', () => {
   const store = new DecisionStore(':memory:')
   const id = create(store)
