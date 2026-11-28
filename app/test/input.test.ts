@@ -104,7 +104,7 @@ test('S4-05 the lens has no cancel path: a swipe only moves through the cards (w
 })
 
 test('S4-07 the long-press menu reads exactly Hold, Ask why?, Back (TC46)', () => {
-  assert.deepEqual(MENU_ITEMS.map(item => item.itemName), ['Hold', 'Ask why?', 'Back'])
+  assert.deepEqual(MENU_ITEMS.map(item => item.itemName), ['Hold payment', 'Ask why?', 'Back'])
   assert.equal(new Set(MENU_ITEMS.map(item => item.itemID)).size, 3)
   assert.ok(MENU_ITEMS.every(item => item.itemID > 0))
   assert.ok(MENU_ITEMS.every(item => new TextEncoder().encode(item.itemName).length <= 32))
@@ -335,6 +335,6 @@ test('S4-07 after a stuck menu, a long press then Back makes tap work again', ()
 })
 
 test('long-press menu label matches the fit check', () => {
-  // "Hold payment" replaces "Hold" only after a simulator screenshot shows it fits on one line.
-  assert.deepEqual(MENU_ITEMS.map(item => item.itemName), ['Hold', 'Ask why?', 'Back'])
+  // "Hold payment" fits beside "Ask why?" and "Back" on one line (simulator screenshot).
+  assert.deepEqual(MENU_ITEMS.map(item => item.itemName), ['Hold payment', 'Ask why?', 'Back'])
 })

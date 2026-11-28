@@ -33,7 +33,7 @@ export type LensAction =
 
 /** The long-press menu (TC46). The names fit the firmware limit of 32 bytes; ids are non-zero and unique. */
 export const MENU_ITEMS = [
-  { itemID: 1, itemName: 'Hold' },
+  { itemID: 1, itemName: 'Hold payment' },
   { itemID: 2, itemName: 'Ask why?' },
   { itemID: 3, itemName: 'Back' },
 ] as const
