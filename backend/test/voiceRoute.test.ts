@@ -1,17 +1,18 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
-import { request, type Server } from 'node:http'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { request, type ClientRequest, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import type { LensPayload, LensResponse, RefusalRecord } from '../src/contract.ts'
 import { loadConfig } from '../src/config.ts'
 import { startHttp } from '../src/http.ts'
 import { createIntake } from '../src/intake.ts'
 import { parseParakeetTranscript } from '../src/parakeet.ts'
 import { createPairing } from '../src/pairing.ts'
-import { WAV_HEADER_BYTES } from '../src/speech.ts'
+import { SPEECH_LIMIT_MS, WAV_HEADER_BYTES } from '../src/speech.ts'
 import type { SpeechOptions } from '../src/stt.ts'
 import { DecisionStore } from '../src/store.ts'
 import type { TelegramPort } from '../src/telegram.ts'
@@ -105,7 +106,18 @@ async function open({
   approvers = [APPROVER],
   engine,
   failSpeech = false,
-}: { approvers?: string[]; engine?: SpeechOptions['engine']; failSpeech?: boolean } = {}): Promise<Fixture> {
+  speech,
+  speechLimitMs,
+  warmUp,
+}: {
+  approvers?: string[]
+  engine?: SpeechOptions['engine']
+  failSpeech?: boolean
+  /** Replaces the fake engines; `engines` then counts nothing. */
+  speech?: SpeechOptions
+  speechLimitMs?: number
+  warmUp?: boolean
+} = {}): Promise<Fixture> {
   const dir = mkdtempSync(join(tmpdir(), 'aoh-voice-route-'))
   const logPath = join(dir, 'refusals.log')
   let offset = 0
@@ -131,7 +143,9 @@ async function open({
     ...(intake.cards === undefined ? {} : { cards: intake.cards }),
     port: 0,
     now,
-    speech: fakeSpeech(engines, engine, failSpeech),
+    speech: speech ?? fakeSpeech(engines, engine, failSpeech),
+    ...(speechLimitMs === undefined ? {} : { speechLimitMs }),
+    ...(warmUp === undefined ? {} : { warmUp }),
   })
   await once(server, 'listening')
   const address = server.address()
@@ -539,6 +553,190 @@ test('§8 voice the speech setting picks whisper as the fallback', async () => {
     assert.equal(loadConfig({ ...env, AOH_SPEECH_ENGINE: 'whisper' }).speechEngine, 'whisper')
     assert.throws(() => loadConfig({ ...env, AOH_SPEECH_ENGINE: 'other' }), /AOH_SPEECH_ENGINE/)
   } finally {
+    await fixture.close()
+  }
+})
+
+// ---------------------------------------------------------------- engine limits (TC18)
+
+/** True while a process with this pid exists (a zombie counts until it is reaped). */
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function until(check: () => boolean, ms: number): Promise<boolean> {
+  const end = Date.now() + ms
+  while (Date.now() < end) {
+    if (check()) return true
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+  return check()
+}
+
+/** A gate the fake engine waits on, so a test can hold one speech call open. */
+function gate() {
+  let open = (): void => {}
+  const opened = new Promise<void>((resolve) => {
+    open = resolve
+  })
+  return { opened, open }
+}
+
+test('TC18 after a hang and a time-out no engine process remains', async () => {
+  // The limit is max(10 s, 2 x the measured cold call); the test injects a short one.
+  assert.equal(SPEECH_LIMIT_MS, 10_000)
+  const dir = mkdtempSync(join(tmpdir(), 'aoh-voice-hang-'))
+  const pids = join(dir, 'pids')
+  const script = join(dir, 'hang.sh')
+  // A stand-in engine that hangs: it ignores SIGTERM (so the 1 s SIGKILL must follow) and starts a
+  // child that sleeps in the same process group. It writes both pids before it hangs.
+  writeFileSync(script, `#!/bin/sh\ntrap '' TERM\nsleep 60 &\necho "$$ $!" > '${pids}'\nwait\nwait\n`)
+  chmodSync(script, 0o755)
+  // 2 s, not less: macOS checks a newly written script on its first run, which can take a moment.
+  const fixture = await open({ speech: { parakeet: { config: { binary: script } } }, speechLimitMs: 2_000 })
+  try {
+    const id = createRequest(fixture)
+    const startedAt = Date.now()
+    const answer = await voice(fixture, { requestId: id, pcm: clip('hold') })
+    const took = Date.now() - startedAt
+
+    assert.equal(answer.status, 503)
+    assert.deepEqual(answer.body, { state: 'unavailable' })
+    // The limit, then 1 s from SIGTERM to SIGKILL, then a margin: never the 60 s the engine sleeps.
+    assert.ok(took < 2_000 + 1_000 + 2_000, `the answer took ${took} ms`)
+    assert.equal(fixture.store.get(id)?.state, 'pending')
+    assert.equal((await pairedLens(fixture)).heard, null)
+    assert.ok(existsSync(pids), 'the stand-in engine never started')
+    const [shell, sleeper] = readFileSync(pids, 'utf8').trim().split(' ').map(Number)
+    assert.ok(Number.isInteger(shell) && Number.isInteger(sleeper))
+    assert.equal(await until(() => !alive(shell as number) && !alive(sleeper as number), 3_000), true, `pids ${shell} ${sleeper} still run`)
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('TC18 a second voice call during a running one answers 503 at once', async () => {
+  const held = gate()
+  let runs = 0
+  const fixture = await open({
+    speech: {
+      parakeet: {
+        run: async () => {
+          runs += 1
+          if (runs === 1) await held.opened
+          return parseParakeetTranscript(TRANSCRIPTS[0])
+        },
+        clock: () => 0,
+      },
+    },
+  })
+  try {
+    const id = createRequest(fixture)
+    const first = voice(fixture, { requestId: id, pcm: clip('hold') })
+    assert.equal(await until(() => runs === 1, 2_000), true)
+
+    const startedAt = Date.now()
+    const second = await voice(fixture, { requestId: id, pcm: clip('hold') })
+    assert.equal(second.status, 503)
+    assert.deepEqual(second.body, { state: 'unavailable' })
+    assert.ok(Date.now() - startedAt < 1_000, 'the second call waited')
+    assert.equal(runs, 1)
+    assert.equal(fixture.store.get(id)?.state, 'pending')
+
+    held.open()
+    assert.equal((await first).status, 200)
+    assert.equal(fixture.store.get(id)?.state, 'held')
+    // The engine is free again once the first call ends.
+    const third = await voice(fixture, { requestId: id, pcm: clip('approve') })
+    assert.equal(third.status, 200)
+    assert.equal(runs, 2)
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('TC18 the backend runs one silent warm-up call at start', async () => {
+  const held = gate()
+  const clips: Uint8Array[] = []
+  const fixture = await open({
+    warmUp: true,
+    speech: {
+      parakeet: {
+        run: async (wav) => {
+          clips.push(wav)
+          await held.opened
+          return { text: '', confidence: 0 }
+        },
+        clock: () => 0,
+      },
+    },
+  })
+  try {
+    // The server is up while the warm-up call still runs: start-up never waits for it.
+    assert.equal((await fetch(`${fixture.base}/api/health`)).status, 200)
+    assert.equal(clips.length, 1)
+    const pcm = clips[0]?.subarray(WAV_HEADER_BYTES) ?? new Uint8Array(0)
+    assert.ok(pcm.byteLength > 0)
+    assert.ok(pcm.every((byte) => byte === 0), 'the warm-up clip is not silent')
+    held.open()
+    // The warm-up sets no heard slot.
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.equal((await pairedLens(fixture)).heard, null)
+  } finally {
+    await fixture.close()
+  }
+
+  // A failed warm-up logs and the backend keeps serving.
+  const failing = await open({ warmUp: true, speech: { parakeet: { run: async () => Promise.reject(new Error('engine missing')) } } })
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.equal((await fetch(`${failing.base}/api/health`)).status, 200)
+  } finally {
+    await failing.close()
+  }
+  // The real backend asks for the warm-up; tests never run the real engine.
+  const main = readFileSync(fileURLToPath(new URL('../src/main.ts', import.meta.url)), 'utf8')
+  assert.match(main, /warmUp: true/)
+})
+
+test('§4 EO a voice call with no token answers 401 before the body is read', async () => {
+  const fixture = await open()
+  let req: ClientRequest | undefined
+  try {
+    const id = createRequest(fixture)
+    const url = new URL(fixture.base)
+    // The client promises a full clip but sends only part of it and waits: the answer must come.
+    const answer = await new Promise<{ status: number; body: Record<string, unknown> }>((resolve, reject) => {
+      req = request(
+        {
+          host: url.hostname,
+          port: url.port,
+          path: `/api/voice?request_id=${id}&terms_hash=${HASH_A}`,
+          method: 'POST',
+          headers: { 'content-type': 'application/octet-stream', 'content-length': MAX_VOICE_BYTES },
+        },
+        (res) => {
+          const chunks: Buffer[] = []
+          res.on('data', (chunk: Buffer) => chunks.push(chunk))
+          res.on('end', () => resolve({ status: res.statusCode ?? 0, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown> }))
+        },
+      )
+      req.on('error', () => {})
+      req.write(new Uint8Array(1_000))
+      setTimeout(() => reject(new Error('no answer before the body ended')), 1_500)
+    })
+    assert.equal(answer.status, 401)
+    assert.deepEqual(answer.body, { state: 'refused', code: 'NOT_PAIRED' })
+    assert.equal(fixture.engines.parakeetRuns, 0)
+    const lines = await logLines(fixture)
+    assert.deepEqual(lines.map((line) => [line.code, line.source]), [['NOT_PAIRED', 'voice']])
+  } finally {
+    req?.destroy()
     await fixture.close()
   }
 })

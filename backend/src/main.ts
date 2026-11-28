@@ -26,6 +26,8 @@ const server = startHttp({
   approvers: config.approverUserIds.map(String),
   ...(intake.cards === undefined ? {} : { cards: intake.cards }),
   speech: { engine: config.speechEngine },
+  // One silent speech call at start, so the first voice command is not a cold start (TC18).
+  warmUp: true,
   port: config.port,
 })
 

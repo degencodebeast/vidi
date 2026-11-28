@@ -12,7 +12,18 @@ export type SpeechResult = Transcript & {
   delay_ms: number
 }
 
-export type SpeechToText = (pcm: Uint8Array) => Promise<SpeechResult>
+/**
+ * The longest one speech-to-text call may run: max(10 s, 2 x the measured cold call). A cold
+ * Parakeet call on the backend laptop measured 2,151 ms (a 2 s clip, offline), so the limit is 10 s.
+ */
+export const SPEECH_LIMIT_MS = 10_000
+
+export type SpeechCallOptions = {
+  /** Aborted at the time limit: the engine stops its work and the call rejects. */
+  signal?: AbortSignal
+}
+
+export type SpeechToText = (pcm: Uint8Array, options?: SpeechCallOptions) => Promise<SpeechResult>
 
 export type VoiceAction = 'approve' | 'hold' | 'none'
 

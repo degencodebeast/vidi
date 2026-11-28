@@ -6,7 +6,7 @@ import { json, rawPath, requestIdOf } from './httpShared.ts'
 import { decisionAnswer, FULL_HASH } from './lensRoutes.ts'
 import { log } from './log.ts'
 import type { Pairing } from './pairing.ts'
-import { matchCommand, type SpeechResult, type SpeechToText } from './speech.ts'
+import { matchCommand, SAMPLE_RATE, SpeechError, type SpeechResult, type SpeechToText } from './speech.ts'
 import type { DecisionStore } from './store.ts'
 
 /** §8: at most 3 seconds of 16 kHz s16le mono PCM. */
@@ -19,7 +19,44 @@ export type VoiceRouteContext = {
   approverName: string
   cards?: CardService
   now: () => Date
-  speech: SpeechToText
+  engine: VoiceEngine
+}
+
+/**
+ * The speech engine as the voice route uses it (TC18): one call at a time, each under a time limit.
+ * A call while another runs rejects at once with `busy`; a call past the limit is aborted, and the
+ * engine stops its own work (the Parakeet process group is killed, the Whisper HTTP call aborted).
+ */
+export type VoiceEngine = { run(pcm: Uint8Array): Promise<SpeechResult> }
+
+export function createVoiceEngine({ speech, limitMs }: { speech: SpeechToText; limitMs: number }): VoiceEngine {
+  let running = false
+  return {
+    async run(pcm) {
+      if (running) throw new SpeechError('speech engine busy')
+      running = true
+      try {
+        return await speech(pcm, { signal: AbortSignal.timeout(limitMs) })
+      } finally {
+        running = false
+      }
+    },
+  }
+}
+
+/** One second of silence: the warm-up clip, so the first real command does not pay the cold start. */
+const WARM_UP_CLIP_BYTES = SAMPLE_RATE * 2
+
+/**
+ * Runs one silent call through the engine and returns at once: start-up never waits for it. A
+ * failure logs one line and nothing else. It takes the engine like any call, so a voice command
+ * during the warm-up answers 503.
+ */
+export function warmUpVoiceEngine(engine: VoiceEngine): void {
+  engine.run(new Uint8Array(WARM_UP_CLIP_BYTES)).then(
+    (result) => log('info', 'voice.warm_up', { delay_ms: result.delay_ms }),
+    (error: unknown) => log('warn', 'voice.warm_up_failed', { message: error instanceof Error ? error.message : 'unknown' }),
+  )
 }
 
 /** The paired caller, as the token check found it. */
@@ -113,10 +150,25 @@ function readClip(req: IncomingMessage, limit: number): Promise<Clip> {
 /**
  * The answer order is §4 EO step 0: the token (`401 NOT_PAIRED`, one refusal line), then the
  * query and the clip (`400 bad_request`, `413 too_long`), then speech-to-text and the command.
- * Nothing reaches the speech engine before these checks pass. A speech or store error answers `503`.
+ * The token is in the headers, so an unpaired call is answered before its body is read (the rest
+ * of the body is drained). Nothing reaches the speech engine before these checks pass. A speech
+ * error, a busy engine, a time-out or a store error answers `503`.
  */
 async function serveVoice(context: VoiceRouteContext, req: IncomingMessage, res: ServerResponse): Promise<void> {
-  const { store, pairing, approvers, approverName, cards, now, speech } = context
+  const { store, pairing, approvers, approverName, cards, now, engine } = context
+  let auth: ReturnType<typeof authenticate>
+  try {
+    auth = authenticate({ req, pairing, approvers })
+    if (!auth.paired) {
+      req.resume()
+      store.recordNotPaired({ at: now(), actor: 'unknown', source: 'voice' })
+      return json(res, 401, { state: 'refused', code: 'NOT_PAIRED' })
+    }
+  } catch (error) {
+    req.resume()
+    log('warn', 'voice.unavailable', { message: error instanceof Error ? error.message : 'unknown' })
+    return json(res, 503, { state: 'unavailable' })
+  }
   let clip: Clip
   try {
     clip = await readClip(req, MAX_VOICE_BYTES)
@@ -124,11 +176,6 @@ async function serveVoice(context: VoiceRouteContext, req: IncomingMessage, res:
     clip = { pcm: new Uint8Array(0), tooLong: false }
   }
   try {
-    const auth = authenticate({ req, pairing, approvers })
-    if (!auth.paired) {
-      store.recordNotPaired({ at: now(), actor: 'unknown', source: 'voice' })
-      return json(res, 401, { state: 'refused', code: 'NOT_PAIRED' })
-    }
     const query = new URL(req.url ?? '/', 'http://localhost').searchParams
     const requestId = requestIdOf(query.get('request_id') ?? '')
     const termsHash = query.get('terms_hash') ?? ''
@@ -137,7 +184,7 @@ async function serveVoice(context: VoiceRouteContext, req: IncomingMessage, res:
     // An empty clip or half a sample is not 16-bit PCM.
     if (clip.pcm.byteLength === 0 || clip.pcm.byteLength % 2 !== 0) return json(res, 400, { state: 'bad_request' })
 
-    const heard = await speech(clip.pcm)
+    const heard = await engine.run(clip.pcm)
     const answer = applyVoiceCommand({
       store,
       ...(cards === undefined ? {} : { cards }),
