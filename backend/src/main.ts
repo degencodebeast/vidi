@@ -49,9 +49,11 @@ const server = startHttp(
   }),
 )
 
-let running = true
+// The stop: it ends the poll loop, and a poll wait (30 s or 5 s) at once.
+const stopping = new AbortController()
 const stop = (): void => {
-  running = false
+  if (stopping.signal.aborted) return
+  stopping.abort()
   stopOutbox()
   server.close()
   decisionStore.close()
@@ -72,7 +74,7 @@ await runPollLoop({
       onOutcome: logOutcome,
     })
   },
-  isRunning: () => running,
+  signal: stopping.signal,
   onFatal: stop,
 })
 log('info', 'backend.stopped')

@@ -1,45 +1,61 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { runPollLoop } from '../src/poll.ts'
 import { TelegramApiError } from '../src/telegram.ts'
 
 type Line = { level: string; event: string; fields: Record<string, unknown> }
 
-const conflict = (): TelegramApiError =>
-  new TelegramApiError({
-    method: 'getUpdates',
-    status: 409,
-    description: 'Conflict: terminated by other getUpdates request; make sure that only one bot instance is running',
-  })
+const apiError = (status: number, description: string): TelegramApiError =>
+  new TelegramApiError({ method: 'getUpdates', status, description })
 
-test('getUpdates 409 logs poll conflict and backs off', async () => {
-  // A fake clock: each wait moves time on, so ten minutes of conflicts run at once.
+const conflict = (): TelegramApiError =>
+  apiError(409, 'Conflict: terminated by other getUpdates request; make sure that only one bot instance is running')
+
+/**
+ * Runs the loop on a fake clock: each wait moves time on at once. The loop stops when the fake
+ * clock passes `forMs`, or on the first fatal error.
+ */
+async function run({ error, forMs }: { error: () => Error; forMs: number }) {
   let clock = 0
   const waits: number[] = []
   const lines: Line[] = []
   let polls = 0
-  let stopped = false
+  let fatal = 0
+  const stopping = new AbortController()
   await runPollLoop({
     pollOnce: async () => {
       polls += 1
-      throw conflict()
+      throw error()
     },
-    isRunning: () => clock < 10 * 60_000,
+    signal: stopping.signal,
     onFatal: () => {
-      stopped = true
+      fatal += 1
+      stopping.abort()
     },
     now: () => clock,
     sleep: async (ms) => {
       waits.push(ms)
       clock += ms
+      if (clock >= forMs) stopping.abort()
     },
     log: (level, event, fields = {}) => lines.push({ level, event, fields }),
   })
+  return { waits, lines, polls, fatal }
+}
 
-  assert.equal(stopped, false, 'a conflict does not stop the backend: the other poller may go away')
+test('getUpdates 409 logs poll conflict and backs off', async () => {
+  const { waits, lines, polls, fatal } = await run({ error: conflict, forMs: 10 * 60_000 })
+
+  assert.equal(fatal, 0, 'a conflict does not stop the backend: the other poller may go away')
   assert.ok(polls >= 2, 'the loop polls again after the back-off')
-  assert.equal(waits.length, polls, 'every conflict waits before the next poll: no tight loop')
-  for (const ms of waits) assert.ok(ms >= 30_000, `a back-off of ${ms} ms is too short`)
+  // Every conflict waits exactly 30 seconds before the next poll: no tight loop, no long gap.
+  assert.equal(waits.length, polls)
+  for (const ms of waits) assert.equal(ms, 30_000)
 
   assert.ok(lines.length >= 1)
   for (const line of lines) {
@@ -47,7 +63,79 @@ test('getUpdates 409 logs poll conflict and backs off', async () => {
     assert.equal(line.event, 'telegram.poll_conflict')
     assert.equal(line.fields.status, 409)
   }
-  // At most one line per minute: ten minutes of conflicts give at most ten lines.
-  assert.ok(lines.length <= 10, `${lines.length} lines in ten minutes`)
-  assert.ok(lines.length < polls, 'not one line per poll')
+  // One line per minute: 20 conflicts in ten minutes give 10 lines.
+  assert.equal(polls, 20)
+  assert.equal(lines.length, 10)
+})
+
+test('a 401, a 403 and a 404 each stop the loop after one poll', async () => {
+  for (const status of [401, 403, 404]) {
+    const { waits, lines, polls, fatal } = await run({ error: () => apiError(status, 'Unauthorized'), forMs: 10 * 60_000 })
+    assert.equal(polls, 1, `${status}: one poll`)
+    assert.equal(fatal, 1, `${status}: the backend stops`)
+    assert.deepEqual(waits, [], `${status}: no wait, no retry`)
+    assert.deepEqual(lines.map((line) => [line.level, line.event, line.fields.status]), [['error', 'telegram.fatal', status]])
+  }
+})
+
+test('a non-Telegram error waits exactly 5_000 ms', async () => {
+  for (const error of [() => new Error('fetch failed'), () => apiError(502, 'Bad Gateway')]) {
+    const { waits, lines, polls, fatal } = await run({ error, forMs: 60_000 })
+    assert.equal(fatal, 0)
+    assert.equal(polls, 12, 'one minute of errors, one poll per 5 seconds')
+    assert.equal(waits.length, polls)
+    for (const ms of waits) assert.equal(ms, 5_000)
+    for (const line of lines) assert.deepEqual([line.level, line.event], ['warn', 'telegram.retry'])
+  }
+})
+
+test('a stop during a poll wait ends the loop and the backend exits 0', async () => {
+  // In process, on real timers: a stop during the 30 second wait ends the loop at once.
+  const stopping = new AbortController()
+  const started = Date.now()
+  setTimeout(() => stopping.abort(), 50)
+  await runPollLoop({ pollOnce: async () => Promise.reject(conflict()), signal: stopping.signal, onFatal: () => stopping.abort(), log: () => {} })
+  assert.ok(Date.now() - started < 2_000, 'the loop did not wait out the back-off')
+
+  // A child process with the shape of main.ts: a listening server, the loop, and a stop on
+  // SIGTERM. Both the 30 second wait (409) and the 5 second wait (a plain error) end with exit 0.
+  const dir = mkdtempSync(join(tmpdir(), 'aoh-stop-'))
+  const poll = fileURLToPath(new URL('../src/poll.ts', import.meta.url))
+  const telegram = fileURLToPath(new URL('../src/telegram.ts', import.meta.url))
+  const script = join(dir, 'stop.ts')
+  writeFileSync(
+    script,
+    `import { createServer } from 'node:http'
+import { runPollLoop } from ${JSON.stringify(poll)}
+import { TelegramApiError } from ${JSON.stringify(telegram)}
+const server = createServer().listen(0, '127.0.0.1')
+const stopping = new AbortController()
+const stop = () => { stopping.abort(); server.close() }
+process.on('SIGTERM', stop)
+const error = process.argv[2] === '409' ? new TelegramApiError({ method: 'getUpdates', status: 409, description: 'Conflict' }) : new Error('fetch failed')
+let polls = 0
+await runPollLoop({
+  pollOnce: async () => {
+    polls += 1
+    if (polls === 1) setTimeout(() => process.kill(process.pid, 'SIGTERM'), 200)
+    throw error
+  },
+  signal: stopping.signal,
+  onFatal: stop,
+  log: () => {},
+})
+console.log('backend.stopped')
+`,
+  )
+  try {
+    for (const kind of ['409', 'plain']) {
+      const begun = Date.now()
+      const child = spawnSync(process.execPath, [script, kind], { encoding: 'utf8', timeout: 20_000 })
+      assert.equal(child.status, 0, `${kind}: exit code ${child.status}, stderr ${child.stderr}`)
+      assert.equal(child.stdout.trim(), 'backend.stopped', kind)
+      assert.ok(Date.now() - begun < 4_000, `${kind}: the stop did not wait out the back-off`)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
