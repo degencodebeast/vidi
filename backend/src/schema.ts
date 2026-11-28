@@ -31,6 +31,8 @@ export const SCHEMA_SQL = `
     teammate_reply TEXT,
     held_by TEXT,
     held_at TEXT,
+    last_decision_state TEXT,
+    last_decision_at TEXT,
     created_at TEXT NOT NULL
   );
 

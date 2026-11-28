@@ -478,6 +478,8 @@ export class DecisionStore {
     if (!columns.has('teammate_reply')) this.#db.exec('ALTER TABLE requests ADD COLUMN teammate_reply TEXT')
     if (!columns.has('held_by')) this.#db.exec('ALTER TABLE requests ADD COLUMN held_by TEXT')
     if (!columns.has('held_at')) this.#db.exec('ALTER TABLE requests ADD COLUMN held_at TEXT')
+    if (!columns.has('last_decision_state')) this.#db.exec('ALTER TABLE requests ADD COLUMN last_decision_state TEXT')
+    if (!columns.has('last_decision_at')) this.#db.exec('ALTER TABLE requests ADD COLUMN last_decision_at TEXT')
     const attemptColumns = new Set(
       (this.#db.prepare('PRAGMA table_info(approve_attempts)').all() as { name: string }[]).map((column) => column.name),
     )
@@ -573,6 +575,19 @@ export class DecisionStore {
       this.#db
         .prepare('UPDATE requests SET held_by = ?, held_at = ? WHERE id = ?')
         .run(options.by ?? 'unknown', at, requestId)
+    }
+
+    // §8 `last_decision`: the newest approval, hold or spend. A hold from pending has no grant
+    // row, so the store keeps the time and state here, in the same transaction as the decision.
+    const decidedState =
+      after.state !== before.state &&
+      (after.state === 'approved' || after.state === 'held' || after.state === 'consumed')
+        ? after.state
+        : null
+    if (decidedState !== null) {
+      this.#db
+        .prepare('UPDATE requests SET last_decision_state = ?, last_decision_at = ? WHERE id = ?')
+        .run(decidedState, at, requestId)
     }
 
     if (options.terms !== undefined && after.version !== before.version) {
@@ -918,9 +933,14 @@ export class DecisionStore {
 
   setTeammateReply({ requestId, reply }: { requestId: number; reply: string | null }): void {
     this.#transaction(() => {
-      const row = this.#db.prepare('SELECT state FROM requests WHERE id = ?').get(requestId) as { state: string } | undefined
+      const row = this.#db
+        .prepare('SELECT state, why_asked FROM requests WHERE id = ?')
+        .get(requestId) as { state: string; why_asked: number } | undefined
       // §12 W4: a consumed or refused record is final; a late reply never edits it.
       if (row === undefined || isFinalState(row.state)) return
+      // §8: teammate_reply belongs only with why_asked true; after a decision or amend clears
+      // the flag, a late reply changes nothing.
+      if (Number(row.why_asked) !== 1) return
       this.#db.prepare('UPDATE requests SET teammate_reply = ? WHERE id = ?').run(reply, requestId)
     })
   }
