@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { CardService } from './card.ts'
-import { handleGrantRequest, hasDotSegment, rawPath } from './grantRoutes.ts'
-import { CORS, json, readBody } from './httpShared.ts'
+import { handleGrantRequest } from './grantRoutes.ts'
+import { CORS, hasUnsafePathSegment, json, rawPath, readBody } from './httpShared.ts'
 import { handleLensRequest, LENS_HOLD_MS } from './lensRoutes.ts'
 import { log } from './log.ts'
 import type { Pairing } from './pairing.ts'
@@ -99,9 +99,9 @@ export function startHttp({
       res.end()
       return
     }
-    // §12 W5: a `.` or `..` segment (also `%2e`) is a bad request before any route matches, so
-    // `/api/requests/1/../../lens` never reaches the lens or the health check.
-    if (hasDotSegment(rawPath(req))) return json(res, 400, { state: 'bad_request' })
+    // §12 W5: a `.` or `..` segment (also `%2e`) or a backslash is a bad request before any route
+    // matches, so `/api/requests/1/../../lens` and `/api/x\\..\\pair` never reach a handler.
+    if (hasUnsafePathSegment(rawPath(req))) return json(res, 400, { state: 'bad_request' })
     if (req.method === 'GET' && url.pathname === '/api/health') return json(res, 200, { ok: true })
     if (handleLensRequest(lens, req, res)) return
     if (handleGrantRequest({ decisionStore: store, req, res })) return

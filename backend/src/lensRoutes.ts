@@ -1,9 +1,8 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { authenticate } from './auth.ts'
-import { rawPath } from './grantRoutes.ts'
 import type { CardService } from './card.ts'
 import { isPathSafeParam } from './contract.ts'
-import { json, readBody } from './httpShared.ts'
+import { json, rawPath, readBody, requestIdOf } from './httpShared.ts'
 import { log } from './log.ts'
 import { buildLensView, nextLensExpiry } from './lensView.ts'
 import type { Pairing } from './pairing.ts'
@@ -60,7 +59,9 @@ export function handleLensRequest(context: LensRoutesContext, req: IncomingMessa
  */
 function serveLens(context: LensRoutesContext, req: IncomingMessage, res: ServerResponse): void {
   const { store, pairing, approvers, now, holdMs } = context
-  const after = new URL(req.url ?? '/', 'http://localhost').searchParams.get('after')
+  // The lens starts with no version and sends `?after=` empty: that is the same as no `after`.
+  const rawAfter = new URL(req.url ?? '/', 'http://localhost').searchParams.get('after')
+  const after = rawAfter === '' ? null : rawAfter
   if (after !== null && !isPathSafeParam('hex', after)) return json(res, 400, { state: 'bad_request' })
 
   let paired: boolean
@@ -147,11 +148,11 @@ async function serveDecision(context: LensRoutesContext, req: IncomingMessage, r
       store.recordNotPaired({ at: now(), actor: 'unknown', source: 'lens' })
       return json(res, 401, { state: 'refused', code: 'NOT_PAIRED' })
     }
-    const requestId = Number(param)
+    const requestId = requestIdOf(param)
     const body = parseDecisionBody(raw)
-    if (!isPathSafeParam('digits', param) || !Number.isSafeInteger(requestId) || body === null) {
-      return json(res, 400, { state: 'bad_request' })
-    }
+    if (requestId === null || body === null) return json(res, 400, { state: 'bad_request' })
+    // S4-34: an all-digit id too long to be a stored request is unknown, like the grant routes.
+    if (requestId === 'unknown') return json(res, 404, { state: 'unknown' })
     const result = store.lensDecision(
       {
         requestId,

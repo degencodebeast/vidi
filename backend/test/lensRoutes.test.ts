@@ -939,3 +939,99 @@ test('§8 an open long poll at shutdown does not crash the process', async () =>
     process.off('uncaughtException', onCrash)
   }
 })
+
+// ---------------------------------------------------------------- review fixes
+
+/** A raw request with any method and an exact target, so the client never normalises the path. */
+function rawRequest(
+  base: string,
+  method: string,
+  path: string,
+  { token = null, body }: { token?: string | null; body?: string } = {},
+): Promise<{ status: number; body: string }> {
+  const url = new URL(base)
+  return new Promise((resolve, reject) => {
+    const headers: Record<string, string | number> = {}
+    if (body !== undefined) {
+      headers['content-type'] = 'application/json'
+      headers['content-length'] = Buffer.byteLength(body)
+    }
+    if (token !== null) headers['x-device-token'] = token
+    const req = request({ host: url.hostname, port: url.port, method, path, headers }, (res) => {
+      const chunks: Buffer[] = []
+      res.on('data', (chunk: Buffer) => chunks.push(chunk))
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }))
+    })
+    req.on('error', reject)
+    req.end(body)
+  })
+}
+
+test('§8 an empty after answers the view at once', async () => {
+  const fixture = await open()
+  try {
+    createRequest(fixture)
+    for (const token of [null, TOKEN]) {
+      const started = Date.now()
+      const answer = await rawRequest(fixture.base, 'GET', '/api/lens?after=', { token })
+      assert.equal(answer.status, 200, String(token))
+      assert.ok(Date.now() - started < 1_000)
+      const view = JSON.parse(answer.body) as LensResponse
+      if (token === null) {
+        assert.deepEqual(Object.keys(view).sort(), ['paired', 'version'])
+        assert.equal(view.paired, false)
+      } else {
+        assert.equal(view.paired, true)
+        if (view.paired) assert.equal(view.queue_count, 1)
+      }
+    }
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('S4-34 a 20-digit id on the decision route answers 404 unknown', async () => {
+  const fixture = await open()
+  try {
+    for (const id of ['12345678901234567890', '9007199254740993', '1234567890123456']) {
+      const answer = await decide(fixture, id, { action: 'hold', terms_hash: HASH_A })
+      assert.equal(answer.status, 404, id)
+      assert.deepEqual(answer.body, { state: 'unknown' }, id)
+    }
+    // Without a token the token check still comes first.
+    const unpaired = await decide(fixture, '12345678901234567890', { action: 'hold', terms_hash: HASH_A }, null)
+    assert.equal(unpaired.status, 401)
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('W5 a backslash dot segment answers 400 on every route', async () => {
+  const fixture = await open()
+  try {
+    const id = createRequest(fixture)
+    const decisionBody = JSON.stringify({ action: 'hold', terms_hash: HASH_A })
+    const cases: [string, string, string | undefined][] = [
+      ['GET', '/api/x\\..\\health', undefined],
+      ['GET', '/api/x\\..\\lens', undefined],
+      ['GET', '/api\\lens', undefined],
+      ['POST', '/api/x\\..\\pair', '{"code":"123456"}'],
+      ['POST', `/api/requests/${id}\\decision`, decisionBody],
+      ['POST', `/api/x\\..\\requests/${id}/decision`, decisionBody],
+      ['GET', `/api/x\\..\\requests/${id}/grant?terms_hash=${HASH_A}`, undefined],
+    ]
+    for (const [method, path, body] of cases) {
+      const answer = await rawRequest(fixture.base, method, path, { token: TOKEN, ...(body === undefined ? {} : { body }) })
+      assert.deepEqual({ method, path, status: answer.status, body: JSON.parse(answer.body) as unknown }, {
+        method,
+        path,
+        status: 400,
+        body: { state: 'bad_request' },
+      })
+    }
+    assert.equal(fixture.store.get(id)?.state, 'pending')
+    assert.deepEqual(await logLines(fixture), [])
+  } finally {
+    await fixture.close()
+  }
+})

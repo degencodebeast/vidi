@@ -2,33 +2,14 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { GrantRecord } from './contract.ts'
 import type { OutcomeState } from './decision.ts'
 import type { DecisionResult, DecisionStore, RequestSnapshot } from './store.ts'
-import { json, readBody } from './httpShared.ts'
+import { hasUnsafePathSegment, json, rawPath, readBody, requestIdOf } from './httpShared.ts'
 
 /** Matched on the raw path, before `new URL` can normalise dot segments away (§12 W5). */
 const ROUTE = /^\/api\/requests\/([^/]*)\/(grant|consume)$/
 const GATE_PREFIX = /^\/api\/requests\//
 const GATE_SUFFIX = /\/(grant|consume)$/
-/** `scheme://authority` of an absolute-form request target (RFC 9112 §3.2.2). */
-const ABSOLUTE_ORIGIN = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/?#]*/
-/** A `.` or `..` segment, plain or percent-encoded, which `new URL` would resolve away. */
-const DOT_SEGMENT = /^(?:\.|%2e){1,2}$/i
-const DIGITS = /^\d+$/
 const HEX = /^[0-9a-f]+$/
 const MAX_CONSUME_BODY = 4_096
-
-/**
- * The raw request path: the origin of an absolute-form target and the query cut off, and no
- * normalising, so a dot segment is still there to refuse.
- */
-export function rawPath(req: IncomingMessage): string {
-  const raw = (req.url ?? '/').replace(ABSOLUTE_ORIGIN, '')
-  const query = raw.indexOf('?')
-  return query === -1 ? raw : raw.slice(0, query)
-}
-
-export function hasDotSegment(path: string): boolean {
-  return path.split('/').some((segment) => DOT_SEGMENT.test(segment))
-}
 
 /** §5 TC21: only the four answers that map to a §9 code write a `grant` refusal line. */
 function grantRefusalCode(
@@ -46,19 +27,6 @@ function grantRefusalCode(
     default:
       return null
   }
-}
-
-/** Every 15-digit number is a safe integer; 16 digits or more could round to another id. */
-const MAX_ID_DIGITS = 15
-
-/**
- * §12 W5: a route id is digits only, else `null` (400). An id of 16 or more digits names no request
- * this store could hold, so it is `'unknown'` (404) before any Number conversion (S5-10).
- */
-function requestIdOf(raw: string): number | 'unknown' | null {
-  if (!DIGITS.test(raw)) return null
-  if (raw.length > MAX_ID_DIGITS) return 'unknown'
-  return Number(raw)
 }
 
 /** The latest grant issued for a hash, the one the runner saw last (§5 answer order step 4). */
@@ -285,7 +253,7 @@ export function handleGrantRequest({
 }): boolean {
   const path = rawPath(req)
   // §12 W5: a dot segment anywhere under /api/ is a bad request, never a normalised match.
-  if (path.startsWith('/api/') && hasDotSegment(path)) {
+  if (path.startsWith('/api/') && hasUnsafePathSegment(path)) {
     json(res, 400, { state: 'bad_request' })
     return true
   }
