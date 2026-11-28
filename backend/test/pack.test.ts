@@ -92,7 +92,7 @@ test('pack script refuses a path inside the repo and makes no folder first', () 
 test('pack script refuses an inside path written through ..', () => {
   const f = fakeRepo()
   try {
-    const r = f.run(join(f.outside, '..', 'repo', 'x.ehpk'))
+    const r = f.run(f.outside + '/../repo/x.ehpk')
     assert.equal(r.status, 2)
     assert.match(r.stderr, /inside the repository/)
     assert.equal(existsSync(join(f.repo, 'x.ehpk')), false)
@@ -104,7 +104,7 @@ test('pack script refuses an inside path written through ..', () => {
 test('pack script refuses a .. after a folder that does not exist yet', () => {
   const f = fakeRepo()
   try {
-    const r = f.run(join(f.outside, 'nope', '..', '..', 'repo', 'newdir', 'x.ehpk'))
+    const r = f.run(f.outside + '/nope/../../repo/newdir/x.ehpk')
     assert.equal(r.status, 2)
     assert.equal(existsSync(join(f.repo, 'newdir')), false)
     assert.equal(existsSync(join(f.outside, 'nope')), false)
