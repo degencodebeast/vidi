@@ -43,7 +43,7 @@ node --test 'backend/test/**/*.test.ts'
 node --test 'app/test/**/*.test.ts'
 ```
 
-Each prints one line per test, then a summary. A good run shows `ℹ fail 0`. The backend run shows 629 tests. The app run shows 136 tests.
+Each prints one line per test, then a summary. A good run shows `ℹ fail 0`. The backend run shows 639 tests. The app run shows 136 tests.
 
 Type checks (run `npm install` here and in `app/` first; no output means no errors):
 
@@ -59,6 +59,8 @@ node --test .claude/skills/verify/helpers/sim.test.mjs .claude/skills/verify/hel
 ```
 
 To pack the lens app into an `.ehpk` file, run `bash scripts/pack.sh <path outside this repository>`. The packed app needs a local backend on localhost:8787.
+
+This repo builds and keeps no .ehpk file. Packing is a manual step: `bash scripts/pack.sh <path outside the repo>`.
 
 ## 3. Check each claim
 
