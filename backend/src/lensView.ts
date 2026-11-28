@@ -14,7 +14,7 @@ import type {
 import { clock } from './copy.ts'
 import { formatAmount, isCurrency, scaleOf, type Currency } from './money.ts'
 import { shownPlain } from './plainText.ts'
-import type { DecisionStore } from './store.ts'
+import { requesterDisplayName, type DecisionStore } from './store.ts'
 
 /**
  * The fields the lens reads from a request. Both the legacy `Store` and `DecisionStore` snapshots
@@ -100,6 +100,7 @@ type CardRow = {
   id: number
   chat_id: number
   requester: string
+  requester_name: string | null
   requester_kind: string
   amount_minor: number
   currency: string
@@ -207,7 +208,7 @@ function toCard(db: DatabaseSync, row: CardRow): LensCard {
     amount_display: formatAmount({ minor: Number(row.amount_minor), currency }),
     payee: shownPlain(row.payee),
     reason: shownPlain(row.reason),
-    requester: shownPlain(row.requester),
+    requester: shownPlain(requesterDisplayName(row)),
     created_at_display: clock(row.created_at),
     state: row.state as (typeof CARD_STATES)[number],
     terms_hash: row.terms_hash,
@@ -229,7 +230,7 @@ function toCard(db: DatabaseSync, row: CardRow): LensCard {
 function listCards(db: DatabaseSync): LensCard[] {
   const rows = db
     .prepare(
-      `SELECT id, chat_id, requester, requester_kind, amount_minor, currency, payee, reason, terms_hash,
+      `SELECT id, chat_id, requester, requester_name, requester_kind, amount_minor, currency, payee, reason, terms_hash,
               state, created_at, why_asked, teammate_reply, last_decision_state
        FROM requests
        WHERE state IN ('pending', 'approving')
