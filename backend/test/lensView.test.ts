@@ -556,6 +556,56 @@ test('§8 why_asked clears at the next decision', () => {
   store.close()
 })
 
+test('§8 why_asked survives a cancel in the approve window', () => {
+  const store = new DecisionStore(':memory:')
+  const id = create(store)
+  approve(store, id, VENDOR_A, at(5))
+  store.why({ requestId: id, approver: true, actor: 'Magic', source: 'lens', now: at(6) })
+  store.setTeammateReply({ requestId: id, reply: 'Renewal is due Friday' })
+
+  const during = buildLensView({ store, paired: true, now: at(6), signals: signals() })
+  assert.equal(during.paired, true)
+  if (!during.paired) return
+  assert.equal(during.cards[0]?.state, 'approving')
+  assert.equal(during.cards[0]?.why_asked, true)
+  assert.equal(during.cards[0]?.teammate_reply, 'Renewal is due Friday')
+
+  store.cancel({
+    requestId: id,
+    termsHash: termsHash(VENDOR_A),
+    paired: true,
+    approver: true,
+    actor: 'Magic',
+    source: 'lens',
+    now: at(6.5),
+  })
+
+  const after = buildLensView({ store, paired: true, now: at(7), signals: signals() })
+  assert.equal(after.paired, true)
+  if (!after.paired) return
+  assert.equal(after.cards[0]?.state, 'pending')
+  assert.equal(after.cards[0]?.why_asked, true)
+  assert.equal(after.cards[0]?.teammate_reply, 'Renewal is due Friday')
+  store.close()
+})
+
+test('§8 a reply after why_asked cleared is not shown', () => {
+  const store = new DecisionStore(':memory:')
+  const id = create(store)
+  store.why({ requestId: id, approver: true, actor: 'Magic', source: 'lens', now: at(2) })
+  approve(store, id, VENDOR_A, at(5))
+  store.setTeammateReply({ requestId: id, reply: 'late reply' })
+
+  const view = buildLensView({ store, paired: true, now: at(6), signals: signals() })
+  assert.equal(view.paired, true)
+  if (!view.paired) return
+  assert.equal(view.cards[0]?.state, 'approving')
+  assert.equal(view.cards[0]?.why_asked, false)
+  assert.ok(!('teammate_reply' in (view.cards[0] ?? {})))
+  assert.equal(store.get(id)?.teammateReply, null)
+  store.close()
+})
+
 test('§8 last_decision shows a hold from pending', () => {
   const store = new DecisionStore(':memory:')
   const id = create(store)

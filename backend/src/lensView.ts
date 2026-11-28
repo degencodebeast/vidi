@@ -220,7 +220,7 @@ function toCard(db: DatabaseSync, row: CardRow): LensCard {
       : { payee_last_amount_display: badges.payee_last_amount_display }),
     cap_share_pct: badges.cap_share_pct,
     why_asked: row.why_asked === 1,
-    ...(row.teammate_reply === null ? {} : { teammate_reply: row.teammate_reply }),
+    ...(row.why_asked === 1 && row.teammate_reply !== null ? { teammate_reply: row.teammate_reply } : {}),
     ...(voided === undefined ? {} : { voided }),
   }
 }

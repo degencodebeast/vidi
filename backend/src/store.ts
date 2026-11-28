@@ -841,9 +841,14 @@ export class DecisionStore {
 
   setTeammateReply({ requestId, reply }: { requestId: number; reply: string | null }): void {
     this.#transaction(() => {
-      const row = this.#db.prepare('SELECT state FROM requests WHERE id = ?').get(requestId) as { state: string } | undefined
+      const row = this.#db
+        .prepare('SELECT state, why_asked FROM requests WHERE id = ?')
+        .get(requestId) as { state: string; why_asked: number } | undefined
       // §12 W4: a consumed or refused record is final; a late reply never edits it.
       if (row === undefined || isFinalState(row.state)) return
+      // §8: teammate_reply belongs only with why_asked true; after a decision or amend clears
+      // the flag, a late reply changes nothing.
+      if (Number(row.why_asked) !== 1) return
       this.#db.prepare('UPDATE requests SET teammate_reply = ? WHERE id = ?').run(reply, requestId)
     })
   }

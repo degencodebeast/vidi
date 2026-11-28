@@ -262,7 +262,7 @@ function cancelRow(gate: Gate): { gate: Gate; outcome: Outcome } {
     return { gate, outcome: { status: 200, state: gate.state, code: null, applied: false } }
   }
   return {
-    gate: { ...gate, state: 'pending', liveAttempt: null, whyAsked: false },
+    gate: { ...gate, state: 'pending', liveAttempt: null },
     outcome: { status: 200, state: 'pending', code: null, applied: true },
   }
 }
@@ -355,7 +355,7 @@ function timerRow(gate: Gate, event: TimerEvent): { gate: Gate; outcome: Outcome
     voidedAt: null,
   }
   return {
-    gate: { ...gate, state: 'approved', liveAttempt: null, grants: [...gate.grants, grant], whyAsked: false },
+    gate: { ...gate, state: 'approved', liveAttempt: null, grants: [...gate.grants, grant] },
     outcome: { status: 200, state: 'approved', code: null, applied: true, grantId: event.grantId },
   }
 }
