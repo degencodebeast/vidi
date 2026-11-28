@@ -8,6 +8,7 @@ import { renderCard, TEST_DATA_LINE } from '../src/card.ts'
 import { loadConfig } from '../src/config.ts'
 import type { RefusalRecord } from '../src/contract.ts'
 import { startHttp } from '../src/http.ts'
+import { buildLensView } from '../src/lensView.ts'
 import { createIntake } from '../src/intake.ts'
 import { DecisionStore } from '../src/store.ts'
 import { termsHash, type Terms } from '../src/terms.ts'
@@ -340,5 +341,35 @@ test('S4-19 the card shows "Asked again after your hold."', async () => {
   await deliver(say(TG_TEAMMATE, '/request 7,800 USDC to Test Vendor A: Q4 hosting', 20))
   const fresh = renderCard({ request: store.get(2)!, grants: store.grants(2), versions: store.versions(2) })
   assert.ok(!fresh.includes(LINE))
+  store.close()
+})
+
+// ---------------------------------------------------------------- S4-19 lens card (§8)
+
+function lensCards(store: DecisionStore, now: Date) {
+  const view = buildLensView({ store, paired: true, now })
+  assert.equal(view.paired, true)
+  return view.paired ? view.cards : []
+}
+
+test('S4-19 the lens card carries asked_again_after_hold', () => {
+  const store = new DecisionStore(':memory:')
+  const id = create(store)
+  // A plain pending card has no such field.
+  assert.equal('asked_again_after_hold' in (lensCards(store, T1)[0] ?? {}), false)
+
+  grant(store, id, 1, GRANT_1, T1)
+  hold(store, id, 1, T2)
+  amend(store, id, TERMS, T3)
+  const reopened = lensCards(store, T4)
+  assert.equal(reopened.length, 1)
+  assert.equal(reopened[0]?.asked_again_after_hold, true)
+
+  // The next decision ends it: approve, then an amend voids it, and the field is gone.
+  grant(store, id, 2, GRANT_2, T4)
+  amend(store, id, OTHER, T5)
+  const voided = lensCards(store, T6)[0]
+  assert.notEqual(voided?.voided, undefined)
+  assert.equal('asked_again_after_hold' in (voided ?? {}), false)
   store.close()
 })
