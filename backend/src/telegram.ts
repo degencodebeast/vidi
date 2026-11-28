@@ -1,11 +1,25 @@
 import { log } from './log.ts'
 
 /** The only Telegram calls the backend makes. Tests swap in a fake with the same shape. */
+export type InlineKeyboardButton = { text: string; callback_data: string }
+
 export type TelegramPort = {
-  sendMessage(input: { chatId: number; text: string; replyToMessageId?: number }): Promise<{ messageId: number }>
+  sendMessage(input: {
+    chatId: number
+    text: string
+    replyToMessageId?: number
+    buttons?: InlineKeyboardButton[][]
+  }): Promise<{ messageId: number }>
+  editMessageText(input: {
+    chatId: number
+    messageId: number
+    text: string
+    buttons?: InlineKeyboardButton[][]
+  }): Promise<void>
+  answerCallbackQuery(input: { callbackQueryId: string; text?: string }): Promise<void>
 }
 
-export type TgUser = { id: number; is_bot: boolean; first_name: string; last_name?: string }
+export type TgUser = { id: number; is_bot: boolean; first_name: string; last_name?: string; username?: string }
 export type TgMessage = {
   message_id: number
   date: number
@@ -13,8 +27,22 @@ export type TgMessage = {
   from?: TgUser
   text?: string
   migrate_to_chat_id?: number
+  reply_to_message?: TgMessage
+  /** Telegram includes a replied message's inline keyboard, so a reply can name the card it answers. */
+  reply_markup?: { inline_keyboard?: InlineKeyboardButton[][] }
 }
-export type TgUpdate = { update_id: number; message?: TgMessage; edited_message?: TgMessage }
+export type TgCallbackQuery = {
+  id: string
+  from: TgUser
+  message?: TgMessage
+  data?: string
+}
+export type TgUpdate = {
+  update_id: number
+  message?: TgMessage
+  edited_message?: TgMessage
+  callback_query?: TgCallbackQuery
+}
 
 /** Bot API `ResponseParameters`: a 429 carries `retry_after` in seconds. */
 export type TgResponseParameters = { retry_after?: number; migrate_to_chat_id?: number }
@@ -49,6 +77,10 @@ function isObject(v: unknown): v is Record<string, unknown> {
 
 function isUpdate(v: unknown): v is TgUpdate {
   return isObject(v) && typeof v.update_id === 'number'
+}
+
+function inlineKeyboard(buttons: InlineKeyboardButton[][] | undefined): { reply_markup: unknown } {
+  return { reply_markup: { inline_keyboard: buttons ?? [] } }
 }
 
 /** Bot API client. The token appears only in the request URL and never in errors or logs. */
@@ -86,23 +118,64 @@ export class TelegramClient implements TelegramPort {
     return payload.result
   }
 
-  async sendMessage({ chatId, text, replyToMessageId }: { chatId: number; text: string; replyToMessageId?: number }): Promise<{ messageId: number }> {
+  async sendMessage({
+    chatId,
+    text,
+    replyToMessageId,
+    buttons,
+  }: {
+    chatId: number
+    text: string
+    replyToMessageId?: number
+    buttons?: InlineKeyboardButton[][]
+  }): Promise<{ messageId: number }> {
     const result = await this.#call('sendMessage', {
       chat_id: chatId,
       text,
       link_preview_options: { is_disabled: true },
       ...(replyToMessageId === undefined ? {} : { reply_parameters: { message_id: replyToMessageId, allow_sending_without_reply: true } }),
+      ...(buttons === undefined ? {} : inlineKeyboard(buttons)),
     })
     if (!isObject(result) || typeof result.message_id !== 'number') throw new Error('sendMessage returned no message_id')
     log('info', 'telegram.sent', { chat_id: chatId, message_id: result.message_id })
     return { messageId: result.message_id }
   }
 
+  /** Edits the bot's card in place (§11 card states). An empty keyboard removes the buttons. */
+  async editMessageText({
+    chatId,
+    messageId,
+    text,
+    buttons,
+  }: {
+    chatId: number
+    messageId: number
+    text: string
+    buttons?: InlineKeyboardButton[][]
+  }): Promise<void> {
+    await this.#call('editMessageText', {
+      chat_id: chatId,
+      message_id: messageId,
+      text,
+      link_preview_options: { is_disabled: true },
+      ...inlineKeyboard(buttons),
+    })
+    log('info', 'telegram.edited', { chat_id: chatId, message_id: messageId })
+  }
+
+  /** Stops the callback spinner. The text is optional and shows only to the tapper. */
+  async answerCallbackQuery({ callbackQueryId, text }: { callbackQueryId: string; text?: string }): Promise<void> {
+    await this.#call('answerCallbackQuery', {
+      callback_query_id: callbackQueryId,
+      ...(text === undefined ? {} : { text }),
+    })
+  }
+
   async getUpdates({ offset, timeoutSeconds }: { offset: number | undefined; timeoutSeconds: number }): Promise<TgUpdate[]> {
     const result = await this.#call('getUpdates', {
       ...(offset === undefined ? {} : { offset }),
       timeout: timeoutSeconds,
-      allowed_updates: ['message', 'edited_message'],
+      allowed_updates: ['message', 'edited_message', 'callback_query'],
     })
     return Array.isArray(result) ? result.filter(isUpdate) : []
   }

@@ -1,8 +1,10 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { log } from './log.ts'
-import { lensVersion, lensView } from './lensView.ts'
+import { lensVersion, lensView, type LensPendingRequest } from './lensView.ts'
 import type { Pairing } from './pairing.ts'
-import type { Store } from './store.ts'
+
+/** The lens needs only the pending queue; the legacy `Store` and `DecisionStore` both provide it. */
+type LensStore = { pending(): readonly LensPendingRequest[] }
 
 const CORS = {
   'access-control-allow-origin': '*',
@@ -28,7 +30,7 @@ function json(res: ServerResponse, status: number, body: unknown): void {
  * on this request: the answer comes at once when the view differs from `after`, else after a change
  * or after HOLD_MS.
  */
-function serveLens({ store, req, res, after }: { store: Store; req: IncomingMessage; res: ServerResponse; after: string | null }): void {
+function serveLens({ store, req, res, after }: { store: LensStore; req: IncomingMessage; res: ServerResponse; after: string | null }): void {
   const current = () => {
     const view = lensView({ pending: store.pending(), now: new Date() })
     return { ...view, version: lensVersion(view) }
@@ -92,7 +94,7 @@ function servePair({ pairing, req, res }: { pairing: Pairing; req: IncomingMessa
     .catch(() => json(res, 401, { state: 'refused', code: 'BAD_PAIR_CODE' }))
 }
 
-export function startHttp({ store, pairing, port }: { store: Store; pairing?: Pairing; port: number }): Server {
+export function startHttp({ store, pairing, port }: { store: LensStore; pairing?: Pairing; port: number }): Server {
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost')
     if (req.method === 'OPTIONS') {

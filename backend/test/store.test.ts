@@ -902,7 +902,7 @@ test('§9 no refusals.log line for a refusal whose commit failed', () => {
 
 // ---------------------------------------------------------------- ADV-4 W4
 
-test('W4 setTeammateReply and setCardMessageId do not edit a final record', () => {
+test('W4 setTeammateReply does not edit a final record and setCardMessageId only links the card', () => {
   const { store } = openStore()
   const terms = USDC(7_800_000_000)
   const hash = termsHash(terms)
@@ -924,11 +924,12 @@ test('W4 setTeammateReply and setCardMessageId do not edit a final record', () =
   const snapshot = store.get(id)
   assert.equal(snapshot?.state, 'consumed')
   assert.equal(snapshot?.teammateReply, null)
-  assert.equal(snapshot?.cardMessageId, null)
+  // Card housekeeping: a card sent after the record is final is linked, so a reply to it resolves.
+  assert.equal(snapshot?.cardMessageId, 999)
   store.close()
 })
 
-test('W4 setTeammateReply and setCardMessageId do not edit a refused record', () => {
+test('W4 setTeammateReply does not edit a refused record and setCardMessageId only links the card', () => {
   const { store } = openStore()
   const terms = USDC(7_800_000_000)
   const stored = create(store, terms).requestId
@@ -949,6 +950,7 @@ test('W4 setTeammateReply and setCardMessageId do not edit a refused record', ()
   const snapshot = store.get(stored)
   assert.equal(snapshot?.state, 'refused')
   assert.equal(snapshot?.teammateReply, null)
-  assert.equal(snapshot?.cardMessageId, null)
+  // Card housekeeping: a card sent after the record is final is linked, so a reply to it resolves.
+  assert.equal(snapshot?.cardMessageId, 999)
   store.close()
 })

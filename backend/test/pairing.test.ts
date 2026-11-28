@@ -86,6 +86,8 @@ function fakeTelegram() {
       sent.push(input)
       return { messageId: 1000 + sent.length }
     },
+    async editMessageText() {},
+    async answerCallbackQuery() {},
   }
   return { port, sent }
 }
@@ -488,7 +490,7 @@ test('§9 NOT_PAIRED: a missing or unknown device token is not a paired device',
 
 test('§8 pairing: the Telegram intake routes a private /pair through the pairing service', async () => {
   const { pairing, store } = openPairing()
-  const requests = new Store(':memory:')
+  const requests = new DecisionStore(':memory:')
   const tg = fakeTelegram()
   const intake = createIntake({ config, store: requests, telegram: tg.port, startedAt: T0, pairing })
   const update: TgUpdate = { update_id: 1, message: privateMessage('/pair') }
