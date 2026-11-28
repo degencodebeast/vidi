@@ -1,5 +1,5 @@
 import type { RefusalCode } from './contract.ts'
-import type { CardService, Enqueue } from './card.ts'
+import { auditLine, displayName, type CardService, type Enqueue } from './card.ts'
 import type { Config } from './config.ts'
 import { formatAmount, parseAmount } from './money.ts'
 import { plainOneLine } from './plainText.ts'
@@ -121,6 +121,7 @@ export function createAmendService({
       if (source === 'command') replyToMessage(message, amendText.unchanged(requestId), enqueue)
       return { kind: 'amend', source, result: 'unchanged' }
     }
+    const liveGrants = new Set(store.grants(requestId).filter((row) => row.voided_at === null).map((row) => row.grant_id))
     const result = store.amend({
       requestId,
       terms: next,
@@ -131,6 +132,17 @@ export function createAmendService({
       now: new Date((message.edit_date ?? message.date) * 1000),
     })
     if (result.code === null || (result.code === 'OVER_CAP' && result.applied)) {
+      // §11: one VOIDED line for each approval this amend voided, before the card edit and any refusal.
+      for (const grant of store.grants(requestId)) {
+        if (!liveGrants.has(grant.grant_id) || grant.voided_at === null) continue
+        cards.reply(
+          {
+            requestId,
+            text: auditLine({ state: 'VOIDED', name: displayName(from), at: grant.voided_at, termsHash: grant.terms_hash, grantId: grant.grant_id }),
+          },
+          enqueue,
+        )
+      }
       // The new terms (or the refusal of them) are on the card and in the thread.
       cards.refresh(requestId, enqueue)
       if (result.code !== null) {

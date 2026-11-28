@@ -303,7 +303,10 @@ export type CardService = {
    * `postWhy` (S4-30). A refusal queues nothing here: the lens shows the refusal itself.
    */
   afterLensDecision(input: { action: 'approve' | 'hold' | 'why' | 'cancel'; result: DecisionResult }, enqueue: Enqueue): void
-  /** A committed consume, queued in the consume's own transaction: the SPENT audit line (§11, S4-14). */
+  /**
+   * A committed consume, queued in the consume's own transaction: the SPENT audit line (§11, S4-14)
+   * and the card edit to its spent state (§5a S5a-01). A refused consume queues nothing.
+   */
   afterConsume(result: DecisionResult, enqueue: Enqueue): void
   /** The outbox listener: keeps a sent card's message id and catches the card up if it changed. */
   cardSent: OutboxSentListener
@@ -325,7 +328,7 @@ export function auditLine({
   grantId,
   receiptRef,
 }: {
-  state: 'APPROVED' | 'SPENT'
+  state: 'APPROVED' | 'SPENT' | 'VOIDED'
   name: string
   at: string
   termsHash: string
@@ -689,6 +692,8 @@ export function createCardService({
         ...(grant.receipt_ref === null ? {} : { receiptRef: grant.receipt_ref }),
       }),
     })
+    // Design pack "Spent once": the latest card copy shows `[APPROVED, SPENT]` and drops its keyboard.
+    editCard(request, enqueue)
   }
 
   return { postCard, refresh, reply, postWhy, repliedCardRequestId, handleHoldCommand, handleCallback, afterLensDecision, afterConsume, cardSent }
