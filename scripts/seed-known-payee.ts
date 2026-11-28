@@ -1,9 +1,6 @@
-import { mkdirSync } from 'node:fs'
-import { dirname } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
 import { formatAmount } from '../backend/src/money.ts'
-import { createSchema } from '../backend/src/schema.ts'
 import { SEED_TEST_LABEL, seedKnownPayee } from '../backend/src/seedKnownPayee.ts'
+import { DecisionStore } from '../backend/src/store.ts'
 
 const USAGE = 'usage: node scripts/seed-known-payee.ts [db-path] [group-chat-id]\n'
 
@@ -14,18 +11,14 @@ if (!chatIdText || !/^-?\d+$/.test(chatIdText)) {
   process.exit(2)
 }
 
-if (dbPath !== ':memory:') mkdirSync(dirname(dbPath), { recursive: true })
-const db = new DatabaseSync(dbPath)
-createSchema(db)
+const store = new DecisionStore(dbPath)
 
 const payee = 'Test Vendor A'
 const amountMinor = 2_400_000_000
-const result = seedKnownPayee(db, { chatId: Number(chatIdText), payee, amountMinor, currency: 'USDC', nextRequestId: 12 })
-const row = db.prepare('SELECT amount_minor, currency FROM requests WHERE id = ?').get(result.requestId) as {
-  amount_minor: number
-  currency: 'USD' | 'USDC'
-}
-const amountDisplay = formatAmount({ minor: row.amount_minor, currency: row.currency })
+const result = seedKnownPayee(store, { chatId: Number(chatIdText), payee, amountMinor, currency: 'USDC', nextRequestId: 12 })
+const row = store.get(result.requestId)
+if (row === null) throw new Error('the seeded request is missing')
+const amountDisplay = formatAmount({ minor: row.amountMinor, currency: row.currency })
 
 process.stdout.write(
   `${JSON.stringify({
@@ -37,4 +30,4 @@ process.stdout.write(
     next_request_id: 12,
   })}\n`,
 )
-db.close()
+store.close()

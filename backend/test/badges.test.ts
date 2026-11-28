@@ -1,10 +1,14 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { capSharePct, trustBadges } from '../src/badges.ts'
 import { CURRENCY_CAPS_MINOR, type Currency } from '../src/contract.ts'
 import { createSchema } from '../src/schema.ts'
+import { DecisionStore } from '../src/store.ts'
 import { SEED_REQUESTER, SEED_TEST_LABEL, seedKnownPayee } from '../src/seedKnownPayee.ts'
 import { termsHash } from '../src/terms.ts'
 
@@ -27,6 +31,39 @@ function newDb(): DatabaseSync {
   const db = new DatabaseSync(':memory:')
   createSchema(db)
   return db
+}
+
+/** A real store on a temp file, plus a second read handle for the badge query and row checks. */
+function seedFixture(): { store: DecisionStore; reader: DatabaseSync; close: () => void } {
+  const dir = mkdtempSync(join(tmpdir(), 'aoh-seed-'))
+  const path = join(dir, 'db.sqlite')
+  const store = new DecisionStore(path)
+  const reader = new DatabaseSync(path)
+  return {
+    store,
+    reader,
+    close: () => {
+      reader.close()
+      store.close()
+      rmSync(dir, { recursive: true, force: true })
+    },
+  }
+}
+
+/** A live request through the store, as intake would create it. */
+function liveRequest(store: DecisionStore, input: { chatId?: number; payee?: string; amountMinor?: number; requestId?: number }): number {
+  const result = store.create({
+    chatId: input.chatId ?? CHAT,
+    requester: 'Test requester',
+    requesterKind: 'human',
+    terms: { amountMinor: input.amountMinor ?? 7_800_000_000, currency: 'USDC', payee: input.payee ?? 'Test Vendor A', reason: 'Q4 hosting' },
+    now: new Date(AT),
+    valid: true,
+    actor: 'Test requester',
+    source: 'telegram',
+    ...(input.requestId === undefined ? {} : { requestId: input.requestId }),
+  })
+  return result.requestId
 }
 
 /** Inserts one canonical request row (and its version and, when it reached approval, its grant). */
@@ -186,38 +223,59 @@ test('§1 per-request cap: cap_share_pct uses the USDC and USD per-request caps,
 })
 
 test('§10 seed: labelled history makes the next request #12 a known payee with the last amount', () => {
-  const db = newDb()
+  const { store, reader, close } = seedFixture()
   const input = { chatId: CHAT, payee: 'Test Vendor A', amountMinor: 2_400_000_000, currency: 'USDC' as const, nextRequestId: 12, now: new Date(AT) }
-  const first = seedKnownPayee(db, input)
+  const first = seedKnownPayee(store, input)
   assert.equal(first.created, true)
   assert.ok(first.requestId < 12, 'seeded history sits before #12')
   assert.equal(first.labelled, SEED_TEST_LABEL)
   assert.match(SEED_TEST_LABEL, /test data/i)
   assert.match(SEED_TEST_LABEL, /No real payments/i)
 
-  const seeded = db
-    .prepare('SELECT requester, reason, request_key, state, amount_minor, currency FROM requests WHERE id = ?')
-    .get(first.requestId) as { requester: string; reason: string; request_key: string; state: string; amount_minor: number; currency: string }
+  const seeded = store.get(first.requestId)
+  assert.ok(seeded)
   assert.equal(seeded.requester, SEED_REQUESTER)
   assert.match(seeded.reason, /test data/i)
   assert.match(seeded.reason, /No real payments/i)
-  assert.match(seeded.request_key, /^seed-test-data:/)
+  assert.match(seeded.requestKey ?? '', /^seed-test-data:/)
   assert.equal(seeded.state, 'consumed')
-  assert.equal(seeded.amount_minor, 2_400_000_000)
+  assert.equal(seeded.amountMinor, 2_400_000_000)
   assert.equal(seeded.currency, 'USDC')
 
-  const subject = addRequest(db, { payee: 'Test Vendor A', amountMinor: 7_800_000_000 })
-  assert.equal(subject, 12)
-  const badges = badgesFor(db, subject)
+  const subject = liveRequest(store, {})
+  assert.equal(subject, 12, 'the next live request is #12')
+  const badges = badgesFor(reader, subject)
   assert.equal(badges.payee_status, 'known')
   assert.equal(badges.payee_last_amount_display, '2,400 USDC')
   assert.equal(badges.cap_share_pct, 78)
 
-  const again = seedKnownPayee(db, input)
+  const again = seedKnownPayee(store, input)
   assert.deepEqual(again, { requestId: first.requestId, created: false, requestKey: first.requestKey, labelled: SEED_TEST_LABEL })
-  const count = db.prepare('SELECT COUNT(*) AS n FROM requests').get() as { n: number }
+  const count = reader.prepare('SELECT COUNT(*) AS n FROM requests').get() as { n: number }
   assert.equal(Number(count.n), 2)
-  db.close()
+  close()
+})
+
+test('§12 W1 seed: the seeded request reaches consumed through the module, so consume set the grant row', () => {
+  const { store, close } = seedFixture()
+  const result = seedKnownPayee(store, { chatId: CHAT, payee: 'Test Vendor A', amountMinor: 2_400_000_000, currency: 'USDC', nextRequestId: 12, now: new Date(AT) })
+  const grants = store.grants(result.requestId)
+  assert.equal(grants.length, 1)
+  assert.equal(grants[0]?.consumed_at, AT)
+  assert.equal(grants[0]?.receipt_ref, SEED_REQUESTER)
+  assert.equal(store.versions(result.requestId).length, 1)
+  close()
+})
+
+test('§10 seed: ids 1 to 11 all taken fails loudly instead of pushing the next live request to #13', () => {
+  const { store, close } = seedFixture()
+  for (let id = 1; id <= 11; id += 1) liveRequest(store, { requestId: id, payee: `Vendor ${id}` })
+  assert.throws(
+    () => seedKnownPayee(store, { chatId: CHAT, payee: 'Test Vendor A', amountMinor: 2_400_000_000, currency: 'USDC', nextRequestId: 12, now: new Date(AT) }),
+    /no free id/i,
+  )
+  assert.equal(liveRequest(store, {}), 12, 'a failed seed leaves #12 for the next live request')
+  close()
 })
 
 test('§10 payee_status: an approved request amended to a new payee reports the new payee as new and the old one as known', () => {
@@ -250,29 +308,30 @@ test('§10 payee_last_amount_display: an approved amount stays the approved amou
 })
 
 test('§10 seed: two distinct groups seed independently and both see a known payee', () => {
-  const db = newDb()
+  const { store, reader, close } = seedFixture()
   const common = { payee: 'Test Vendor A', amountMinor: 2_400_000_000, currency: 'USDC' as const, nextRequestId: 12, now: new Date(AT) }
 
-  const groupA = seedKnownPayee(db, { ...common, chatId: -100 })
+  const groupA = seedKnownPayee(store, { ...common, chatId: -100 })
   assert.equal(groupA.created, true)
   assert.ok(groupA.requestId < 12)
 
-  const groupB = seedKnownPayee(db, { ...common, chatId: -200 })
+  const groupB = seedKnownPayee(store, { ...common, chatId: -200 })
   assert.equal(groupB.created, true, 'a second group is not treated as an already-seeded request')
   assert.ok(groupB.requestId < 12)
   assert.notEqual(groupB.requestId, groupA.requestId)
   assert.notEqual(groupB.requestKey, groupA.requestKey)
 
-  const subjectB = addRequest(db, { id: 12, chatId: -200, payee: 'Test Vendor A', amountMinor: 7_800_000_000 })
-  const badgesB = badgesFor(db, subjectB)
+  const subjectB = liveRequest(store, { chatId: -200 })
+  assert.equal(subjectB, 12)
+  const badgesB = badgesFor(reader, subjectB)
   assert.equal(badgesB.payee_status, 'known')
   assert.equal(badgesB.payee_last_amount_display, '2,400 USDC')
 
-  const subjectA = addRequest(db, { id: 13, chatId: -100, payee: 'Test Vendor A', amountMinor: 7_800_000_000 })
-  assert.equal(badgesFor(db, subjectA).payee_status, 'known')
+  const subjectA = liveRequest(store, { chatId: -100 })
+  assert.equal(badgesFor(reader, subjectA).payee_status, 'known')
 
-  const againB = seedKnownPayee(db, { ...common, chatId: -200 })
+  const againB = seedKnownPayee(store, { ...common, chatId: -200 })
   assert.equal(againB.created, false)
   assert.equal(againB.requestId, groupB.requestId)
-  db.close()
+  close()
 })
