@@ -70,6 +70,8 @@ export function renderCard({
   // §7: payee and reason show as one line of plain text; a refused stored character shows as "?".
   const payee = shownPlain(request.payee)
   const reason = shownPlain(request.reason)
+  // Display names are never refused at intake; they show as plain text the same way.
+  const requesterName = shownPlain(request.requesterName)
 
   switch (kind) {
     case 'pending': {
@@ -77,13 +79,13 @@ export function renderCard({
       if (voided !== null) return voided
       const changes = changedFields({ request, versions })
       if (changes.length > 0) {
-        return `[PENDING, CHANGED] #${id} | ${amount} -> ${payee} | ${reason} | from ${request.requesterName} ${clock(request.createdAt)} | terms #${terms} (was ${changes.join('; ')})\n${TEST_DATA_LINE}`
+        return `[PENDING, CHANGED] #${id} | ${amount} -> ${payee} | ${reason} | from ${requesterName} ${clock(request.createdAt)} | terms #${terms} (was ${changes.join('; ')})\n${TEST_DATA_LINE}`
       }
-      return `[PENDING] #${id} | ${amount} -> ${payee} | ${reason} | from ${request.requesterName} ${clock(request.createdAt)} | terms #${terms}\n${TEST_DATA_LINE}`
+      return `[PENDING] #${id} | ${amount} -> ${payee} | ${reason} | from ${requesterName} ${clock(request.createdAt)} | terms #${terms}\n${TEST_DATA_LINE}`
     }
     case 'approved': {
       const grant = activeGrant(request, grants)
-      return `[APPROVED] #${id} | ${amount} -> ${payee} | by ${grant?.decided_by ?? request.requesterName} ${clock(grant?.decided_at ?? request.createdAt)} | terms #${terms}`
+      return `[APPROVED] #${id} | ${amount} -> ${payee} | by ${shownPlain(grant?.decided_by ?? request.requesterName)} ${clock(grant?.decided_at ?? request.createdAt)} | terms #${terms}`
     }
     case 'consumed': {
       const grant = grants.findLast(
@@ -96,7 +98,7 @@ export function renderCard({
       // refresh (for example a stale button) cannot rewrite them as "the approver" and the clock.
       const heldBy = request.heldBy ?? override.heldBy ?? 'the approver'
       const heldAt = request.heldAt ?? override.now?.toISOString() ?? request.createdAt
-      return `[HELD] #${id} | ${amount} -> ${payee} | by ${heldBy} ${clock(heldAt)}`
+      return `[HELD] #${id} | ${amount} -> ${payee} | by ${shownPlain(heldBy)} ${clock(heldAt)}`
     }
     case 'held_before_spend': {
       const grant = revokedGrant(request, grants)

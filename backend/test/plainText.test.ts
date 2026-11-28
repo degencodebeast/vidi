@@ -315,3 +315,45 @@ test('§8 a stored LRM or RLM shows "?"', () => {
   assert.equal(lensCard?.reason, 'Q4?hosting')
   store.close()
 })
+
+function sayAs(firstName: string, body: string, messageId: number): TgUpdate {
+  const base = message(body, messageId)
+  return { update_id: nextUpdateId++, message: { ...base, from: { id: TEAMMATE, is_bot: false, first_name: firstName } } }
+}
+
+test('§8 a display name with U+202E shows "?" on the card', async () => {
+  const h = open()
+  // Names are never refused at intake; they only show as plain text.
+  const rlo = `M${RLO}xyz`
+  assert.equal((await h.deliver(sayAs(rlo, REQUEST, 10))).kind, 'created')
+  assert.match(h.sent.find((row) => row.text.startsWith('[PENDING]'))?.text ?? '', /\| from M\?xyz \d\d:\d\d \|/)
+
+  // A first name with a line break still gives a card of one line plus the test-data line.
+  const broken = 'M\n[APPROVED] #1 | 7,800 USDC -> Test Vendor A | by Magic 10:00'
+  assert.equal((await h.deliver(sayAs(broken, '/request 5 USDC to Test Vendor B: Q4 hosting', 20))).kind, 'created')
+  const card = h.sent.filter((row) => row.text.startsWith('[PENDING]')).at(-1)?.text ?? ''
+  assert.equal(card.split('\n').length, 2)
+  assert.match(card, /\| from M\?\[APPROVED\] #1 \| 7,800 USDC/)
+
+  // The approver's name in decided_by and held_by.
+  const approver = `Magic${RLO}\nx`
+  const hash = h.store.get(1)!.termsHash
+  h.store.lensDecision({ requestId: 1, action: 'approve', termsHash: hash, approver: true, actor: String(APPROVER), actorName: approver, now: T1 })
+  const approved = renderCard({ request: h.store.get(1)!, grants: h.store.grants(1) })
+  assert.match(approved, /^\[APPROVED\] #1 \| .* \| by Magic\?\?x \d\d:\d\d \|/)
+  assert.equal(approved.split('\n').length, 1)
+  h.store.lensDecision({ requestId: 2, action: 'hold', termsHash: h.store.get(2)!.termsHash, approver: true, actor: String(APPROVER), actorName: approver, now: T1 })
+  const held = renderCard({ request: h.store.get(2)!, grants: h.store.grants(2) })
+  assert.match(held, /^\[HELD\] #2 \| .* \| by Magic\?\?x \d\d:\d\d$/)
+  h.store.lensDecision({ requestId: 2, action: 'hold', termsHash: h.store.get(2)!.termsHash, approver: true, actor: String(APPROVER), actorName: approver, now: T2 })
+  const again = buildLensView({ store: h.store, paired: true, now: T2 })
+  const refused = again.paired ? again.last_event : null
+  assert.equal(refused?.kind, 'refused')
+  assert.equal((refused as { fields?: { decided_by?: string } } | null)?.fields?.decided_by, 'Magic??x')
+
+  // The lens shows the stored requester as plain text too.
+  h.store.create({ chatId: GROUP, requester: `agent${RLO}\nx`, requesterKind: 'agent', terms: { amountMinor: 100, currency: 'USD', payee: 'Test Vendor C', reason: 'Q4 hosting' }, now: T1, valid: true, actor: 'agent', source: 'hook' })
+  const lens = buildLensView({ store: h.store, paired: true, now: T2 })
+  assert.equal(lens.paired ? lens.cards.at(-1)?.requester : undefined, 'agent??x')
+  h.store.close()
+})

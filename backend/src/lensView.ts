@@ -62,7 +62,7 @@ export function lensView({ pending, now }: { pending: readonly LensPendingReques
           amount_display: formatAmount({ minor: first.amountMinor, currency: first.currency }),
           payee: shownPlain(first.payee),
           reason: shownPlain(first.reason),
-          requester: first.requesterName,
+          requester: shownPlain(first.requesterName),
           created_at: first.createdAt,
           created_at_display: clock(first.createdAt),
           state: 'pending',
@@ -206,7 +206,7 @@ function toCard(db: DatabaseSync, row: CardRow): LensCard {
     amount_display: formatAmount({ minor: Number(row.amount_minor), currency }),
     payee: shownPlain(row.payee),
     reason: shownPlain(row.reason),
-    requester: row.requester,
+    requester: shownPlain(row.requester),
     created_at_display: clock(row.created_at),
     state: row.state as (typeof CARD_STATES)[number],
     terms_hash: row.terms_hash,
@@ -264,9 +264,14 @@ export function lensPayloadVersion(view: LensResponse): string {
   return createHash('sha256').update(JSON.stringify(shown)).digest('hex').slice(0, 16)
 }
 
-/** §7: a result screen shows the payee as one line of plain text, as the card does. */
+/** §7: a result screen shows the payee and the decider's name as plain text, as the card does. */
 function shownEvent(event: LensEvent | null): LensEvent | null {
-  return event !== null && 'payee' in event ? { ...event, payee: shownPlain(event.payee) } : event
+  if (event === null) return null
+  if ('payee' in event) return { ...event, payee: shownPlain(event.payee) }
+  if (event.kind === 'refused' && event.fields.decided_by !== undefined) {
+    return { ...event, fields: { ...event.fields, decided_by: shownPlain(event.fields.decided_by) } }
+  }
+  return event
 }
 
 export function buildLensView({ store, paired, now }: BuildLensViewInput): LensResponse {
