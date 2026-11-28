@@ -9,12 +9,12 @@ A machine-voice clip played into the built-in microphone while a card screen (L1
 ## Screen
 
 - A heard "hold" or "hold payment": the held result screen with `Heard: Hold payment. (<ms> ms)` on the status line.
-- Any other words, or "approve": the card stays. L8 is the heard-none state; unit test on the lens copy: `app/test/resultScreens.test.ts`: `L2 heard: it shows under a result screen too, and a heard "none" draws no status line here`. This build draws no L8 text.
+- Any other words, or "approve": the card stays. L8 is the heard-none state: the status line reads `Heard: "<words>" ?` and the help line reads `Say it again, or tap.`; unit test on the lens copy: `app/test/resultScreens.test.ts`: `L8 heard approve draws: the word, a question mark, and "Say it again, or tap." and the card stays`.
 
 ## Evidence
 
 - `evidence/voice/lens-before-hold.png`, then `evidence/voice/lens-held-by-voice.png`.
-- `evidence/voice/lens-before-approve.png`, then `evidence/voice/lens-after-approve.png` (byte-equal: voice approve decided nothing).
+- `evidence/voice/lens-before-approve.png`, then `evidence/voice/lens-after-approve.png` (byte-equal: voice approve decided nothing; captured before L8, so a new capture shows the L8 status and help lines for 3 seconds).
 - App test: `app/test/voice.test.ts`: `R2: the capture starts at the first frame above 1,000 RMS and sends 2 seconds`
 - App test: `app/test/voice.test.ts`: `TC29: voice sends the clip only and never a decision, even when the answer says approve`
 - Backend test: `backend/test/voiceRoute.test.ts`: `§8 voice words other than an exact command set heard none and decide nothing`
