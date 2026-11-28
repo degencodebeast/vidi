@@ -612,24 +612,6 @@ export class Outbox {
   }
 
   /**
-   * §10: did a "Why?" post of this request's Why round have a send with an unknown result? Then a
-   * copy of it may be in the chat with an id nobody knows. Read only. `attempts` counts only the
-   * tries with an unknown result, plus one for the final failure of a failed row (see `#markFailed`
-   * and `#markRetry`), so a failed row needs two.
-   */
-  whyPostHadUnknownResult({ requestId, round }: { requestId: number; round: number }): boolean {
-    const row = this.#db
-      .prepare(
-        `SELECT 1 FROM outbox WHERE kind = 'telegram_send'
-           AND json_extract(payload, '$.whyRequestId') = ? AND json_extract(payload, '$.whyRound') = ?
-           AND attempts >= CASE status WHEN 'failed' THEN 2 ELSE 1 END
-         LIMIT 1`,
-      )
-      .get(requestId, round)
-    return row !== undefined
-  }
-
-  /**
    * Where a reply that waits for its card goes (§4 S4-13): wait while any card row for the request
    * is pending; else reply to the latest card row that was sent; else (every card send failed for
    * good, or no card) send it plain. Read when the row is sent, so a card sent earlier in this

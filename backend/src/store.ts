@@ -1272,8 +1272,8 @@ export class DecisionStore {
   }
 
   /**
-   * The requests in a chat with an open Why from this requester (§10): the candidates an
-   * unrecorded "Why?" copy may belong to.
+   * The requests in a chat with an open Why from this requester (§10): a reply from them to an
+   * unrecorded "Why?" copy gets the unmatched answer, never a match.
    */
   openWhyRequestIds({ chatId, requester }: { chatId: number; requester: string }): number[] {
     const rows = this.#db

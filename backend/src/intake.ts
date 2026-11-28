@@ -196,7 +196,7 @@ export function createIntake({
     switch (command.kind) {
       case 'not_a_request':
         // §10: a plain reply from the requester to the card or the "Why?" answers the why.
-        return whys.handleReply(message) ?? { kind: 'ignored', why: 'not a request' }
+        return whys.handleReply(message, enqueue) ?? { kind: 'ignored', why: 'not a request' }
       case 'bad_format':
         return refuse(message, enqueue, 'BAD_FORMAT', refusalText.badFormat)
       case 'terms': {

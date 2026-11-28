@@ -1,4 +1,4 @@
-import type { CardService } from './card.ts'
+import type { CardService, Enqueue } from './card.ts'
 import type { OutboxSentListener } from './outbox.ts'
 import type { DecisionStore } from './store.ts'
 import { isFromBot, type TgMessage } from './telegram.ts'
@@ -14,6 +14,9 @@ const WHY_TEXTS: Record<WhyAskedFrom, string> = {
   card: 'Why? (asked from the card)',
   glasses: 'Why? (asked from the glasses)',
 }
+
+/** §10: the one answer to a requester's reply that the bot could not match to the open Why. */
+export const WHY_UNMATCHED_TEXT = 'I could not match this reply. Reply to the newest Why? post.'
 
 export function whyPostText(from: WhyAskedFrom): string {
   return WHY_TEXTS[from]
@@ -54,23 +57,19 @@ export type WhyReplyOutcome =
 
 export type WhyService = {
   /**
-   * A plain message that replies to the bot's card or "Why?" message. Null when it replies to
-   * neither, so the caller treats it as any other message. Synchronous: it runs inside the
-   * update's one `runUpdate` transaction, so a redelivered update never reaches it (§7 S7-06).
+   * A plain message that replies to the bot's card or a recorded "Why?" message. Null when it
+   * replies to neither, so the caller treats it as any other message. A requester's reply that
+   * cannot be matched to the open Why gets one answer in its thread, queued with `enqueue`.
+   * Synchronous: it runs inside the update's one `runUpdate` transaction, so a redelivered update
+   * never reaches it and the answer goes out once (§7 S7-06).
    */
-  handleReply(message: TgMessage): WhyReplyOutcome | null
+  handleReply(message: TgMessage, enqueue: Enqueue): WhyReplyOutcome | null
   /** The outbox listener: keeps a sent "Why?" message's id and Telegram date, the way `cardSent` keeps a card's id. */
   whySent: OutboxSentListener
 }
 
-/**
- * What the reply answers. A reply to a card must be dated from the open Why's first sent "Why?"
- * post on. A reply to a "Why?" post is after it by nature; `round` names the Why it belongs to
- * (null for a lost copy, which only ever names an open Why).
- */
-type ReplyTarget =
-  | { via: 'card'; requestId: number }
-  | { via: 'why'; requestId: number; round: number | null }
+/** What the reply answers: a card copy, or a recorded "Why?" post of the given Why round. */
+type ReplyTarget = { via: 'card'; requestId: number } | { via: 'why'; requestId: number; round: number }
 
 export function createWhyService({
   store,
@@ -81,32 +80,27 @@ export function createWhyService({
   cards: CardService
   botUsername: string
 }): WhyService {
-  function replyTarget(message: TgMessage, replyTo: TgMessage): ReplyTarget | null {
-    const chatId = message.chat.id
+  /**
+   * Only a known message id counts. A "Why?" copy whose send result was lost has no recorded id
+   * and is never matched by a guess (TC39).
+   */
+  function replyTarget(chatId: number, replyTo: TgMessage): ReplyTarget | null {
     const card = cards.repliedCardRequestId(chatId, replyTo)
     if (card !== null) return { via: 'card', requestId: card }
     const why = store.whyMessage({ chatId, messageId: replyTo.message_id })
-    if (why !== null) return { via: 'why', ...why }
-    const lost = lostWhyCopyRequestId(message, replyTo)
-    return lost === null ? null : { via: 'why', requestId: lost, round: null }
+    return why === null ? null : { via: 'why', ...why }
   }
 
-  /**
-   * A "Why?" copy whose send result was lost (an unknown result, then a resend) is not known by
-   * id. It names a request only when it is this bot's message with a Why? text and exactly one
-   * request in the chat has an open Why from this requester whose own "Why?" post had a send with
-   * an unknown result. Anything else is ignored. No clock is read.
-   */
-  function lostWhyCopyRequestId(message: TgMessage, replyTo: TgMessage): number | null {
-    if (!isFromBot(replyTo, botUsername) || message.from === undefined) return null
-    if (!Object.values(WHY_TEXTS).includes(replyTo.text ?? '')) return null
-    const candidates = store
-      .openWhyRequestIds({ chatId: message.chat.id, requester: String(message.from.id) })
-      .filter((requestId) => {
-        const round = store.get(requestId)?.whyRound
-        return round !== undefined && store.outbox.whyPostHadUnknownResult({ requestId, round })
-      })
-    return candidates.length === 1 ? (candidates[0] ?? null) : null
+  /** A requester with an open Why who replies to this bot's Why? text that has no recorded id. */
+  function answersUnrecordedWhy(message: TgMessage, replyTo: TgMessage): boolean {
+    if (message.from === undefined || !isFromBot(replyTo, botUsername)) return false
+    if (!Object.values(WHY_TEXTS).includes(replyTo.text ?? '')) return false
+    return store.openWhyRequestIds({ chatId: message.chat.id, requester: String(message.from.id) }).length > 0
+  }
+
+  /** The one answer in the reply's thread, through the outbox in this update's transaction. */
+  function answerUnmatched(message: TgMessage, enqueue: Enqueue): void {
+    enqueue({ kind: 'telegram_send', chatId: message.chat.id, text: WHY_UNMATCHED_TEXT, replyToMessageId: message.message_id })
   }
 
   /**
@@ -120,11 +114,14 @@ export function createWhyService({
     return posted === null || message.date < posted
   }
 
-  function handleReply(message: TgMessage): WhyReplyOutcome | null {
+  function handleReply(message: TgMessage, enqueue: Enqueue): WhyReplyOutcome | null {
     const replyTo = message.reply_to_message
     if (replyTo === undefined) return null
-    const target = replyTarget(message, replyTo)
-    if (target === null) return null
+    const target = replyTarget(message.chat.id, replyTo)
+    if (target === null) {
+      if (answersUnrecordedWhy(message, replyTo)) answerUnmatched(message, enqueue)
+      return null
+    }
     const request = store.get(target.requestId)
     if (request === null) return null
     if (message.from === undefined || request.requester !== String(message.from.id)) {
@@ -132,10 +129,14 @@ export function createWhyService({
     }
     // §8: a reply counts only for the open Why; the first one is kept until a decision or amend.
     if (!request.whyAsked) return { kind: 'ignored', why: 'no why asked' }
-    if (target.via === 'why' && target.round !== null && target.round !== request.whyRound) {
+    if (target.via === 'why' && target.round !== request.whyRound) {
+      answerUnmatched(message, enqueue)
       return { kind: 'ignored', why: 'reply to a closed why' }
     }
-    if (isBeforeWhy(message, replyTo, target, request.whyRound)) return { kind: 'ignored', why: 'reply before the why' }
+    if (isBeforeWhy(message, replyTo, target, request.whyRound)) {
+      answerUnmatched(message, enqueue)
+      return { kind: 'ignored', why: 'reply before the why' }
+    }
     if (request.teammateReply !== null) return { kind: 'ignored', why: 'reply already kept' }
     const reply = teammateReplyLine(message.text ?? '')
     if (reply === null) return { kind: 'ignored', why: 'empty reply' }
