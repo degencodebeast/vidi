@@ -136,7 +136,7 @@ test('S5a-01 a consume edits the card to [APPROVED, SPENT]', async () => {
       {
         chatId: CHAT,
         messageId: cardMessageId,
-        text: `[APPROVED, SPENT] #${f.id} | 7,800 USDC -> Test Vendor A | grant used ${hhmm(consumedAt)}`,
+        text: `[APPROVED, SPENT] #${f.id} | 7,800 USDC -> Test Vendor A | grant used ${hhmm(consumedAt)}\nTest data. No real payments.`,
       },
     ])
   } finally {
@@ -243,7 +243,7 @@ test('S5a-01 a card sent between the approve and the consume ends on [APPROVED, 
     const consumedAt = f.store.grants(f.id)[0]?.consumed_at ?? ''
     const last = f.edited.at(-1)
     assert.equal(last?.messageId, f.store.get(f.id)?.cardMessageId)
-    assert.equal(last?.text, `[APPROVED, SPENT] #${f.id} | 7,800 USDC -> Test Vendor A | grant used ${hhmm(consumedAt)}`)
+    assert.equal(last?.text, `[APPROVED, SPENT] #${f.id} | 7,800 USDC -> Test Vendor A | grant used ${hhmm(consumedAt)}\nTest data. No real payments.`)
     assert.equal(last?.buttons, undefined)
   } finally {
     await f.close()
@@ -269,7 +269,7 @@ test('S5a-01 a card sent after the consume catches up to [APPROVED, SPENT]', asy
       {
         chatId: CHAT,
         messageId: f.store.get(f.id)?.cardMessageId,
-        text: `[APPROVED, SPENT] #${f.id} | 7,800 USDC -> Test Vendor A | grant used ${hhmm(consumedAt)}`,
+        text: `[APPROVED, SPENT] #${f.id} | 7,800 USDC -> Test Vendor A | grant used ${hhmm(consumedAt)}\nTest data. No real payments.`,
       },
     ])
   } finally {
@@ -283,7 +283,7 @@ test('S5a-01 the spent card shows the payee as plain text', async () => {
     const grantId = await f.approve()
     assert.equal((await f.consume(grantId)).status, 200)
     await f.drain()
-    assert.match(f.edited.at(-1)?.text ?? '', /^\[APPROVED, SPENT\] #\d+ \| 7,800 USDC -> Vendor\?A \| grant used \d\d:\d\d$/)
+    assert.match(f.edited.at(-1)?.text ?? '', /^\[APPROVED, SPENT\] #\d+ \| 7,800 USDC -> Vendor\?A \| grant used \d\d:\d\d\nTest data\. No real payments\.$/)
   } finally {
     await f.close()
   }
@@ -308,7 +308,7 @@ test('S5a-01 a retried older card edit never replaces the spent card', async () 
     assert.deepEqual(f.edited.at(-1), {
       chatId: CHAT,
       messageId: f.store.get(f.id)?.cardMessageId,
-      text: `[APPROVED, SPENT] #${f.id} | 7,800 USDC -> Test Vendor A | grant used ${hhmm(consumedAt)}`,
+      text: `[APPROVED, SPENT] #${f.id} | 7,800 USDC -> Test Vendor A | grant used ${hhmm(consumedAt)}\nTest data. No real payments.`,
     })
     assert.equal(f.edited.filter((row) => row.text.startsWith('[APPROVED] ')).length, 0)
   } finally {
@@ -328,7 +328,7 @@ test('S4-20 a retried approved edit never replaces the held card', async () => {
     await f.drain()
     await f.drain(LATER())
     const last = f.edited.at(-1)
-    assert.match(last?.text ?? '', /^\[HELD BEFORE SPEND\] #\d+ \| 7,800 USDC \| approval withdrawn \d\d:\d\d$/)
+    assert.match(last?.text ?? '', /^\[HELD BEFORE SPEND\] #\d+ \| 7,800 USDC \| approval withdrawn \d\d:\d\d\nTest data\. No real payments\.$/)
     assert.equal(f.edited.filter((row) => row.text.startsWith('[APPROVED] ')).length, 0)
   } finally {
     await f.close()
