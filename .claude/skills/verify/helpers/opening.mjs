@@ -272,7 +272,7 @@ export async function composeOpening({ clip, frames, out, duration = 12, arrive 
     ].join(';')
     mkdirSync(dirname(resolve(out)), { recursive: true })
     await runFfmpeg(['-stream_loop', '-1', '-i', clip, ...lensInput(frames, temp, fps), '-i', label, '-i', caption, '-filter_complex', graph,
-      '-t', String(duration), '-r', String(fps), '-c:v', 'libx264', '-crf', '18', '-an', '-metadata', `comment=${LABEL}`, '-movflags', '+faststart', out], [clip, resolve(clip), realTarget(clip), basename(clip), dirname(resolve(clip))])
+      '-t', String(duration), '-r', String(fps), '-c:v', 'libx264', '-crf', '18', '-an', '-map_metadata', '-1', '-map_metadata:s:v', '-1', '-map_chapters', '-1', '-metadata', `comment=${LABEL}`, '-movflags', '+faststart', out], [clip, resolve(clip), realTarget(clip), basename(clip), dirname(resolve(clip))])
   } finally { rmSync(temp, { recursive: true, force: true }) }
   return { out, duration }
 }

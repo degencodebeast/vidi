@@ -263,3 +263,25 @@ describe('Claim rules: dot-dot after a link', () => {
     assert.equal(op.isInsideRepo(`${d}/out-link/sub/./o.mp4`), false)
   })
 })
+
+describe('Claim rules: no metadata from the clip', { skip: !ffmpegOk && 'no ffmpeg' }, () => {
+  test('Claim rules: the opening carries no metadata from the clip', () => {
+    const d = tmp(), clip = join(d, 'tagged.mp4'), out = join(d, 'opening.mp4')
+    const values = ['/x/home-clip/clip.mov', 'secret comment text', '+06.5244+003.3792/', '2001-02-03T04:05:06.000000Z', 'secret stream title', 'secret handler']
+    const g = spawnSync('ffmpeg', ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=640x360:rate=30:duration=2', '-pix_fmt', 'yuv420p',
+      '-metadata', `title=${values[0]}`, '-metadata', `comment=${values[1]}`, '-metadata', `location=${values[2]}`, '-metadata', `creation_time=${values[3]}`,
+      '-metadata:s:v:0', `title=${values[4]}`, '-metadata:s:v:0', `handler_name=${values[5]}`, clip])
+    assert.equal(g.status, 0)
+    const tagged = spawnSync('ffprobe', ['-v', 'error', '-show_entries', 'format_tags:stream_tags', '-of', 'json', clip], { encoding: 'utf8' }).stdout
+    assert.ok(tagged.includes(values[2]), 'the synthetic clip really carries a location tag')
+    assert.equal(run(['--clip', clip, '--frames', FRAME, '--out', out, '--duration', '1', '--arrive', '0.5']).status, 0)
+    const raw = spawnSync('ffprobe', ['-v', 'error', '-show_entries', 'format_tags:stream_tags', '-show_chapters', '-of', 'json', out], { encoding: 'utf8' }).stdout
+    for (const v of values) assert.ok(!raw.includes(v), `"${v}" is in the output tags: ${raw}`)
+    assert.doesNotMatch(raw, /location|creation_time/i)
+    const tags = JSON.parse(raw)
+    const all = [tags.format?.tags ?? {}, ...(tags.streams ?? []).map(s => s.tags ?? {})].flatMap(t => Object.values(t))
+    for (const v of all) assert.ok(!/[\\/]/.test(String(v)), `a tag value holds a path: ${v}`)
+    assert.equal(tags.format.tags.comment, op.LABEL)
+    assert.deepEqual(tags.chapters, [])
+  })
+})
