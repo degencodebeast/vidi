@@ -50,7 +50,8 @@ function activeGrantFor(grants: readonly GrantRecord[], snapshot: RequestSnapsho
   )
 }
 
-type Reply = { status: number; body: Record<string, unknown> }
+/** `grantId` names the grant a 409 answer is about, for the refusal-line key (TC33); never sent. */
+type Reply = { status: number; body: Record<string, unknown>; grantId?: string }
 
 /**
  * `GET /api/requests/:id/grant` (§5). The status and state always come from the decision module's
@@ -71,13 +72,15 @@ function serveGrant({
   const outcome = decisionStore.checkGrant({ requestId, termsHash })
   const reply = grantReply(decisionStore, outcome, requestId, termsHash)
 
-  // §5 TC21: one `grant` line per (request_id, terms_hash, code); a repeat poll writes nothing.
-  // The line goes through the outbox in the same transaction as its row.
+  // §5 TC21, TC33: one `grant` line per (request_id, grant_id, code) for an answer about a grant,
+  // and per (request_id, terms_hash, code) for STALE_TERMS; a repeat poll writes nothing. The line
+  // goes through the outbox in the same transaction as its row.
   const refusalCode = grantRefusalCode(outcome.state)
   if (refusalCode !== null) {
     decisionStore.recordGrantRefusal({
       requestId,
       termsHash,
+      grantId: refusalCode === 'STALE_TERMS' ? null : (reply.grantId ?? null),
       code: refusalCode,
       at: new Date(),
       actor: 'spender',
@@ -122,13 +125,18 @@ function grantReply(
   switch (outcome.state) {
     case 'already_consumed': {
       const grant = grants.find((row) => row.terms_hash === termsHash && row.consumed_at !== null)
-      return { status: 409, body: { state: 'already_consumed', consumed_at: grant?.consumed_at ?? null } }
+      return {
+        status: 409,
+        body: { state: 'already_consumed', consumed_at: grant?.consumed_at ?? null },
+        ...(grant === undefined ? {} : { grantId: grant.grant_id }),
+      }
     }
     case 'voided_after_edit': {
       const grant = latestGrantForHash(grants, termsHash)
       return {
         status: 409,
         body: { state: 'voided_after_edit', voided_at: grant?.voided_at ?? null, current_state: snapshot?.state ?? null },
+        ...(grant === undefined ? {} : { grantId: grant.grant_id }),
       }
     }
     case 'held_after_approval': {
@@ -140,6 +148,7 @@ function grantReply(
           revoked_at: grant?.revoked_at ?? null,
           current_state: snapshot?.state ?? null,
         },
+        ...(grant === undefined ? {} : { grantId: grant.grant_id }),
       }
     }
     case 'stale_terms':
