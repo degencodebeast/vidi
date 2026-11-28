@@ -155,7 +155,7 @@ test('S4-30 a card Why button posts Why? asked from the card in the card thread 
   h.store.close()
 })
 
-test('S4-30 a Why during the approve window keeps the window running', async () => {
+test('S4-30 a Why on an approving request leaves the state and its approve attempt unchanged', async () => {
   const h = open()
   const cardId = await createRequest(h)
   startApprove(h.store)

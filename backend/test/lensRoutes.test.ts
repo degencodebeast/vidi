@@ -542,6 +542,41 @@ test('S4-30 a lens why posts Why? asked from the glasses', async () => {
   }
 })
 
+test('S4-31 a lens why on a consumed request is refused ALREADY_CONSUMED and posts no Why?', async () => {
+  const fixture = await open()
+  try {
+    const id = createRequest(fixture)
+    await postCard(fixture, id)
+    const approve = await decide(fixture, id, { action: 'approve', terms_hash: HASH_A })
+    const consume = fixture.store.consume({
+      requestId: id,
+      grantId: String(approve.body.grant_id),
+      termsHash: HASH_A,
+      receiptRef: 'test-receipt',
+      now: fixture.now(),
+      actor: 'runner',
+      source: 'consume',
+    })
+    assert.equal(consume.state, 'consumed')
+    await fixture.store.outbox.drain()
+    const sends = fixture.telegram.sent.length
+    const refusals = fixture.store.refusals().length
+
+    const why = await decide(fixture, id, { action: 'why', terms_hash: HASH_A })
+    await fixture.store.outbox.drain()
+
+    assert.equal(why.body.code, 'ALREADY_CONSUMED')
+    assert.equal(fixture.store.get(id)?.state, 'consumed')
+    assert.equal(fixture.store.get(id)?.whyAsked, false)
+    assert.equal(fixture.telegram.sent.length, sends)
+    assert.equal(fixture.telegram.sent.some((row) => row.text.startsWith('Why?')), false)
+    assert.equal(fixture.store.refusals().length, refusals + 1)
+    assert.equal(fixture.store.refusals().at(-1)?.code, 'ALREADY_CONSUMED')
+  } finally {
+    await fixture.close()
+  }
+})
+
 test('S4-32 a cancel after an approve answers 200 and writes nothing', async () => {
   const fixture = await open()
   try {
