@@ -8,6 +8,7 @@ import { parseRequestCommand } from './requestCommand.ts'
 import type { DecisionStore } from './store.ts'
 import type { TelegramPort, TgCallbackQuery, TgMessage, TgUpdate } from './telegram.ts'
 import { refusalText } from './copy.ts'
+import { createWhyService, type WhyReplyOutcome } from './why.ts'
 
 export type IntakeOutcome =
   | { kind: 'ignored'; why: string }
@@ -18,6 +19,7 @@ export type IntakeOutcome =
   | { kind: 'pair_refused'; code: 'NOT_APPROVER' | 'PAIR_LOCKED' }
   | { kind: 'card'; action: 'hold' | 'why'; result: 'applied' | 'refused' | 'unknown' | 'ignored' }
   | Extract<AmendOutcome, { kind: 'amend' }>
+  | WhyReplyOutcome
 
 /** Messages older than this, relative to start, are skipped so a restart never acts on stale requests. */
 const STALE_SECONDS = 60
@@ -79,9 +81,16 @@ export function createIntake({
     botUsername: config.botUsername,
     clock,
   })
-  // The outbox sends every reply and card edit with this port, and tells the card service each
-  // card's message id once it is sent.
-  store.outbox.configure({ telegram, onSent: cards.cardSent })
+  const whys = createWhyService({ store, cards })
+  // The outbox sends every reply and card edit with this port, and reports each sent card's and
+  // "Why?" message's id, so a later reply to it can be matched.
+  store.outbox.configure({
+    telegram,
+    onSent: (item, sent) => {
+      cards.cardSent(item, sent)
+      whys.whySent(item, sent)
+    },
+  })
   const amends = createAmendService({ config, store, cards })
 
   function requesterName(message: TgMessage): string {
@@ -184,7 +193,8 @@ export function createIntake({
     const command = parseRequestCommand({ text: message.text, botUsername: config.botUsername })
     switch (command.kind) {
       case 'not_a_request':
-        return { kind: 'ignored', why: 'not a request' }
+        // §10: a plain reply from the requester to the card or the "Why?" answers the why.
+        return whys.handleReply(message) ?? { kind: 'ignored', why: 'not a request' }
       case 'bad_format':
         return refuse(message, enqueue, 'BAD_FORMAT', refusalText.badFormat)
       case 'terms': {

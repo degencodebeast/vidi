@@ -5,6 +5,7 @@ import type { OutboxEnqueue, OutboxSentListener } from './outbox.ts'
 import type { DecisionResult, DecisionStore, RequestSnapshot } from './store.ts'
 import type { InlineKeyboardButton, TgCallbackQuery, TgMessage, TgUser } from './telegram.ts'
 import { canonicalPayee, canonicalReason, termsId } from './terms.ts'
+import { whyPostText, type WhyAskedFrom } from './why.ts'
 
 /**
  * The bot's own request card (§11, design pack "The Telegram request card"). One card per request,
@@ -276,6 +277,14 @@ export type CardService = {
   refresh(requestId: number, enqueue: Enqueue): void
   /** A thread reply under the request's card; it waits for the card when the card is not sent yet. */
   reply(input: { requestId: number; text: string }, enqueue: Enqueue): void
+  /**
+   * The one "Why?" post in the card's thread (§4 S4-30). Its message id is kept once sent, so the
+   * requester's reply to it answers the why (§10 `teammate_reply`). `cardMessageId` names the card
+   * copy to reply to; by default the latest sent copy, or the card once it is sent.
+   */
+  postWhy(input: { requestId: number; from: WhyAskedFrom; cardMessageId?: number }, enqueue: Enqueue): void
+  /** The request of a replied bot card, by any of its sent copies (§7 S7-05); null for any other message. */
+  repliedCardRequestId(chatId: number, replyTo: TgMessage): number | null
   handleHoldCommand(message: TgMessage, enqueue: Enqueue): CardOutcome
   handleCallback(query: TgCallbackQuery, enqueue: Enqueue, now: Date): CardOutcome
   /** The outbox listener: keeps a sent card's message id and catches the card up if it changed. */
@@ -337,14 +346,31 @@ export function createCardService({
       cardMessageId,
       text,
       requestId,
-    }: { chatId: number; cardMessageId: number | null; text: string; requestId?: number },
+      whyRequestId,
+    }: { chatId: number; cardMessageId: number | null; text: string; requestId?: number; whyRequestId?: number },
   ): void {
+    const tag = whyRequestId === undefined ? {} : { whyRequestId }
     if (cardMessageId !== null) {
-      enqueue({ kind: 'telegram_send', chatId, text, replyToMessageId: cardMessageId })
+      enqueue({ kind: 'telegram_send', chatId, text, replyToMessageId: cardMessageId, ...tag })
       return
     }
     const waitsForCard = requestId !== undefined && store.get(requestId) !== null
-    enqueue({ kind: 'telegram_send', chatId, text, ...(waitsForCard ? { afterCardOf: requestId } : {}) })
+    enqueue({ kind: 'telegram_send', chatId, text, ...(waitsForCard ? { afterCardOf: requestId } : {}), ...tag })
+  }
+
+  function postWhy(
+    { requestId, from, cardMessageId }: { requestId: number; from: WhyAskedFrom; cardMessageId?: number },
+    enqueue: Enqueue,
+  ): void {
+    const request = store.get(requestId)
+    if (request === null) return
+    replyInThread(enqueue, {
+      chatId: request.chatId,
+      cardMessageId: cardMessageId ?? request.cardMessageId,
+      text: whyPostText(from),
+      requestId,
+      whyRequestId: requestId,
+    })
   }
 
   function finishHold(
@@ -410,7 +436,7 @@ export function createCardService({
       if (result.code === 'STALE_TERMS') refresh(requestId, enqueue)
       return { kind: 'refused', action: 'why', requestId, code: result.code }
     }
-    replyInThread(enqueue, { chatId, cardMessageId, text: 'Why? (asked from the card)' })
+    postWhy({ requestId, from: 'card', ...(cardMessageId === null ? {} : { cardMessageId }) }, enqueue)
     return { kind: 'applied', action: 'why', requestId }
   }
 
@@ -558,5 +584,5 @@ export function createCardService({
     return finishWhy(enqueue, { result, requestId: callback.requestId, chatId, cardMessageId })
   }
 
-  return { postCard, refresh, reply, handleHoldCommand, handleCallback, cardSent }
+  return { postCard, refresh, reply, postWhy, repliedCardRequestId, handleHoldCommand, handleCallback, cardSent }
 }

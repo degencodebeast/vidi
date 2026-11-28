@@ -538,6 +538,15 @@ export class DecisionStore {
       INSERT OR IGNORE INTO card_messages (chat_id, message_id, request_id)
         SELECT chat_id, card_message_id, id FROM requests WHERE card_message_id IS NOT NULL ORDER BY id;
     `)
+    // Every sent "Why?" message (§10 teammate_reply): a requester's reply to it answers the why.
+    this.#db.exec(`
+      CREATE TABLE IF NOT EXISTS why_messages (
+        chat_id INTEGER NOT NULL,
+        message_id INTEGER NOT NULL,
+        request_id INTEGER NOT NULL REFERENCES requests(id),
+        PRIMARY KEY (chat_id, message_id)
+      );
+    `)
   }
 
   /**
@@ -1057,6 +1066,25 @@ export class DecisionStore {
         .prepare('INSERT OR IGNORE INTO card_messages (chat_id, message_id, request_id) VALUES (?, ?, ?)')
         .run(row.chat_id, cardMessageId, requestId)
     })
+  }
+
+  /** Links one sent "Why?" message to its request. Housekeeping only, like `setCardMessageId`. */
+  setWhyMessageId({ requestId, messageId }: { requestId: number; messageId: number }): void {
+    this.#transaction(new Date(), () => {
+      const row = this.#db.prepare('SELECT chat_id FROM requests WHERE id = ?').get(requestId) as { chat_id: number } | undefined
+      if (row === undefined) return
+      this.#db
+        .prepare('INSERT OR IGNORE INTO why_messages (chat_id, message_id, request_id) VALUES (?, ?, ?)')
+        .run(row.chat_id, messageId, requestId)
+    })
+  }
+
+  /** The request whose "Why?" message this is, so a reply to it can answer the why (§10). */
+  requestIdByWhyMessage({ chatId, messageId }: { chatId: number; messageId: number }): number | null {
+    const row = this.#db
+      .prepare('SELECT request_id FROM why_messages WHERE chat_id = ? AND message_id = ?')
+      .get(chatId, messageId) as { request_id: number } | undefined
+    return row === undefined ? null : Number(row.request_id)
   }
 
   setTeammateReply({ requestId, reply }: { requestId: number; reply: string | null }): void {

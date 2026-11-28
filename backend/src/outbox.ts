@@ -19,6 +19,8 @@ export type OutboxEnqueue =
       buttons?: InlineKeyboardButton[][]
       /** Set on a request card, so `onSent` can keep the card's message id with the request. */
       cardRequestId?: number
+      /** Set on the bot's "Why?" message, so `onSent` can keep its message id for the reply match (§10). */
+      whyRequestId?: number
       /**
        * Set on a reply queued before the request's card is sent (§4 S4-13). It waits while a card
        * row for that request is pending; then it goes as a thread reply to the latest sent card,
@@ -228,6 +230,7 @@ function payloadOf(item: OutboxEnqueue): Record<string, unknown> {
         ...(item.replyToMessageId === undefined ? {} : { replyToMessageId: item.replyToMessageId }),
         ...(item.buttons === undefined ? {} : { buttons: item.buttons }),
         ...(item.cardRequestId === undefined ? {} : { cardRequestId: item.cardRequestId }),
+        ...(item.whyRequestId === undefined ? {} : { whyRequestId: item.whyRequestId }),
         ...(item.afterCardOf === undefined ? {} : { afterCardOf: item.afterCardOf }),
       }
     case 'telegram_edit':
@@ -287,6 +290,7 @@ function parsePayload(row: OutboxRow): OutboxEnqueue | null {
     if (chatId === null || typeof text !== 'string' || buttons === null) return null
     const replyToMessageId = numberField(record, 'replyToMessageId')
     const cardRequestId = numberField(record, 'cardRequestId')
+    const whyRequestId = numberField(record, 'whyRequestId')
     const afterCardOf = numberField(record, 'afterCardOf')
     return {
       kind: 'telegram_send',
@@ -295,6 +299,7 @@ function parsePayload(row: OutboxRow): OutboxEnqueue | null {
       ...(replyToMessageId === null ? {} : { replyToMessageId }),
       ...(buttons === undefined ? {} : { buttons }),
       ...(cardRequestId === null ? {} : { cardRequestId }),
+      ...(whyRequestId === null ? {} : { whyRequestId }),
       ...(afterCardOf === null ? {} : { afterCardOf }),
     }
   }
