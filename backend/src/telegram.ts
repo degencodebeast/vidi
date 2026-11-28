@@ -102,14 +102,16 @@ export class TelegramClient implements TelegramPort {
     this.#token = token
   }
 
-  async #call(method: string, body: Record<string, unknown>): Promise<unknown> {
+  /** `stop` ends the call at once, as well as the 40 second limit (a getUpdates long poll on SIGTERM). */
+  async #call(method: string, body: Record<string, unknown>, stop?: AbortSignal): Promise<unknown> {
     let response: Response
+    const limit = AbortSignal.timeout(40_000)
     try {
       response = await fetch(`https://api.telegram.org/bot${this.#token}/${method}`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(40_000),
+        signal: stop === undefined ? limit : AbortSignal.any([limit, stop]),
       })
     } catch (error) {
       const reason = error instanceof Error ? error.name : 'unknown'
@@ -182,12 +184,25 @@ export class TelegramClient implements TelegramPort {
     })
   }
 
-  async getUpdates({ offset, timeoutSeconds }: { offset: number | undefined; timeoutSeconds: number }): Promise<TgUpdate[]> {
-    const result = await this.#call('getUpdates', {
-      ...(offset === undefined ? {} : { offset }),
-      timeout: timeoutSeconds,
-      allowed_updates: ['message', 'edited_message', 'callback_query'],
-    })
+  async getUpdates({
+    offset,
+    timeoutSeconds,
+    signal,
+  }: {
+    offset: number | undefined
+    timeoutSeconds: number
+    /** The backend's stop: it ends an open long poll at once, and its updates are never read. */
+    signal?: AbortSignal
+  }): Promise<TgUpdate[]> {
+    const result = await this.#call(
+      'getUpdates',
+      {
+        ...(offset === undefined ? {} : { offset }),
+        timeout: timeoutSeconds,
+        allowed_updates: ['message', 'edited_message', 'callback_query'],
+      },
+      signal,
+    )
     return Array.isArray(result) ? result.filter(isUpdate) : []
   }
 }

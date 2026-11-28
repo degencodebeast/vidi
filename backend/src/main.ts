@@ -66,7 +66,9 @@ process.on('SIGTERM', stop)
 const cursor: { offset: number | undefined } = { offset: undefined }
 await runPollLoop({
   pollOnce: async () => {
-    const updates = await telegram.getUpdates({ offset: cursor.offset, timeoutSeconds: 25 })
+    // The stop ends an open long poll at once; the offset moves only in handleUpdates, so a
+    // stopped poll moves nothing.
+    const updates = await telegram.getUpdates({ offset: cursor.offset, timeoutSeconds: 25, signal: stopping.signal })
     await handleUpdates({
       updates,
       intake,

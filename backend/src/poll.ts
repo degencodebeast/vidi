@@ -55,6 +55,8 @@ export async function runPollLoop({
     try {
       await pollOnce()
     } catch (error) {
+      // A poll that the stop ended is not an error: no retry line, and the loop ends.
+      if (signal.aborted) return
       if (error instanceof TelegramApiError && error.status === 409) {
         const at = now()
         if (lastConflictLog === null || at - lastConflictLog >= POLL_CONFLICT_LOG_MS) {

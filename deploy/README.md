@@ -71,6 +71,7 @@ Run the container:
 docker run -d --name glancegate \
   --network coolify \
   --init \
+  --stop-timeout 60 \
   -p 127.0.0.1:8787:8787 \
   -v glancegate-data:/data \
   --env-file /etc/glancegate/backend.env \
@@ -80,7 +81,8 @@ docker run -d --name glancegate \
 
 - `--network coolify`: Traefik reaches the container as `http://glancegate:8787`.
 - `-p 127.0.0.1:8787:8787`: the port is open on the VPS loopback only, for the SSH tunnel. No public port.
-- `--init`: tini runs as process 1. On `docker stop` it passes the stop signal to the backend, its one child, and the backend stops cleanly. whisper-server gets no signal; it ends when the container stops.
+- `--init`: tini runs as process 1. On `docker stop` it passes the stop signal to the backend, its one child. whisper-server gets no signal; it ends when the container stops.
+- `--stop-timeout 60`: the time the backend gets to stop before Docker kills it. The stop ends an open Telegram poll and any poll wait at once. It still lets these finish: an open lens request (up to 20 seconds), a Telegram send in progress (up to 45 seconds) and a transfer check in progress (up to 10 seconds). Docker's default of 10 seconds can cut them off.
 
 Then copy the Traefik file into the proxy's dynamic folder (Coolify's default is `/data/coolify/proxy/dynamic`; `docker inspect coolify-proxy --format '{{json .Mounts}}'` shows it). Traefik reads it without a restart:
 

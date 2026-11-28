@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runPollLoop } from '../src/poll.ts'
-import { TelegramApiError } from '../src/telegram.ts'
+import { TelegramApiError, TelegramClient } from '../src/telegram.ts'
 
 type Line = { level: string; event: string; fields: Record<string, unknown> }
 
@@ -138,4 +138,44 @@ console.log('backend.stopped')
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('a stop ends an open getUpdates poll at once and keeps the offset', async (t) => {
+  // A fake Bot API: each getUpdates holds 25 seconds unless its signal aborts; it would then
+  // answer one update, which must never reach the offset.
+  const bodies: { offset?: number }[] = []
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    bodies.push(JSON.parse(String(init.body)) as { offset?: number })
+    await new Promise((resolve, reject) => {
+      const wait = setTimeout(resolve, 25_000)
+      init.signal?.addEventListener('abort', () => {
+        clearTimeout(wait)
+        reject(init.signal?.reason)
+      }, { once: true })
+    })
+    return new Response(JSON.stringify({ ok: true, result: [{ update_id: 99 }] }), { status: 200 })
+  })
+  const telegram = new TelegramClient('123:fake-test-token')
+  const cursor: { offset: number | undefined } = { offset: 7 }
+  const handled: number[] = []
+  const lines: string[] = []
+  const stopping = new AbortController()
+  setTimeout(() => stopping.abort(), 100)
+  const started = Date.now()
+  await runPollLoop({
+    // The shape of the poll in main.ts: the offset moves only after the updates are handled.
+    pollOnce: async () => {
+      const updates = await telegram.getUpdates({ offset: cursor.offset, timeoutSeconds: 25, signal: stopping.signal })
+      for (const update of updates) handled.push(update.update_id)
+      cursor.offset = (updates.at(-1)?.update_id ?? (cursor.offset ?? 0) - 1) + 1
+    },
+    signal: stopping.signal,
+    onFatal: () => stopping.abort(),
+    log: (_level, event) => lines.push(event),
+  })
+  assert.ok(Date.now() - started < 2_000, 'the stop did not wait for the open poll')
+  assert.deepEqual(bodies, [{ offset: 7, timeout: 25, allowed_updates: ['message', 'edited_message', 'callback_query'] }])
+  assert.deepEqual(handled, [], 'no update from the stopped poll is handled')
+  assert.equal(cursor.offset, 7, 'the offset does not move')
+  assert.deepEqual(lines, [], 'a stopped poll is not an error: no retry line')
 })
