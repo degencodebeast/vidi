@@ -644,3 +644,10 @@ test('§10 an agent request shows the agent name', () => {
   assert.equal(fromLine(store, bare), 'Test agent two')
   store.close()
 })
+
+test('§10 an agent with an all-digit name shows its name', () => {
+  const store = new DecisionStore(':memory:')
+  const id = create(store, { requester: 'agent-7', requesterName: '007', kind: 'agent' })
+  assert.equal(fromLine(store, id), '007')
+  store.close()
+})
