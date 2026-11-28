@@ -16,6 +16,7 @@ const at = (seconds: number): Date => new Date(T0.getTime() + seconds * 1_000)
 type CreateOptions = {
   terms?: Terms
   requester?: string
+  requesterName?: string
   kind?: 'human' | 'agent'
   now?: Date
 }
@@ -26,6 +27,7 @@ function create(store: DecisionStore, options: CreateOptions = {}): number {
   return store.create({
     chatId: CHAT,
     requester,
+    ...(options.requesterName === undefined ? {} : { requesterName: options.requesterName }),
     requesterKind: options.kind ?? 'human',
     requestMessageId: 5,
     terms,
@@ -600,5 +602,52 @@ test('§8 version: the unpaired version ignores the clock too', () => {
   assert.equal(later.paired, false)
   assert.equal(early.version, later.version)
   assert.equal(lensPayloadVersion(early), early.version)
+  store.close()
+})
+
+function fromLine(store: DecisionStore, id: number): string {
+  const view = buildLensView({ store, paired: true, now: at(1) })
+  if (!view.paired) assert.fail('expected a paired view')
+  const card = view.cards.find((c) => c.id === id)
+  assert.ok(card)
+  return card.requester
+}
+
+test('§10 the lens From: line shows the Telegram display name', () => {
+  const store = new DecisionStore(':memory:')
+  const id = create(store, { requester: '5551234567', requesterName: 'Test requester' })
+  assert.equal(fromLine(store, id), 'Test requester')
+  store.close()
+})
+
+test('§10 a requester with no name shows someone, never the user id', () => {
+  const store = new DecisionStore(':memory:')
+  const id = create(store, { requester: '5551234567' })
+  assert.equal(fromLine(store, id), 'someone')
+  const blank = create(store, { requester: '5551234568', requesterName: '   ', terms: { ...VENDOR_A, payee: 'Test Vendor B' } })
+  assert.equal(fromLine(store, blank), 'someone')
+  store.close()
+})
+
+test('§10 an all-digit name shows someone', () => {
+  const store = new DecisionStore(':memory:')
+  const id = create(store, { requester: '5551234567', requesterName: '9988776655' })
+  assert.equal(fromLine(store, id), 'someone')
+  store.close()
+})
+
+test('§10 an agent request shows the agent name', () => {
+  const store = new DecisionStore(':memory:')
+  const id = create(store, { requester: 'agent-7', requesterName: 'Test agent', kind: 'agent' })
+  assert.equal(fromLine(store, id), 'Test agent')
+  const bare = create(store, { requester: 'Test agent two', kind: 'agent', terms: { ...VENDOR_A, payee: 'Test Vendor B' } })
+  assert.equal(fromLine(store, bare), 'Test agent two')
+  store.close()
+})
+
+test('§10 an agent with an all-digit name shows its name', () => {
+  const store = new DecisionStore(':memory:')
+  const id = create(store, { requester: 'agent-7', requesterName: '007', kind: 'agent' })
+  assert.equal(fromLine(store, id), '007')
   store.close()
 })

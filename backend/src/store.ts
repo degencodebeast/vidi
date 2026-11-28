@@ -65,6 +65,22 @@ function toCurrency(value: string): Currency {
   return value
 }
 
+/**
+ * §8 and §10 R6: the name a human reads on a request. An agent shows its name. A human shows the
+ * stored name as typed, except a missing, blank or all-digit name (a Telegram user id), which shows
+ * "someone".
+ */
+export function requesterDisplayName(row: {
+  requester: string
+  requester_name: string | null
+  requester_kind: string
+}): string {
+  const name = row.requester_name?.trim() ?? ''
+  if (row.requester_kind === 'agent') return name === '' ? row.requester : row.requester_name ?? row.requester
+  if (name === '' || /^\d+$/.test(name)) return 'someone'
+  return row.requester_name ?? 'someone'
+}
+
 type RequestRow = {
   id: number
   requester: string
@@ -1384,7 +1400,7 @@ export class DecisionStore {
     return {
       id: row.id,
       requester: row.requester,
-      requesterName: row.requester_name ?? row.requester,
+      requesterName: requesterDisplayName(row),
       requesterKind: toRequesterKind(row.requester_kind),
       chatId: Number(row.chat_id),
       amountMinor: Number(row.amount_minor),
