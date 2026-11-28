@@ -766,7 +766,9 @@ test('§9 refusals.log: one JSON object per refusal with the contract fields', (
   const lines = readFileSync(logPath, 'utf8').split('\n').filter((line) => line.trim() !== '')
   assert.equal(lines.length, 1)
   const record = JSON.parse(lines[0] ?? '{}') as Record<string, unknown>
-  assert.deepEqual(Object.keys(record), ['at', 'code', 'http_status', 'request_id', 'actor', 'source'])
+  // TC23: a line carries its refusals row id, so the video count is unique ids.
+  assert.deepEqual(Object.keys(record), ['id', 'at', 'code', 'http_status', 'request_id', 'actor', 'source'])
+  assert.equal(typeof record.id, 'number')
   assert.equal(record.at, T1.toISOString())
   assert.equal(record.code, 'NOT_APPROVER')
   assert.equal(record.http_status, 403)
