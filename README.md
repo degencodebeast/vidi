@@ -44,6 +44,7 @@ The demo names (Northwind Hosting, Quillstack Design, Parkline Domains) are inve
 - The Claude agent script's budget guard locks on the cost log's real path. Use one path for `AOH_ACTIONS_LOG` and make no hard link to that file: two hard links to one log get two locks, so two runs started at the same moment could each make one paid call.
 - If every timer on the device fails, the lens stops reading until it is restarted.
 - A demo cap (`AOH_CAP_USDC`) applies to new and amended requests only. A request created before a restart with a lower cap keeps its terms, and its "% of cap" can show more than 100%.
+- The pairing alert counts its quiet times on the server clock. If that clock jumps, or the backend is out of reach for more than 30 seconds, the alert can show for up to 6 seconds or soon after a decision.
 
 ## Future work
 

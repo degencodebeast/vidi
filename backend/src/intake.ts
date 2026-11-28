@@ -152,7 +152,8 @@ export function createIntake({
       config,
       telegram,
       pairing,
-      now: new Date(message.date * 1000),
+      // §8 L9: the server clock, as runUpdate uses, so a late delivery still shows the alert for 3 s.
+      now: clock(),
     })
     switch (outcome.kind) {
       case 'ignored':

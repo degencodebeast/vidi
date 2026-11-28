@@ -3,6 +3,10 @@ import { test } from 'node:test'
 import { L10_TEXT, L11_TEXT, UNKNOWN_APPROVE_TEXT } from '../src/lensCopy.ts'
 import { actionFor, menuChoiceTarget, menuGesture } from '../src/input.ts'
 import { Lens, WATCHDOG_MS, raceWait } from '../src/lensLoop.ts'
+import { buildLensView } from '../../backend/src/lensView.ts'
+import { createPairing } from '../../backend/src/pairing.ts'
+import { DecisionStore } from '../../backend/src/store.ts'
+import { termsHash } from '../../backend/src/terms.ts'
 
 const HASH = 'b'.repeat(64)
 
@@ -254,4 +258,42 @@ test('lens with every timer rejecting the loop sends no read storm', async () =>
     lens.stop()
   }
   assert.ok(reads <= 1, `${reads} reads in 1 s against a backend that fails at once`)
+})
+
+test('lens after an unknown approve never draws L9 as the next screen', async () => {
+  // The backend side: a real approve commits, then a pair attempt comes 3.5 s later.
+  const T0 = new Date('2026-11-27T10:00:00.000Z')
+  const store = new DecisionStore(':memory:')
+  const pairing = createPairing({ store, approver: '11', generateCode: () => '123456', generateToken: () => 'tok' })
+  pairing.issueCode({ now: T0 })
+  assert.equal(pairing.pair({ code: '123456', now: new Date(T0.getTime() + 1_000) }).status, 200)
+  const terms = { amountMinor: 780_000, currency: 'USDC', payee: 'Test Vendor A', reason: 'Q4 hosting' } as const
+  const requestId = store.create({
+    chatId: -100, requester: 'Test requester', requesterKind: 'human', requestMessageId: 5, terms: { ...terms },
+    now: new Date(T0.getTime() + 2_000), valid: true, actor: '22', source: 'telegram',
+  }).requestId
+  const approvedAt = new Date(T0.getTime() + 30_000)
+  store.lensDecision({ requestId, action: 'approve', termsHash: termsHash({ ...terms }), approver: true, actor: '11', now: approvedAt })
+  assert.equal(pairing.pair({ code: '000000', now: new Date(approvedAt.getTime() + 3_500) }).status, 403)
+  const backendView = buildLensView({ store, paired: true, now: new Date(approvedAt.getTime() + 4_000) })
+  store.close()
+
+  // The lens side: the approve answer is lost, then the lens reads that backend view.
+  const h = harness()
+  void h.lens.follow()
+  await tick()
+  h.reads()[0]!.answer(view([requestId], 'v1'))
+  await tick()
+  void h.lens.decide('approve', { requestId, termsHash: HASH })
+  await tick()
+  h.approves()[0]!.fail()
+  await tick(); await tick()
+  assert.equal(bodyOf(h), UNKNOWN_APPROVE_TEXT)
+  h.reads().at(-1)!.answer(backendView)
+  await tick()
+
+  const screen = h.lens.screen(0).screen
+  assert.notEqual(screen.banner.text, '! PAIRING REFUSED !')
+  assert.doesNotMatch(screen.body.text, /Nothing was approved\./)
+  h.lens.stop()
 })

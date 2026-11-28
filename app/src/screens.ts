@@ -26,7 +26,7 @@ export function clampIndex(index: number, cardCount: number): number {
 
 /**
  * Screen choice, first match wins (contract section 8): L11 > L10 > a result screen from `last_event`
- * (L3, L4, L4a, L6, approve_failed) > the card view (L5 if `voided`, else L7 if `why_asked`, else L1) > L0.
+ * (L3, L4, L4a, L6, L9, approve_failed) > the card view (L5 if `voided`, else L7 if `why_asked`, else L1) > L0.
  * `window` is always null in this build, so no confirming screen exists. `heard` takes the status line of
  * whichever of these is drawn; a heard `none` (L8) also takes the help line, except under a result screen.
  */
@@ -43,7 +43,7 @@ export function screenFor(state: LensState, index: number): Screen {
   return { ...screen, status: { text: heard, color: 2 } }
 }
 
-/** The result screen for `last_event` (L3, L4, L4a, approve_failed), or `null` when the event draws none. */
+/** The result screen for `last_event` (L3, L4, L4a, L6, L9, approve_failed), or `null` when the event draws none. */
 function resultScreen({ last_event }: LensView): Screen | null {
   if (last_event === null) return null
   if (last_event.kind === 'approve_failed') {

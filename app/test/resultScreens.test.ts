@@ -401,3 +401,23 @@ test('L6 ALREADY_DECIDED a long decider name is cut so the body stays within 40 
   assert.equal(emoji.body.text.isWellFormed(), true)
   assert.equal(refusedScreen('ALREADY_DECIDED', { ...fields, decided_by: 'Mag\nic' }).body.text, '#12 approved by Mag ic 14:32.')
 })
+
+test('L9 pair_locked: the lens draws the pairing alert with the design pack copy and no time', () => {
+  const pairLocked = { kind: 'pair_locked', at_display: '14:40' }
+  const s = screenFor(stateOf(body([card()], { last_event: pairLocked })), 0)
+  assert.deepEqual(s.banner, { text: '! PAIRING REFUSED !', color: 4 })
+  assert.deepEqual(lines(s.body.text), ['Someone tried to pair a second device.', 'This lens stays the paired one.'])
+  assert.equal(s.body.color, 3)
+  assert.doesNotMatch(everyText(s), /14:40/)
+  assert.equal(shownCard(stateOf(body([card()], { last_event: pairLocked })), 0), null)
+})
+
+test('L9 pair_locked: an alert with a wrong field is a malformed answer', () => {
+  assert.equal(lensViewFrom(body([], { last_event: { kind: 'pair_locked', at_display: 7 } })), null)
+})
+
+test("L9 never says 'Nothing was approved.'", () => {
+  const s = screenFor(stateOf(body([card()], { last_event: { kind: 'pair_locked', at_display: '14:40' } })), 0)
+  assert.equal(s.banner.text, '! PAIRING REFUSED !')
+  assert.doesNotMatch(everyText(s), /Nothing was approved/)
+})

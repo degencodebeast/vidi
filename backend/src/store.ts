@@ -275,6 +275,9 @@ export type LensDecisionInput = {
  */
 export type LensDecisionFollowUp = (result: DecisionResult, enqueue: (item: OutboxEnqueue) => number) => void
 
+/** §8 L9: the paired lens shows at most one pairing alert in this time. */
+export const PAIR_ALERT_GAP_MS = 30_000
+
 /** §8: `last_event` and `heard` show for 3 seconds. */
 export const LENS_SIGNAL_MS = 3_000
 
@@ -555,6 +558,8 @@ export class DecisionStore {
       (this.#db.prepare('PRAGMA table_info(pairing)').all() as { name: string }[]).map((column) => column.name),
     )
     if (!pairingColumns.has('approver_name')) this.#db.exec('ALTER TABLE pairing ADD COLUMN approver_name TEXT')
+    // §8 L9: when the paired lens last showed the pairing alert, for the one-per-30-s limit.
+    if (!pairingColumns.has('pair_alert_at')) this.#db.exec('ALTER TABLE pairing ADD COLUMN pair_alert_at TEXT')
     // §8 short-lived lens slots. Each holds one JSON payload until its `expires_at` (TC29: read lazily).
     this.#db.exec(`CREATE TABLE IF NOT EXISTS lens_signals (
       slot TEXT PRIMARY KEY CHECK (slot IN ('last_event', 'heard')),
@@ -1272,6 +1277,9 @@ export class DecisionStore {
     let nextExpiry: string | null = null
     for (const row of rows) {
       if (!signalLive(row.expires_at, now)) continue
+      // §8 L9: after a backward clock step a pair_locked slot would stay live until the clock catches up.
+      // It is read as expired once its end is more than 3 s ahead, so it never shows longer than 3 s.
+      if (row.slot === 'last_event' && Date.parse(row.expires_at) - now.getTime() > LENS_SIGNAL_MS && (JSON.parse(row.payload) as LensEvent).kind === 'pair_locked') continue
       if (row.slot === 'last_event') lastEvent = JSON.parse(row.payload) as LensEvent
       if (row.slot === 'heard') heard = JSON.parse(row.payload) as LensHeard
       if (nextExpiry === null || Date.parse(row.expires_at) < Date.parse(nextExpiry)) nextExpiry = row.expires_at
@@ -1629,6 +1637,7 @@ export class DecisionStore {
       const locked = this.pairedDevice()
       if (locked !== null) {
         this.#recordRefusal({ at: now.toISOString(), code: 'PAIR_LOCKED', actor, source: 'pair' }, enqueue)
+        this.#setPairLockedEvent(now)
         return { paired: false, code: 'PAIR_LOCKED' } as const
       }
 
@@ -1681,7 +1690,33 @@ export class DecisionStore {
   }): void {
     this.#transaction(at, (enqueue) => {
       this.#recordRefusal({ at: at.toISOString(), code, actor, source }, enqueue)
+      if (code === 'PAIR_LOCKED') this.#setPairLockedEvent(at)
     })
+  }
+
+  /**
+   * §8 L9: a pair attempt after the lock shows the alert on the paired lens, in the refusal's own
+   * transaction. It carries only the time: never the code tried, the device token or the actor.
+   * Two limits keep an attempt from hiding the lens (the pair route needs no login):
+   * - no alert within PAIR_ALERT_GAP_MS after a result of another kind (approved, held, refused, ...)
+   *   was set, live or expired, so L9 never shows right after a decision;
+   *   the slot row is only ever replaced, so its set time is its `expires_at` less LENS_SIGNAL_MS;
+   * - at most one alert per PAIR_ALERT_GAP_MS, from the stored time of the last one shown.
+   * A limited attempt keeps its 403 and its refusal line.
+   */
+  #setPairLockedEvent(now: Date): void {
+    const setAt = this.#writtenAt ?? now
+    const slot = this.#db.prepare("SELECT payload, expires_at FROM lens_signals WHERE slot = 'last_event'").get() as
+      | { payload: string; expires_at: string }
+      | undefined
+    if (slot !== undefined && (JSON.parse(slot.payload) as LensEvent).kind !== 'pair_locked') {
+      const resultSetAt = Date.parse(slot.expires_at) - LENS_SIGNAL_MS
+      if (setAt.getTime() - resultSetAt < PAIR_ALERT_GAP_MS) return
+    }
+    const last = this.#db.prepare('SELECT pair_alert_at FROM pairing LIMIT 1').get() as { pair_alert_at: string | null } | undefined
+    if (last?.pair_alert_at != null && setAt.getTime() - Date.parse(last.pair_alert_at) < PAIR_ALERT_GAP_MS) return
+    this.#db.prepare('UPDATE pairing SET pair_alert_at = ?').run(setAt.toISOString())
+    this.#setSignal('last_event', { kind: 'pair_locked', at_display: clock(setAt.toISOString()) }, now)
   }
 
   /**

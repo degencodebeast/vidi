@@ -5,8 +5,12 @@ import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
 import { request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import type { RefusalRecord } from '../src/contract.ts'
 import { loadConfig } from '../src/config.ts'
+import { clock } from '../src/copy.ts'
+import { buildLensView } from '../src/lensView.ts'
+import { termsHash } from '../src/terms.ts'
 import { startHttp } from '../src/http.ts'
 import { createIntake } from '../src/intake.ts'
 import {
@@ -463,6 +467,327 @@ test('§9 BAD_PAIR_CODE a large body answers 401 and writes its refusals.log lin
   const records = logRecords(logPath)
   assert.equal(records.filter((record) => record.code === 'BAD_PAIR_CODE').length, 1)
   assert.equal(records.at(-1)?.http_status, 401)
+})
+
+// ---------------------------------------------------------------- §8 pair_locked (L9)
+
+/** The `last_event` the paired lens reads at `now`, and the payload version. */
+function lensEvent(store: DecisionStore, now: Date): { event: unknown; version: string } {
+  const view = buildLensView({ store, paired: true, now })
+  assert.equal(view.paired, true)
+  if (view.paired !== true) throw new Error('unreachable')
+  return { event: view.last_event, version: view.version }
+}
+
+test('§8 pair_locked: a second POST /api/pair keeps 403 PAIR_LOCKED and sets last_event pair_locked on the paired lens', async () => {
+  const { pairing, store, logPath } = openPairing()
+  const { code } = pairing.issueCode({ now: T0 })
+  assert.equal(pairing.pair({ code, now: new Date(T0.getTime() + 1_000) }).status, 200)
+  const at = new Date(T0.getTime() + 2_000)
+  const before = lensEvent(store, at)
+  assert.equal(before.event, null)
+
+  assertRefused(pairing.pair({ code: '654321', now: at }), 403, 'PAIR_LOCKED')
+
+  const after = lensEvent(store, at)
+  assert.deepEqual(after.event, { kind: 'pair_locked', at_display: clock(at.toISOString()) })
+  assert.notEqual(after.version, before.version)
+  assert.equal(logRecords(logPath).at(-1)?.code, 'PAIR_LOCKED')
+  assert.equal(logRecords(logPath).at(-1)?.source, 'pair')
+  store.close()
+})
+
+test('§8 pair_locked: a later /pair in Telegram sets last_event pair_locked and keeps the one refusal reply', async () => {
+  const { pairing, store } = openPairing()
+  const { code } = pairing.issueCode({ now: T0 })
+  assert.equal(pairing.pair({ code, now: new Date(T0.getTime() + 1_000) }).status, 200)
+  const tg = fakeTelegram()
+  const at = new Date(T0.getTime() + 2_000)
+
+  const outcome = await handlePairCommand({ message: privateMessage('/pair', APPROVER, 7), config, telegram: tg.port, pairing, now: at })
+
+  assert.deepEqual(outcome, { kind: 'refused', code: 'PAIR_LOCKED' })
+  assert.equal(tg.sent.length, 1)
+  assert.deepEqual(lensEvent(store, at).event, { kind: 'pair_locked', at_display: clock(at.toISOString()) })
+  store.close()
+})
+
+test('§8 pair_locked: the lens alert carries no pairing code and no device token', () => {
+  const { pairing, store } = openPairing({ code: '424242', token: 'secret-device-token' })
+  const { code } = pairing.issueCode({ now: T0 })
+  assert.equal(pairing.pair({ code, now: new Date(T0.getTime() + 1_000) }).status, 200)
+  const at = new Date(T0.getTime() + 2_000)
+
+  pairing.pair({ code: '424242', now: at })
+
+  const event = lensEvent(store, at).event as Record<string, unknown>
+  assert.deepEqual(Object.keys(event).sort(), ['at_display', 'kind'])
+  const text = JSON.stringify(event)
+  assert.doesNotMatch(text, /424242/)
+  assert.doesNotMatch(text, /secret-device-token/)
+  store.close()
+})
+
+test('§8 pair_locked: the alert clears 3 seconds after it is set', () => {
+  const { pairing, store } = openPairing()
+  const { code } = pairing.issueCode({ now: T0 })
+  assert.equal(pairing.pair({ code, now: new Date(T0.getTime() + 1_000) }).status, 200)
+  const first = new Date(T0.getTime() + 60_000)
+  pairing.pair({ code: '111111', now: first })
+  assert.deepEqual(lensEvent(store, new Date(first.getTime() + 2_999)).event, { kind: 'pair_locked', at_display: clock(first.toISOString()) })
+  assert.equal(lensEvent(store, new Date(first.getTime() + 3_000)).event, null)
+  store.close()
+})
+
+test('§8 pair_locked from a /pair delivered 4 s late still shows for 3 s at server time', async () => {
+  const { pairing, store, setNow } = openPairing()
+  const { code } = pairing.issueCode({ now: T0 })
+  assert.equal(pairing.pair({ code, now: new Date(T0.getTime() + 1_000) }).status, 200)
+  const serverNow = new Date(T0.getTime() + 30_000)
+  setNow(serverNow)
+  const tg = fakeTelegram()
+  const intake = createIntake({ config, store, telegram: tg.port, startedAt: T0, pairing, clock: () => serverNow })
+  const sentAt = new Date(serverNow.getTime() - 4_000)
+  const message = { ...privateMessage('/pair', APPROVER, 9), date: Math.floor(sentAt.getTime() / 1000) }
+
+  await intake.handle({ update_id: 9, message })
+
+  assert.deepEqual(lensEvent(store, serverNow).event, { kind: 'pair_locked', at_display: clock(serverNow.toISOString()) })
+  assert.notEqual(lensEvent(store, new Date(serverNow.getTime() + 2_999)).event, null)
+  assert.equal(lensEvent(store, new Date(serverNow.getTime() + 3_000)).event, null)
+  store.close()
+})
+
+const LIVE_TERMS = { amountMinor: 215_000, currency: 'USDC', payee: 'Test Vendor C', reason: 'Booth rental' } as const
+
+/** A paired store with one pending request, ready for a lens decision. */
+function pairedWithRequest(): { pairing: Pairing; store: DecisionStore; requestId: number } {
+  const { pairing, store } = openPairing()
+  const { code } = pairing.issueCode({ now: T0 })
+  assert.equal(pairing.pair({ code, now: new Date(T0.getTime() + 1_000) }).status, 200)
+  const requestId = store.create({
+    chatId: GROUP, requester: 'Test requester', requesterKind: 'human', requestMessageId: 5, terms: { ...LIVE_TERMS },
+    now: new Date(T0.getTime() + 2_000), valid: true, actor: String(TEAMMATE), source: 'telegram',
+  }).requestId
+  return { pairing, store, requestId }
+}
+
+/** A live decision result on the lens, then a pair attempt 200 ms later: the result must stay. */
+function assertLiveResultStays(action: 'hold' | 'approve', shown: 'held' | 'approved'): void {
+  const { pairing, store, requestId } = pairedWithRequest()
+  const decidedAt = new Date(T0.getTime() + 30_000)
+  store.lensDecision({ requestId, action, termsHash: termsHash({ ...LIVE_TERMS }), approver: true, actor: String(APPROVER), now: decidedAt })
+  assert.equal((lensEvent(store, decidedAt).event as { kind: string } | null)?.kind, shown)
+
+  const attemptAt = new Date(decidedAt.getTime() + 200)
+  assertRefused(pairing.pair({ code: '000000', now: attemptAt }), 403, 'PAIR_LOCKED')
+
+  assert.equal((lensEvent(store, attemptAt).event as { kind: string } | null)?.kind, shown)
+  assert.equal(store.refusals().at(-1)?.code, 'PAIR_LOCKED')
+  store.close()
+}
+
+test('§8 pair_locked does not replace a live held result', () => assertLiveResultStays('hold', 'held'))
+
+test('§8 pair_locked does not replace a live approved result', () => assertLiveResultStays('approve', 'approved'))
+
+test("§8 pair_locked after a lens approve keeps L3 (TC58: never 'Nothing was approved.' after a real approve)", () => {
+  const { pairing, store, requestId } = pairedWithRequest()
+  const approvedAt = new Date(T0.getTime() + 30_000)
+  store.lensDecision({ requestId, action: 'approve', termsHash: termsHash({ ...LIVE_TERMS }), approver: true, actor: String(APPROVER), now: approvedAt })
+  const attemptAt = new Date(approvedAt.getTime() + 500)
+
+  assertRefused(pairing.pair({ code: '000000', now: attemptAt }), 403, 'PAIR_LOCKED')
+
+  const event = lensEvent(store, attemptAt).event as { kind: string; request_id?: number } | null
+  assert.equal(event?.kind, 'approved')
+  assert.equal(event?.request_id, requestId)
+  assert.equal(store.get(requestId)?.state, 'approved')
+  store.close()
+})
+
+test('§8 pair_locked does not replace a live approve_failed result', () => {
+  const { pairing, store, requestId } = pairedWithRequest()
+  store.read((db) => db.exec("CREATE TRIGGER fail_grant BEFORE INSERT ON grants BEGIN SELECT RAISE(ABORT, 'test store error'); END"))
+  const failedAt = new Date(T0.getTime() + 30_000)
+  assert.throws(() =>
+    store.lensDecision({ requestId, action: 'approve', termsHash: termsHash({ ...LIVE_TERMS }), approver: true, actor: String(APPROVER), now: failedAt }),
+  )
+  assert.deepEqual(lensEvent(store, failedAt).event, { kind: 'approve_failed', request_id: requestId })
+  const attemptAt = new Date(failedAt.getTime() + 500)
+
+  assertRefused(pairing.pair({ code: '000000', now: attemptAt }), 403, 'PAIR_LOCKED')
+
+  assert.deepEqual(lensEvent(store, attemptAt).event, { kind: 'approve_failed', request_id: requestId })
+  store.close()
+})
+
+test('§8 pair_locked wrong pair codes every 2.5 s hide a pending card at most 5 s in 30 s', () => {
+  const { pairing, store } = pairedWithRequest()
+  const start = new Date(T0.getTime() + 30_000)
+  const STEP_MS = 100
+  let hiddenMs = 0
+  for (let t = 0; t < 30_000; t += STEP_MS) {
+    const now = new Date(start.getTime() + t)
+    if (t % 2_500 === 0) assertRefused(pairing.pair({ code: '000000', now }), 403, 'PAIR_LOCKED')
+    const view = buildLensView({ store, paired: true, now })
+    if (view.paired !== true) throw new Error('unreachable')
+    assert.equal(view.cards.length, 1)
+    if (view.last_event?.kind === 'pair_locked') hiddenMs += STEP_MS
+  }
+  assert.ok(hiddenMs > 0, 'the first attempt shows the alert')
+  assert.ok(hiddenMs <= 5_000, `the alert hid the pending card for ${hiddenMs} ms in 30 s`)
+  store.close()
+})
+
+test('§8 pair_alert_at column is added to an older database file and its pairing row stays', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'aoh-pair-alert-'))
+  const dbPath = join(dir, 'decisions.db')
+  const first = new DecisionStore(dbPath, { refusalsPath: join(dir, 'refusals.log') })
+  const firstPairing = createPairing({ store: first, approver: String(APPROVER), generateCode: () => '123456', generateToken: () => 'old-device-token' })
+  firstPairing.issueCode({ now: T0 })
+  assert.equal(firstPairing.pair({ code: '123456', now: new Date(T0.getTime() + 1_000) }).status, 200)
+  first.close()
+  // An older file: the pairing table as it was before the alert time was stored.
+  const old = new DatabaseSync(dbPath)
+  old.exec('ALTER TABLE pairing DROP COLUMN pair_alert_at')
+  old.close()
+
+  const store = new DecisionStore(dbPath, { refusalsPath: join(dir, 'refusals.log') })
+  const columns = store.read((db) => (db.prepare('PRAGMA table_info(pairing)').all() as { name: string }[]).map((column) => column.name))
+  assert.ok(columns.includes('pair_alert_at'))
+  assert.equal(store.pairedDevice()?.deviceToken, 'old-device-token')
+  const pairing = createPairing({ store, approver: String(APPROVER), generateToken: () => 'second-token' })
+  const at = new Date(T0.getTime() + 60_000)
+  assertRefused(pairing.pair({ code: '654321', now: at }), 403, 'PAIR_LOCKED')
+  assert.deepEqual(lensEvent(store, at).event, { kind: 'pair_locked', at_display: clock(at.toISOString()) })
+  assert.equal(store.pairedDevice()?.deviceToken, 'old-device-token')
+  store.close()
+})
+
+test('§8 pair_locked within 30 s after a lens approve shows no alert (TC58)', () => {
+  const { pairing, store, requestId } = pairedWithRequest()
+  const approvedAt = new Date(T0.getTime() + 30_000)
+  store.lensDecision({ requestId, action: 'approve', termsHash: termsHash({ ...LIVE_TERMS }), approver: true, actor: String(APPROVER), now: approvedAt })
+  const before = store.refusals().length
+
+  for (const offset of [3_000, 10_000, 29_000]) {
+    const attemptAt = new Date(approvedAt.getTime() + offset)
+    assertRefused(pairing.pair({ code: '000000', now: attemptAt }), 403, 'PAIR_LOCKED')
+    const event = lensEvent(store, attemptAt).event as { kind: string } | null
+    assert.notEqual(event?.kind, 'pair_locked', `an alert shows ${offset} ms after the approve`)
+  }
+  assert.equal(store.refusals().length, before + 3)
+
+  const later = new Date(approvedAt.getTime() + 31_000)
+  assertRefused(pairing.pair({ code: '000000', now: later }), 403, 'PAIR_LOCKED')
+  assert.deepEqual(lensEvent(store, later).event, { kind: 'pair_locked', at_display: clock(later.toISOString()) })
+  store.close()
+})
+
+test('§8 pair_locked after an approve never hides a pending card more than 5 s in 30 s', () => {
+  const { pairing, store, requestId } = pairedWithRequest()
+  store.create({
+    chatId: GROUP, requester: 'Test requester', requesterKind: 'human', requestMessageId: 6, terms: { ...LIVE_TERMS, payee: 'Test Vendor D' },
+    now: new Date(T0.getTime() + 2_500), valid: true, actor: String(TEAMMATE), source: 'telegram',
+  })
+  const approvedAt = new Date(T0.getTime() + 30_000)
+  store.lensDecision({ requestId, action: 'approve', termsHash: termsHash({ ...LIVE_TERMS }), approver: true, actor: String(APPROVER), now: approvedAt })
+  const STEP_MS = 100
+  let hiddenMs = 0
+  for (let t = 0; t < 30_000; t += STEP_MS) {
+    const now = new Date(approvedAt.getTime() + t)
+    if (t % 2_500 === 0) assertRefused(pairing.pair({ code: '000000', now }), 403, 'PAIR_LOCKED')
+    const view = buildLensView({ store, paired: true, now })
+    if (view.paired !== true) throw new Error('unreachable')
+    assert.equal(view.cards.length, 1)
+    if (view.last_event !== null) hiddenMs += STEP_MS
+  }
+  assert.ok(hiddenMs <= 5_000, `the pending card was hidden for ${hiddenMs} ms in 30 s`)
+  store.close()
+})
+
+test('§8 pair_locked after a backward clock step shows at most 3 s', () => {
+  const { pairing, store } = pairedWithRequest()
+  const at = new Date(T0.getTime() + 60_000)
+  assertRefused(pairing.pair({ code: '000000', now: at }), 403, 'PAIR_LOCKED')
+  // The server clock steps back one hour; read the lens every second until it passes the alert again.
+  const back = new Date(at.getTime() - 3_600_000)
+  let shownMs = 0
+  for (let t = 0; t < 3_700_000; t += 1_000) {
+    if ((lensEvent(store, new Date(back.getTime() + t)).event as { kind?: string } | null)?.kind === 'pair_locked') shownMs += 1_000
+  }
+  assert.ok(shownMs <= 3_000, `the alert showed for ${shownMs} ms after the clock step`)
+  store.close()
+})
+
+test('§8 a /pair code lives ten minutes from server receipt', async () => {
+  const { pairing, store, setNow } = openPairing()
+  const sentAt = new Date(T0.getTime() + 20_000)
+  const serverNow = new Date(sentAt.getTime() + 4_000)
+  setNow(serverNow)
+  const tg = fakeTelegram()
+  const intake = createIntake({ config, store, telegram: tg.port, startedAt: T0, pairing, clock: () => serverNow })
+  const message = { ...privateMessage('/pair', APPROVER, 10), date: sentAt.getTime() / 1000 }
+
+  const outcome = await intake.handle({ update_id: 10, message })
+
+  assert.equal(outcome.kind, 'pair_code')
+  assert.equal(store.currentPairCode()?.expiresAt, new Date(serverNow.getTime() + TEN_MINUTES_MS).toISOString())
+  store.close()
+})
+
+test('§8 pair_locked after an approve whose answer was lost shows no L9 (TC58)', () => {
+  const { pairing, store, requestId } = pairedWithRequest()
+  const approvedAt = new Date(T0.getTime() + 30_000)
+  store.lensDecision({ requestId, action: 'approve', termsHash: termsHash({ ...LIVE_TERMS }), approver: true, actor: String(APPROVER), now: approvedAt })
+  assert.equal(store.get(requestId)?.state, 'approved')
+  assertRefused(pairing.pair({ code: '000000', now: new Date(approvedAt.getTime() + 3_500) }), 403, 'PAIR_LOCKED')
+
+  const view = buildLensView({ store, paired: true, now: new Date(approvedAt.getTime() + 4_000) })
+  if (view.paired !== true) throw new Error('unreachable')
+  assert.notEqual(view.last_event?.kind, 'pair_locked')
+  assert.equal(view.last_decision?.state, 'approved')
+  store.close()
+})
+
+test('§8 pair_locked repeated attempts show at most one alert per 30 s and the card returns', () => {
+  const { pairing, store } = pairedWithRequest()
+  const start = new Date(T0.getTime() + 30_000)
+  const alerts: string[] = []
+  let cardShownWhileAttacked = false
+  let refused = 0
+  let previous: unknown = null
+  for (let t = 0; t < 60_000; t += 500) {
+    const now = new Date(start.getTime() + t)
+    if (t % 2_500 === 0) {
+      assertRefused(pairing.pair({ code: '000000', now }), 403, 'PAIR_LOCKED')
+      refused += 1
+    }
+    const view = buildLensView({ store, paired: true, now })
+    if (view.paired !== true) throw new Error('unreachable')
+    const event = view.last_event
+    if (event?.kind === 'pair_locked' && (previous as { kind?: string } | null)?.kind !== 'pair_locked') alerts.push(now.toISOString())
+    if (event === null && view.cards.length === 1 && t < 30_000) cardShownWhileAttacked = true
+    previous = event
+  }
+
+  assert.deepEqual(alerts, [start.toISOString(), new Date(start.getTime() + 30_000).toISOString()])
+  assert.equal(cardShownWhileAttacked, true)
+  assert.equal(store.refusals().filter((row) => row.code === 'PAIR_LOCKED').length, refused)
+  store.close()
+})
+
+test('§8 pair_locked: a wrong code before pairing and a /pair from a non-approver set no lens alert', async () => {
+  const { pairing, store } = openPairing()
+  pairing.issueCode({ now: T0 })
+  const at = new Date(T0.getTime() + 1_000)
+  assertRefused(pairing.pair({ code: '000000', now: at }), 401, 'BAD_PAIR_CODE')
+  const tg = fakeTelegram()
+  await handlePairCommand({ message: privateMessage('/pair', TEAMMATE, 8), config, telegram: tg.port, pairing, now: at })
+
+  assert.equal(lensEvent(store, at).event, null)
+  store.close()
 })
 
 // ---------------------------------------------------------------- §9 NOT_PAIRED
