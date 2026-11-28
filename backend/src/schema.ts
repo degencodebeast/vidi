@@ -29,6 +29,8 @@ export const SCHEMA_SQL = `
     approve_attempt_id TEXT,
     why_asked INTEGER NOT NULL DEFAULT 0,
     teammate_reply TEXT,
+    held_by TEXT,
+    held_at TEXT,
     last_decision_state TEXT,
     last_decision_at TEXT,
     created_at TEXT NOT NULL
@@ -93,7 +95,8 @@ export const SCHEMA_SQL = `
     http_status INTEGER NOT NULL,
     request_id INTEGER,
     actor TEXT NOT NULL,
-    source TEXT NOT NULL CHECK (source IN ('telegram', 'lens', 'voice', 'hook', 'grant', 'consume', 'pair'))
+    source TEXT NOT NULL CHECK (source IN ('telegram', 'lens', 'voice', 'hook', 'grant', 'consume', 'pair')),
+    terms_hash TEXT
   );
 
   CREATE TABLE IF NOT EXISTS processed_updates (
