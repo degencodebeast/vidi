@@ -138,21 +138,31 @@ export function repoRoots(root = ROOT) {
 }
 
 /**
- * Where a path really lands, even when it does not exist yet. Each part is looked at with lstat: a link is followed
- * (a link that points nowhere too), and the existing part gets its true letter case from the disk.
+ * Where a path really lands, even when it does not exist yet. The raw parts are walked in order, the way the OS does it:
+ * a link (one that points nowhere too) is followed from where it sits, ".." goes up from the real folder reached so far,
+ * and "." does nothing. The path is never tidied as text first, because "link/.." is not the folder that holds the link.
+ * The existing part gets its true letter case from the disk.
  */
-export function realTarget(p, depth = 0) {
-  if (depth > 40) throw new Error('too many links in a path')
-  const parts = resolve(p).split(sep).filter(Boolean)
-  let cur = sep
-  for (let i = 0; i < parts.length; i++) {
-    const next = join(cur, parts[i]), rest = parts.slice(i + 1)
+export function realTarget(p) {
+  const queue = (isAbsolute(p) ? p : process.cwd() + sep + p).split(sep)
+  let cur = sep, steps = 0
+  const missing = []
+  while (queue.length) {
+    const part = queue.shift()
+    if (part === '' || part === '.') continue
+    if (part === '..') { if (missing.length) missing.pop(); else cur = dirname(cur); continue }
+    if (missing.length) { missing.push(part); continue }
+    const next = join(cur, part)
     let st
-    try { st = lstatSync(next) } catch { return join(realpathSync.native(cur), parts[i], ...rest) }
-    if (st.isSymbolicLink()) return realTarget(join(resolve(cur, readlinkSync(next)), ...rest), depth + 1)
-    cur = next
+    try { st = lstatSync(next) } catch { missing.push(part); continue }
+    if (st.isSymbolicLink()) {
+      if (++steps > 40) throw new Error('too many links in a path')
+      const target = readlinkSync(next)
+      if (isAbsolute(target)) cur = sep
+      queue.unshift(...target.split(sep))
+    } else cur = next
   }
-  return realpathSync.native(cur)
+  return join(realpathSync.native(cur), ...missing)
 }
 
 export function isInsideRepo(p, roots = repoRoots()) {

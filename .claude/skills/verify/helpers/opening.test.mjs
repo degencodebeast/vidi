@@ -220,3 +220,46 @@ describe('Claim rules: review findings on the clip and output guard', () => {
     assert.deepEqual(found, ['a-notes.txt', 'b.dat', 'c.bin', 'd.bin', 'e.bin', 'f.thing', 'g.gif', 'h.mpeg'])
   })
 })
+
+describe('Claim rules: dot-dot after a link', () => {
+  const REPO = join(here, '..', '..', '..', '..')
+  const raw = (...parts) => parts.join('/') // path.join would remove the ".." as text; the helper must see it
+
+  test('Claim rules: a link followed by .. into the repo is refused', { skip: !ffmpegOk && 'no ffmpeg' }, () => {
+    const d = tmp(), clip = synthClip(d)
+    symlinkSync(join(REPO, 'app', 'src'), join(d, 'lnk'))
+    // lnk/.. is the repo's app folder, so lnk/../test is app/test.
+    const out = raw(d, 'lnk', '..', 'test', 'dd-out.mp4')
+    assert.equal(op.isInsideRepo(out), true)
+    const r = run(['--clip', clip, '--frames', FRAME, '--out', out, '--duration', '1'])
+    assert.equal(r.status, 1)
+    assert.match(r.stderr, /inside the repo/i)
+    assert.ok(!existsSync(join(REPO, 'app', 'test', 'dd-out.mp4')))
+    // a clip reached the same way is refused too
+    const c = run(['--clip', raw(d, 'lnk', '..', 'package.json'), '--frames', FRAME, '--out', join(tmp(), 'o.mp4'), '--duration', '1'])
+    assert.equal(c.status, 1)
+    assert.match(c.stderr, /inside the repo/i)
+  })
+
+  test('Claim rules: .. after a dangling link and after a chain of links is refused', { skip: !ffmpegOk && 'no ffmpeg' }, () => {
+    const d = tmp(), clip = synthClip(d)
+    symlinkSync(join(REPO, 'evidence', 'no-such-dir'), join(d, 'dangling'))
+    symlinkSync(join(REPO, 'app', 'src'), join(d, 'a'))
+    symlinkSync('a/../test', join(d, 'b')) // a relative link: d/a/../test is the repo's app/test
+    for (const out of [raw(d, 'dangling', '..', 'dd-out.mp4'), raw(d, 'b', 'dd-out.mp4'), raw(d, 'b', '..', 'src', '..', 'dd-out.mp4')]) {
+      assert.equal(op.isInsideRepo(out), true, out)
+      const r = run(['--clip', clip, '--frames', FRAME, '--out', out, '--duration', '1'])
+      assert.equal(r.status, 1, out)
+    }
+    for (const dir of ['evidence', join('app', 'test'), 'app']) assert.ok(!existsSync(join(REPO, dir, 'dd-out.mp4')), dir)
+  })
+
+  test('Claim rules: a path outside the repo stays allowed, with .. and links', () => {
+    const d = tmp(), other = tmp()
+    mkdirSync(join(d, 'x'))
+    symlinkSync(other, join(d, 'out-link'))
+    assert.equal(op.isInsideRepo(`${d}/x/../o.mp4`), false)
+    assert.equal(op.isInsideRepo(`${d}/out-link/../o.mp4`), false)
+    assert.equal(op.isInsideRepo(`${d}/out-link/sub/./o.mp4`), false)
+  })
+})
