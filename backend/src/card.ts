@@ -246,11 +246,25 @@ export function createCardService({
     if (request !== null) editCard(request, enqueue)
   }
 
+  /**
+   * A reply for a request whose card is not sent yet waits for the card in the outbox, then goes
+   * as a thread reply to it, or as a plain message when the card send failed for good (§4 S4-13).
+   */
   function replyInThread(
     enqueue: Enqueue,
-    { chatId, cardMessageId, text }: { chatId: number; cardMessageId: number | null; text: string },
+    {
+      chatId,
+      cardMessageId,
+      text,
+      requestId,
+    }: { chatId: number; cardMessageId: number | null; text: string; requestId?: number },
   ): void {
-    enqueue({ kind: 'telegram_send', chatId, text, ...(cardMessageId === null ? {} : { replyToMessageId: cardMessageId }) })
+    if (cardMessageId !== null) {
+      enqueue({ kind: 'telegram_send', chatId, text, replyToMessageId: cardMessageId })
+      return
+    }
+    const waitsForCard = requestId !== undefined && store.get(requestId) !== null
+    enqueue({ kind: 'telegram_send', chatId, text, ...(waitsForCard ? { afterCardOf: requestId } : {}) })
   }
 
   function finishHold(
@@ -274,11 +288,11 @@ export function createCardService({
     },
   ): CardOutcome {
     if (result.state === 'unknown') {
-      replyInThread(enqueue, { chatId, cardMessageId, text: cardRefusalText.unknown(requestId) })
+      replyInThread(enqueue, { chatId, cardMessageId, requestId, text: cardRefusalText.unknown(requestId) })
       return { kind: 'unknown', action: 'hold', requestId }
     }
     if (result.code !== null) {
-      replyInThread(enqueue, { chatId, cardMessageId, text: refusalText(result.code) })
+      replyInThread(enqueue, { chatId, cardMessageId, requestId, text: refusalText(result.code) })
       // S4-29: a stale button updates the card to the current state.
       if (result.code === 'STALE_TERMS') refresh(requestId, enqueue)
       return { kind: 'refused', action: 'hold', requestId, code: result.code }
@@ -290,6 +304,7 @@ export function createCardService({
     replyInThread(enqueue, {
       chatId,
       cardMessageId: request?.cardMessageId ?? cardMessageId,
+      requestId,
       text: `HELD #${requestId} ${payee}: ${reason ?? 'not now'}`,
     })
     if (request !== null) editCard(request, enqueue, { heldBy: actorName, now })
@@ -368,6 +383,23 @@ export function createCardService({
     return { kind: 'refused', action: 'hold', requestId: 0, code: 'BAD_FORMAT' }
   }
 
+  /**
+   * §7 S7-05: the request of the replied card. A known copy resolves through `card_messages`. A copy
+   * whose send answer was lost (an unknown result, then a resend) is not known by id, so the
+   * replied message's own keyboard names it, when that message is from this bot.
+   */
+  function repliedCardRequestId(chatId: number, replyTo: TgMessage): number | null {
+    const known = store.requestIdByCardMessage({ chatId, cardMessageId: replyTo.message_id })
+    if (known !== null) return known
+    const from = replyTo.from
+    if (from?.is_bot !== true || from.username?.toLowerCase() !== botUsername.toLowerCase()) return null
+    for (const button of replyTo.reply_markup?.inline_keyboard?.flat() ?? []) {
+      const callback = parseCallbackData(button.callback_data)
+      if (callback !== null && store.get(callback.requestId)?.chatId === chatId) return callback.requestId
+    }
+    return null
+  }
+
   function handleHoldCommand(message: TgMessage, enqueue: Enqueue): CardOutcome {
     const from = message.from
     if (message.text === undefined || from === undefined) {
@@ -377,10 +409,7 @@ export function createCardService({
     if (command.kind === 'not_hold') return { kind: 'ignored', action: 'hold', why: 'not a hold command' }
 
     const replyTo = message.reply_to_message
-    const repliedRequestId =
-      replyTo === undefined
-        ? null
-        : store.requestIdByCardMessage({ chatId: message.chat.id, cardMessageId: replyTo.message_id })
+    const repliedRequestId = replyTo === undefined ? null : repliedCardRequestId(message.chat.id, replyTo)
 
     let requestId: number
     let reason: string | undefined

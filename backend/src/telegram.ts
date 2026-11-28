@@ -19,7 +19,7 @@ export type TelegramPort = {
   answerCallbackQuery(input: { callbackQueryId: string; text?: string }): Promise<void>
 }
 
-export type TgUser = { id: number; is_bot: boolean; first_name: string; last_name?: string }
+export type TgUser = { id: number; is_bot: boolean; first_name: string; last_name?: string; username?: string }
 export type TgMessage = {
   message_id: number
   date: number
@@ -28,6 +28,8 @@ export type TgMessage = {
   text?: string
   migrate_to_chat_id?: number
   reply_to_message?: TgMessage
+  /** Telegram includes a replied message's inline keyboard, so a reply can name the card it answers. */
+  reply_markup?: { inline_keyboard?: InlineKeyboardButton[][] }
 }
 export type TgCallbackQuery = {
   id: string

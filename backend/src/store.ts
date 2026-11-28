@@ -510,6 +510,19 @@ export class DecisionStore {
     if (!pairColumns.has('wrong_attempts')) {
       this.#db.exec('ALTER TABLE pair_codes ADD COLUMN wrong_attempts INTEGER NOT NULL DEFAULT 0')
     }
+    // Every sent copy of a request card (§7 S7-05): a resent card has more than one message id,
+    // and a reply to any copy holds that card. The latest row is the copy that card edits target.
+    this.#db.exec(`
+      CREATE TABLE IF NOT EXISTS card_messages (
+        chat_id INTEGER NOT NULL,
+        message_id INTEGER NOT NULL,
+        request_id INTEGER NOT NULL REFERENCES requests(id),
+        PRIMARY KEY (chat_id, message_id)
+      );
+      CREATE INDEX IF NOT EXISTS card_messages_request ON card_messages (request_id);
+      INSERT OR IGNORE INTO card_messages (chat_id, message_id, request_id)
+        SELECT chat_id, card_message_id, id FROM requests WHERE card_message_id IS NOT NULL ORDER BY id;
+    `)
   }
 
   /**
@@ -977,12 +990,18 @@ export class DecisionStore {
     return this.#transaction(now, work)
   }
 
+  /**
+   * Links one sent card message to its request. Card housekeeping only: it writes `card_messages`
+   * and never a decision field, so it runs for a consumed or refused record too (§12 W4), and a
+   * card sent after its request is final still answers a reply /hold (§4 evaluation order).
+   */
   setCardMessageId({ requestId, cardMessageId }: { requestId: number; cardMessageId: number }): void {
     this.#transaction(new Date(), () => {
-      const row = this.#db.prepare('SELECT state FROM requests WHERE id = ?').get(requestId) as { state: string } | undefined
-      // §12 W4: a consumed or refused record is final; these card-housekeeping writes never edit it.
-      if (row === undefined || isFinalState(row.state)) return
-      this.#db.prepare('UPDATE requests SET card_message_id = ? WHERE id = ?').run(cardMessageId, requestId)
+      const row = this.#db.prepare('SELECT chat_id FROM requests WHERE id = ?').get(requestId) as { chat_id: number } | undefined
+      if (row === undefined) return
+      this.#db
+        .prepare('INSERT OR IGNORE INTO card_messages (chat_id, message_id, request_id) VALUES (?, ?, ?)')
+        .run(row.chat_id, cardMessageId, requestId)
     })
   }
 
@@ -1019,7 +1038,7 @@ export class DecisionStore {
       termsHash: row.terms_hash,
       state: toDecisionState(row.state),
       version: Number(versionRow?.version ?? 1),
-      cardMessageId: row.card_message_id,
+      cardMessageId: this.#latestCardMessage(requestId),
       requestMessageId: row.request_message_id,
       requestKey: row.request_key,
       whyAsked: Number(row.why_asked) === 1,
@@ -1039,12 +1058,20 @@ export class DecisionStore {
     return rows.map((row) => this.get(row.id)).filter((row): row is RequestSnapshot => row !== null)
   }
 
-  /** Resolves a `/hold` sent as a reply to the bot's card; the latest request for that card wins. */
+  /** The latest sent copy of the request's card: the one a card edit targets (§4 S4-13). */
+  #latestCardMessage(requestId: number): number | null {
+    const row = this.#db
+      .prepare('SELECT message_id FROM card_messages WHERE request_id = ? ORDER BY rowid DESC LIMIT 1')
+      .get(requestId) as { message_id: number } | undefined
+    return row === undefined ? null : Number(row.message_id)
+  }
+
+  /** Resolves a `/hold` sent as a reply to any sent copy of the bot's card (§7 S7-05). */
   requestIdByCardMessage({ chatId, cardMessageId }: { chatId: number; cardMessageId: number }): number | null {
     const row = this.#db
-      .prepare('SELECT id FROM requests WHERE chat_id = ? AND card_message_id = ? ORDER BY id DESC LIMIT 1')
-      .get(chatId, cardMessageId) as { id: number } | undefined
-    return row === undefined ? null : row.id
+      .prepare('SELECT request_id FROM card_messages WHERE chat_id = ? AND message_id = ?')
+      .get(chatId, cardMessageId) as { request_id: number } | undefined
+    return row === undefined ? null : Number(row.request_id)
   }
 
   grants(requestId: number): GrantRecord[] {

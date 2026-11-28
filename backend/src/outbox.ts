@@ -19,6 +19,12 @@ export type OutboxEnqueue =
       buttons?: InlineKeyboardButton[][]
       /** Set on a request card, so `onSent` can keep the card's message id with the request. */
       cardRequestId?: number
+      /**
+       * Set on a reply queued before the request's card is sent (§4 S4-13). It waits while a card
+       * row for that request is pending; then it goes as a thread reply to the latest sent card,
+       * or, when every card send failed for good, as a plain group message. It is never dropped.
+       */
+      afterCardOf?: number
     }
   | { kind: 'telegram_edit'; chatId: number; messageId: number; text: string; buttons?: InlineKeyboardButton[][] }
   | { kind: 'refusal_log'; record: OutboxRefusalLine }
@@ -119,7 +125,8 @@ const OUTBOX_TABLE = `
     last_error TEXT,
     created_at TEXT NOT NULL,
     done_at TEXT,
-    failed_at TEXT
+    failed_at TEXT,
+    sent_message_id INTEGER
   );
 
   CREATE INDEX IF NOT EXISTS outbox_pending_due ON outbox (status, due_at);
@@ -128,6 +135,8 @@ const OUTBOX_TABLE = `
 /** The decision store calls this before it writes its first outbox row; the schema stays its own. */
 export function createOutboxTable(db: DatabaseSync): void {
   db.exec(OUTBOX_TABLE)
+  const columns = new Set((db.prepare('PRAGMA table_info(outbox)').all() as { name: string }[]).map((column) => column.name))
+  if (!columns.has('sent_message_id')) db.exec('ALTER TABLE outbox ADD COLUMN sent_message_id INTEGER')
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -219,6 +228,7 @@ function payloadOf(item: OutboxEnqueue): Record<string, unknown> {
         ...(item.replyToMessageId === undefined ? {} : { replyToMessageId: item.replyToMessageId }),
         ...(item.buttons === undefined ? {} : { buttons: item.buttons }),
         ...(item.cardRequestId === undefined ? {} : { cardRequestId: item.cardRequestId }),
+        ...(item.afterCardOf === undefined ? {} : { afterCardOf: item.afterCardOf }),
       }
     case 'telegram_edit':
       return {
@@ -277,6 +287,7 @@ function parsePayload(row: OutboxRow): OutboxEnqueue | null {
     if (chatId === null || typeof text !== 'string' || buttons === null) return null
     const replyToMessageId = numberField(record, 'replyToMessageId')
     const cardRequestId = numberField(record, 'cardRequestId')
+    const afterCardOf = numberField(record, 'afterCardOf')
     return {
       kind: 'telegram_send',
       chatId,
@@ -284,6 +295,7 @@ function parsePayload(row: OutboxRow): OutboxEnqueue | null {
       ...(replyToMessageId === null ? {} : { replyToMessageId }),
       ...(buttons === undefined ? {} : { buttons }),
       ...(cardRequestId === null ? {} : { cardRequestId }),
+      ...(afterCardOf === null ? {} : { afterCardOf }),
     }
   }
   if (row.kind === 'telegram_edit') {
@@ -487,11 +499,22 @@ export class Outbox {
     }
 
     for (const row of rows) {
-      const item = parsePayload(row)
-      if (item === null || item.kind === 'refusal_log') {
+      const parsed = parsePayload(row)
+      if (parsed === null || parsed.kind === 'refusal_log') {
         this.#markFailed(row.id, at(), 'unreadable outbox payload')
         result.failed += 1
         continue
+      }
+      let item: OutboxTelegramSend | Extract<OutboxEnqueue, { kind: 'telegram_edit' }> = parsed
+      if (item.kind === 'telegram_send' && item.afterCardOf !== undefined) {
+        const target = this.#cardReplyTarget(item.afterCardOf)
+        if (target === 'wait') {
+          // The card is still pending: no try is used, and the row stays due for the next pass.
+          result.skipped += 1
+          continue
+        }
+        const { replyToMessageId: _unthreaded, ...plain } = item
+        item = target === 'plain' ? plain : { ...plain, replyToMessageId: target.messageId }
       }
       let sent: { messageId: number } | null = null
       try {
@@ -560,7 +583,7 @@ export class Outbox {
         })
         continue
       }
-      this.#markDone(row.id, at())
+      this.#markDone(row.id, at(), sent?.messageId ?? null)
       result.done += 1
       if (item.kind === 'telegram_send' && sent !== null) this.#notifySent(row.id, item, sent)
     }
@@ -577,8 +600,27 @@ export class Outbox {
     }
   }
 
-  #markDone(id: number, now: Date): void {
-    this.#db.prepare("UPDATE outbox SET status = 'done', done_at = ?, last_error = NULL WHERE id = ?").run(now.toISOString(), id)
+  #markDone(id: number, now: Date, sentMessageId: number | null = null): void {
+    this.#db
+      .prepare("UPDATE outbox SET status = 'done', done_at = ?, last_error = NULL, sent_message_id = ? WHERE id = ?")
+      .run(now.toISOString(), sentMessageId, id)
+  }
+
+  /**
+   * Where a reply that waits for its card goes (§4 S4-13): wait while any card row for the request
+   * is pending; else reply to the latest card row that was sent; else (every card send failed for
+   * good, or no card) send it plain. Read when the row is sent, so a card sent earlier in this
+   * pass counts.
+   */
+  #cardReplyTarget(requestId: number): 'wait' | 'plain' | { messageId: number } {
+    const cards = this.#db
+      .prepare(
+        "SELECT status, sent_message_id FROM outbox WHERE kind = 'telegram_send' AND json_extract(payload, '$.cardRequestId') = ? ORDER BY id DESC",
+      )
+      .all(requestId) as { status: string; sent_message_id: number | null }[]
+    if (cards.some((card) => card.status === 'pending')) return 'wait'
+    const sent = cards.find((card) => card.status === 'done' && card.sent_message_id !== null)
+    return sent === undefined ? 'plain' : { messageId: Number(sent.sent_message_id) }
   }
 
   #markFailed(id: number, now: Date, reason: string): void {

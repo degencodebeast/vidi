@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {
   cardButtons,
   cardKind,
+  cardRefusalText,
   parseCallbackData,
   parseHoldCommand,
   parseHoldIdForm,
@@ -294,6 +295,159 @@ test('S4-13 a hold before the card is sent edits the card once it is sent', asyn
   assert.equal(tg.sent.filter((row) => row.text.startsWith('HELD')).length, 1)
   assert.equal(tg.edited.at(-1)?.messageId, cardId)
   assert.match(tg.edited.at(-1)?.text ?? '', /^\[HELD\] #1 /)
+  store.close()
+})
+
+test('S4-13 a hold before the card is sent gets a thread reply once the card is sent', async () => {
+  let failCard = true
+  const h = open({
+    telegram: (port) => ({
+      ...port,
+      async sendMessage(input) {
+        if (failCard && input.text.startsWith('[PENDING]')) {
+          failCard = false
+          throw new Error('network')
+        }
+        return port.sendMessage(input)
+      },
+    }),
+  })
+  const { store, tg } = h
+  await h.deliver(groupMessage({ fromId: TEAMMATE, text: '/request 7,800 USDC to Test Vendor A: Q4 hosting', messageId: 10 }))
+  await h.deliver(groupMessage({ fromId: APPROVER, text: '/hold 1 not yet', messageId: 11, at: T1 }))
+  // The card is still pending in the outbox, so the HELD reply waits for it.
+  assert.equal(tg.sent.filter((row) => row.text.startsWith('HELD')).length, 0)
+
+  h.tick(1_000)
+  await store.outbox.drain()
+  await store.outbox.drain()
+
+  const cardId = store.get(1)?.cardMessageId ?? null
+  assert.notEqual(cardId, null)
+  assert.deepEqual(
+    tg.sent.map((row) => [row.text.slice(0, 9), row.replyToMessageId ?? null]),
+    [
+      ['[PENDING]', 10],
+      ['HELD #1 T', cardId],
+    ],
+  )
+  assert.equal(tg.sent[1]?.text, 'HELD #1 Test Vendor A: not yet')
+  store.close()
+})
+
+test('S4-13 a card send that fails for good still sends the HELD reply as a plain message', async () => {
+  let cardTries = 0
+  const h = open({
+    telegram: (port) => ({
+      ...port,
+      async sendMessage(input) {
+        if (input.text.startsWith('[PENDING]')) {
+          cardTries += 1
+          // First an unknown result (retried), then a permanent refusal: the card is lost.
+          if (cardTries === 1) throw new Error('network')
+          throw Object.assign(new Error('Forbidden: bot was kicked'), { status: 403 })
+        }
+        return port.sendMessage(input)
+      },
+    }),
+  })
+  const { store, tg } = h
+  await h.deliver(groupMessage({ fromId: TEAMMATE, text: '/request 7,800 USDC to Test Vendor A: Q4 hosting', messageId: 10 }))
+  await h.deliver(groupMessage({ fromId: APPROVER, text: '/hold 1 no', messageId: 11, at: T1 }))
+  assert.equal(store.get(1)?.state, 'held')
+  assert.equal(tg.sent.length, 0)
+
+  h.tick(1_000)
+  await store.outbox.drain()
+  await store.outbox.drain()
+
+  assert.equal(store.get(1)?.cardMessageId, null)
+  assert.equal(tg.sent.length, 1)
+  assert.equal(tg.sent[0]?.text, 'HELD #1 Test Vendor A: no')
+  assert.equal(tg.sent[0]?.replyToMessageId, undefined)
+  store.close()
+})
+
+// ---------------------------------------------------------------- S7-05
+
+test('S7-05 a reply /hold to the first copy of a resent card holds that card', async () => {
+  let lostAnswer = true
+  const h = open({
+    telegram: (port) => ({
+      ...port,
+      async sendMessage(input) {
+        const sent = await port.sendMessage(input)
+        // Telegram posts the first card but the answer is lost: an unknown result, so it is resent.
+        if (lostAnswer && input.text.startsWith('[PENDING] #1')) {
+          lostAnswer = false
+          throw new Error('fetch failed')
+        }
+        return sent
+      },
+    }),
+  })
+  const { store, tg } = h
+  await h.deliver(groupMessage({ fromId: TEAMMATE, text: '/request 7,800 USDC to Test Vendor A: Q4 hosting', messageId: 10 }))
+  await h.deliver(groupMessage({ fromId: TEAMMATE, text: '/request 100 USDC to Test Vendor B: pens', messageId: 20 }))
+  h.tick(60_000)
+  await store.outbox.drain()
+  assert.equal(tg.sent.filter((row) => row.text.startsWith('[PENDING] #1')).length, 2)
+  assert.equal(store.get(1)?.cardMessageId, 1003)
+
+  // The approver replies to the first copy (1001). Telegram includes the replied card with its keyboard.
+  const update = groupMessage({ fromId: APPROVER, text: '/hold 2 vendors disagree', messageId: 30, replyToMessageId: 1001, at: T1 })
+  const reply = update.message?.reply_to_message
+  assert.ok(reply !== undefined)
+  reply.from = { id: 999, is_bot: true, first_name: 'Approve or hold', username: config.botUsername }
+  reply.text = tg.sent[0]?.text
+  reply.reply_markup = { inline_keyboard: tg.sent[0]?.buttons ?? [] }
+  const outcome = await h.deliver(update)
+
+  assert.deepEqual(outcome, { kind: 'card', action: 'hold', result: 'applied' })
+  assert.equal(store.get(1)?.state, 'held')
+  assert.equal(store.get(2)?.state, 'pending')
+  const held = tg.sent.at(-1)
+  assert.equal(held?.text, 'HELD #1 Test Vendor A: 2 vendors disagree')
+  assert.equal(held?.replyToMessageId, 1003)
+  assert.equal(tg.edited.at(-1)?.messageId, 1003)
+  store.close()
+})
+
+test('S7-05 a reply /hold to a card sent after the request is final gets ALREADY_CONSUMED', async () => {
+  let blockCard = true
+  const h = open({
+    telegram: (port) => ({
+      ...port,
+      async sendMessage(input) {
+        if (blockCard && input.text.startsWith('[PENDING]')) throw new Error('network')
+        return port.sendMessage(input)
+      },
+    }),
+  })
+  const { store, tg } = h
+  await h.deliver(groupMessage({ fromId: TEAMMATE, text: '/request 7,800 USDC to Test Vendor A: Q4 hosting', messageId: 10 }))
+  approveAndGrant(store, 1)
+  store.consume({ requestId: 1, grantId: 'grant-1', termsHash: termsHash(terms), receiptRef: 'receipt-1', now: T2, actor: 'spender', source: 'consume' })
+  assert.equal(store.get(1)?.state, 'consumed')
+
+  blockCard = false
+  h.tick(60_000)
+  await store.outbox.drain()
+  await store.outbox.drain()
+
+  assert.equal(store.get(1)?.cardMessageId, 1001)
+  assert.equal(store.get(1)?.state, 'consumed')
+  // The late card catches up to the final state.
+  assert.equal(tg.edited.length, 1)
+  assert.equal(tg.edited[0]?.messageId, 1001)
+  assert.match(tg.edited[0]?.text ?? '', /^\[APPROVED, SPENT\] #1 /)
+
+  const outcome = await h.deliver(groupMessage({ fromId: APPROVER, text: '/hold', messageId: 30, replyToMessageId: 1001, at: T3 }))
+
+  assert.deepEqual(outcome, { kind: 'card', action: 'hold', result: 'refused' })
+  assert.equal(tg.sent.at(-1)?.text, cardRefusalText.alreadyConsumed)
+  assert.equal(tg.sent.at(-1)?.replyToMessageId, 1001)
+  assert.deepEqual(store.refusals().map((row) => row.code), ['ALREADY_CONSUMED'])
   store.close()
 })
 
