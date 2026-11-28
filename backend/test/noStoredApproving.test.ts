@@ -7,9 +7,10 @@ import { join } from 'node:path'
 import { DecisionStore } from '../src/store.ts'
 import { termsHash, type Terms } from '../src/terms.ts'
 
-// The lens approve commits at once: `approving` is never stored (contract §4, §12). No product
-// path calls the store's two-step approve and timer, a crash inside the approve leaves the request
-// `pending`, and a normal approve leaves no `approving` row. Made-up test data only.
+// The lens approve commits at once: `approving` is never stored (contract §4, §12). Two behaviour
+// tests prove it: a crash inside the approve leaves the request `pending`, and a normal approve
+// leaves no `approving` row. A text check of plain call forms looks for product uses of the
+// store's two-step approve and timer. Made-up test data only.
 
 const SRC = join(import.meta.dirname, '../src')
 const GROUP = -100
