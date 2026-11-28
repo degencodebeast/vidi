@@ -8,10 +8,13 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
 import type { LensPayload, LensResponse, RefusalRecord } from '../src/contract.ts'
+import { loadConfig } from '../src/config.ts'
 import { startHttp } from '../src/http.ts'
+import { createIntake } from '../src/intake.ts'
 import { buildLensView } from '../src/lensView.ts'
 import { createPairing, type Pairing } from '../src/pairing.ts'
 import { DecisionStore } from '../src/store.ts'
+import type { TelegramPort } from '../src/telegram.ts'
 import { termsHash, type Terms } from '../src/terms.ts'
 
 const CHAT = -100
@@ -21,8 +24,30 @@ const VENDOR_A: Terms = { amountMinor: 7_800_000_000, currency: 'USDC', payee: '
 const VENDOR_A_MORE: Terms = { ...VENDOR_A, amountMinor: 8_200_000_000 }
 const HASH_A = termsHash(VENDOR_A)
 
+type Sent = { chatId: number; text: string; replyToMessageId?: number }
+type Edited = { chatId: number; messageId: number; text: string }
+
+/** The fake Telegram port: records each send and edit the outbox makes; message ids start at 1001. */
+function fakeTelegram() {
+  const sent: Sent[] = []
+  const edited: Edited[] = []
+  const port: TelegramPort = {
+    async sendMessage(input) {
+      sent.push(input)
+      return { messageId: 1000 + sent.length }
+    },
+    async editMessageText(input) {
+      edited.push(input)
+    },
+    async answerCallbackQuery() {},
+  }
+  return { port, sent, edited }
+}
+
 type Fixture = {
   base: string
+  telegram: ReturnType<typeof fakeTelegram>
+  cards: NonNullable<ReturnType<typeof createIntake>['cards']>
   store: DecisionStore
   pairing: Pairing
   dbPath: string
@@ -41,9 +66,23 @@ async function open({
   const dir = mkdtempSync(join(tmpdir(), 'aoh-lens-routes-'))
   const dbPath = join(dir, 'aoh.sqlite')
   const logPath = join(dir, 'refusals.log')
-  const store = new DecisionStore(dbPath, { refusalsPath: logPath })
   let offset = 0
   const now = (): Date => new Date(Date.now() + offset)
+  const store = new DecisionStore(dbPath, { refusalsPath: logPath, outbox: { clock: () => now().getTime() } })
+  const telegram = fakeTelegram()
+  const intake = createIntake({
+    config: loadConfig({
+      TELEGRAM_BOT_TOKEN: 'test-token',
+      TELEGRAM_BOT_USERNAME: 'aoh_test_team_bot',
+      TELEGRAM_GROUP_CHAT_ID: String(CHAT),
+      TELEGRAM_APPROVER_USER_ID: APPROVER,
+      TELEGRAM_TEST_TEAMMATE_USER_ID: '22',
+    }),
+    store,
+    telegram: telegram.port,
+    startedAt: now(),
+    clock: now,
+  })
   const pairing = createPairing({
     store,
     approver: APPROVER,
@@ -60,6 +99,8 @@ async function open({
     store,
     pairing,
     approvers,
+    approverName: 'Magic',
+    ...(intake.cards === undefined ? {} : { cards: intake.cards }),
     port: 0,
     now,
     ...(lensHoldMs === undefined ? {} : { lensHoldMs }),
@@ -69,6 +110,8 @@ async function open({
   assert.ok(address !== null && typeof address === 'object')
   return {
     base: `http://127.0.0.1:${address.port}`,
+    telegram,
+    cards: intake.cards as NonNullable<typeof intake.cards>,
     store,
     pairing,
     dbPath,
@@ -159,6 +202,15 @@ function rawPost(base: string, path: string, body: string, token: string | null)
     req.on('error', (error: NodeJS.ErrnoException) => resolve({ status: error.code ?? 'error', body: '' }))
     req.end(body)
   })
+}
+
+/** Posts the request's card through the outbox, as the intake does, and waits until it is sent. */
+async function postCard(fixture: Fixture, id: number): Promise<number> {
+  fixture.store.runQueued(fixture.now(), (enqueue) => fixture.cards.postCard({ requestId: id }, enqueue))
+  await fixture.store.outbox.drain()
+  const cardMessageId = fixture.store.get(id)?.cardMessageId
+  assert.equal(typeof cardMessageId, 'number')
+  return cardMessageId as number
 }
 
 // ---------------------------------------------------------------- approve (TC29: commits at once)
@@ -328,6 +380,59 @@ test('S4-13 a lens hold on a pending request holds it at once and the lens shows
       assert.equal(view.last_event.amount_display, '7,800 USDC')
       assert.equal(view.last_event.payee, 'Test Vendor A')
     }
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('S4-13 a lens hold queues the HELD thread reply and the card edit', async () => {
+  const fixture = await open()
+  try {
+    const id = createRequest(fixture)
+    const cardMessageId = await postCard(fixture, id)
+    const hold = await decide(fixture, id, { action: 'hold', terms_hash: HASH_A })
+    assert.equal(hold.status, 200)
+    await fixture.store.outbox.drain()
+
+    assert.deepEqual(fixture.telegram.sent.slice(1), [
+      { chatId: CHAT, text: `HELD #${id} Test Vendor A: not now`, replyToMessageId: cardMessageId },
+    ])
+    assert.equal(fixture.telegram.edited.length, 1)
+    assert.equal(fixture.telegram.edited[0]?.messageId, cardMessageId)
+    assert.match(fixture.telegram.edited[0]?.text ?? '', new RegExp(`^\\[HELD\\] #${id} \\| 7,800 USDC -> Test Vendor A \\| by Magic `))
+
+    // A why from the lens queues no thread post or card edit here (the why flow owns "Why?").
+    const other = createRequest(fixture, VENDOR_A_MORE)
+    await postCard(fixture, other)
+    await decide(fixture, other, { action: 'why', terms_hash: termsHash(VENDOR_A_MORE) })
+    await fixture.store.outbox.drain()
+    assert.equal(fixture.telegram.sent.length, 3)
+    assert.equal(fixture.telegram.edited.length, 1)
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('S4-20 a lens hold after approval edits the card to held before spend', async () => {
+  const fixture = await open()
+  try {
+    const id = createRequest(fixture)
+    const cardMessageId = await postCard(fixture, id)
+    await decide(fixture, id, { action: 'approve', terms_hash: HASH_A })
+    await fixture.store.outbox.drain()
+    assert.match(fixture.telegram.edited[0]?.text ?? '', new RegExp(`^\\[APPROVED\\] #${id} \\| 7,800 USDC -> Test Vendor A \\| by Magic `))
+
+    fixture.shift(5_000)
+    await decide(fixture, id, { action: 'hold', terms_hash: HASH_A })
+    await fixture.store.outbox.drain()
+    assert.deepEqual(fixture.telegram.sent.at(-1), {
+      chatId: CHAT,
+      text: `HELD #${id} Test Vendor A: not now`,
+      replyToMessageId: cardMessageId,
+    })
+    assert.equal(fixture.telegram.edited.length, 2)
+    assert.equal(fixture.telegram.edited[1]?.messageId, cardMessageId)
+    assert.match(fixture.telegram.edited[1]?.text ?? '', new RegExp(`^\\[HELD BEFORE SPEND\\] #${id} \\| 7,800 USDC \\| approval withdrawn `))
   } finally {
     await fixture.close()
   }

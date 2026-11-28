@@ -233,12 +233,21 @@ export type LensDecisionInput = {
   action: 'approve' | 'hold' | 'why' | 'cancel'
   termsHash: string
   approver: boolean
+  /** The paired device's approver id, for refusal rows. */
   actor: string
+  /** The approver's display name for the grant's `decided_by` and the hold's `held_by` (§10). */
+  actorName?: string
   now: Date
   /** Ids for the approve; omitted, they are random. */
   attemptId?: string
   grantId?: string
 }
+
+/**
+ * Work a lens decision queues in its own transaction after the decision, such as the card's
+ * thread reply and edit. It must be synchronous and only enqueue; a throw rolls the decision back.
+ */
+export type LensDecisionFollowUp = (result: DecisionResult, enqueue: (item: OutboxEnqueue) => number) => void
 
 /** §8: `last_event` and `heard` show for 3 seconds. */
 export const LENS_SIGNAL_MS = 3_000
@@ -868,14 +877,14 @@ export class DecisionStore {
    * approve back (`pending`, no grant) and sets `last_event` `approve_failed` (S4-35), then
    * rethrows for the route to answer `503`. Hold, why and cancel are the usual commands.
    */
-  lensDecision(input: LensDecisionInput): DecisionResult {
-    if (input.action === 'approve') return this.#approveNow(input)
-    return this.#transaction(input.now, () => {
+  lensDecision(input: LensDecisionInput, after?: LensDecisionFollowUp): DecisionResult {
+    if (input.action === 'approve') return this.#approveNow(input, after)
+    return this.#transaction(input.now, (enqueue) => {
       const before = this.#load(input.requestId)
       const common = { requestId: input.requestId, termsHash: input.termsHash, approver: input.approver, actor: input.actor, source: 'lens' as const, now: input.now }
       const result =
         input.action === 'hold'
-          ? this.hold(common)
+          ? this.hold({ ...common, ...(input.actorName === undefined ? {} : { actorName: input.actorName }) })
           : input.action === 'why'
             ? this.why(common)
             : this.cancel({ ...common, paired: true })
@@ -883,11 +892,12 @@ export class DecisionStore {
       // shown on the card (L7), not as a result screen.
       if (result.code !== null) this.#setRefusedEvent(before, result.code, input.now)
       else if (input.action === 'hold' && result.applied) this.#setHeldEvent(before, input.now)
+      after?.(result, enqueue)
       return result
     })
   }
 
-  #approveNow(input: LensDecisionInput): DecisionResult {
+  #approveNow(input: LensDecisionInput, after?: LensDecisionFollowUp): DecisionResult {
     const at = input.now.toISOString()
     const attemptId = input.attemptId ?? randomUUID()
     const grantId = input.grantId ?? randomUUID()
@@ -900,7 +910,7 @@ export class DecisionStore {
           termsHash: input.termsHash,
           paired: true,
           approver: input.approver,
-          actor: input.actor,
+          actor: input.actorName ?? input.actor,
           at,
         })
         if (opened.outcome.state !== 'approving') {
@@ -920,7 +930,9 @@ export class DecisionStore {
         const committed = reduce(opened.gate, { type: 'timer', attemptId, grantId, at })
         this.#persist(before, committed.gate, { now: input.now, by: input.actor })
         this.#setApprovedEvent(input.requestId, input.now)
-        return { ...committed.outcome, requestId: input.requestId }
+        const result = { ...committed.outcome, requestId: input.requestId }
+        after?.(result, enqueue)
+        return result
       })
     } catch (error) {
       // The approve rolled back. The lens learns it from `last_event` (fail closed, no retry). This

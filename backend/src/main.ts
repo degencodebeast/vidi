@@ -23,6 +23,7 @@ const server = startHttp({
   store: decisionStore,
   pairing,
   approvers: config.approverUserIds.map(String),
+  ...(intake.cards === undefined ? {} : { cards: intake.cards }),
   port: config.port,
 })
 

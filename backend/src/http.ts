@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import type { CardService } from './card.ts'
 import { CORS, json, readBody } from './httpShared.ts'
 import { handleLensRequest, LENS_HOLD_MS } from './lensRoutes.ts'
 import { log } from './log.ts'
@@ -33,6 +34,8 @@ export function startHttp({
   store,
   pairing,
   approvers,
+  approverName = 'the approver',
+  cards,
   port,
   now = () => new Date(),
   lensHoldMs = LENS_HOLD_MS,
@@ -41,11 +44,15 @@ export function startHttp({
   pairing: Pairing
   /** Telegram user ids on the approver allowlist; a paired token outside it gets `403 NOT_APPROVER`. */
   approvers: readonly string[]
+  /** The approver's display name for lens decisions on the card (§10). */
+  approverName?: string
+  /** The Telegram card service, so a lens hold or approve edits the card through the outbox. */
+  cards?: CardService
   port: number
   now?: () => Date
   lensHoldMs?: number
 }): Server {
-  const lens = { store, pairing, approvers, now, holdMs: lensHoldMs }
+  const lens = { store, pairing, approvers, approverName, ...(cards === undefined ? {} : { cards }), now, holdMs: lensHoldMs }
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost')
     // §8: every preflight answers 204 with no auth.

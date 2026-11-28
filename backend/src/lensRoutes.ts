@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { authenticate } from './auth.ts'
+import type { CardService } from './card.ts'
 import { isPathSafeParam } from './contract.ts'
 import { json, readBody } from './httpShared.ts'
 import { log } from './log.ts'
@@ -23,6 +24,10 @@ export type LensRoutesContext = {
   pairing: Pairing
   /** Telegram user ids on the approver allowlist, as the pairing stores them. */
   approvers: readonly string[]
+  /** The approver's display name on the card and the grant (§10); the lens knows only the token. */
+  approverName: string
+  /** Queues the card's thread reply and edit for a lens decision; absent with no Telegram wired. */
+  cards?: CardService
   now: () => Date
   holdMs: number
 }
@@ -126,7 +131,7 @@ function decisionAnswer(result: DecisionResult, action: DecisionBody['action']):
  * (`400 bad_request`), then the decision module. A store error answers `503`, never a spend.
  */
 async function serveDecision(context: LensRoutesContext, req: IncomingMessage, res: ServerResponse, param: string): Promise<void> {
-  const { store, pairing, approvers, now } = context
+  const { store, pairing, approvers, approverName, cards, now } = context
   let raw: string
   try {
     // Read the whole body before any answer, so an oversize body is never cut off by a reset.
@@ -145,14 +150,18 @@ async function serveDecision(context: LensRoutesContext, req: IncomingMessage, r
     if (!isPathSafeParam('digits', param) || !Number.isSafeInteger(requestId) || body === null) {
       return json(res, 400, { state: 'bad_request' })
     }
-    const result = store.lensDecision({
-      requestId,
-      action: body.action,
-      termsHash: body.termsHash,
-      approver: auth.approver,
-      actor: auth.device.approver,
-      now: now(),
-    })
+    const result = store.lensDecision(
+      {
+        requestId,
+        action: body.action,
+        termsHash: body.termsHash,
+        approver: auth.approver,
+        actor: auth.device.approver,
+        actorName: approverName,
+        now: now(),
+      },
+      cards === undefined ? undefined : (decided, enqueue) => cards.afterLensDecision({ action: body.action, result: decided }, enqueue),
+    )
     return json(res, result.status, decisionAnswer(result, body.action))
   } catch (error) {
     log('warn', 'decision.unavailable', { message: error instanceof Error ? error.message : 'unknown' })
