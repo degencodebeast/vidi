@@ -78,6 +78,8 @@ The refusal count reads the `refusals.log` file that the backend writes (the pat
 
 The replay prints a `§9-<CODE>` line for 13 of the 15 refusal codes: `OVER_CAP`, `NOT_APPROVER`, `NOT_REQUESTER`, `NOT_ORIGINAL_REQUESTER`, `ALREADY_DECIDED`, `STALE_TERMS`, `BAD_FORMAT`, `ALREADY_CONSUMED`, `PAIR_LOCKED`, `NOT_PAIRED`, `BAD_PAIR_CODE`, `VOIDED_AFTER_EDIT` and `HELD_AFTER_APPROVAL`. The other two, `BAD_SIGNATURE` and `DUPLICATE_REQUEST_KEY`, come from the signed agent hook (`POST /hook/request`). The replay does not drive the hook; `backend/test/agentHook.test.ts` covers both codes.
 
+Optional, 30 seconds: the one real test transfer. After one lens approve and one spend, the spender sent 12 test USDC on Arc Testnet. Open https://explorer.testnet.arc.io/tx/0x59b17b188ea1169d63b4dc3b527f36e407f3ad58b6babb159be53b6eb6a38a7b and check the token transfer of 12 USDC. `evidence/arc/transfer-ledger.jsonl` holds the spender's ledger lines for it (`sending`, `sent`, `paid`). The backend does not check the chain; the spender reports the tx hash.
+
 ## 4. What is not proved
 
 - No JSON proof files by endpoint, status and state (for example `grant-202-pending.json`). They are future work. Today the replay lines are the proof.

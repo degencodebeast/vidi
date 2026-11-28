@@ -39,6 +39,10 @@ Each claim, what runs, and the files that show it. `JUDGE.md` has the full path 
 | Hold works until the spend happens | `bash scripts/replay.sh`, rows S5a-06 and S4-24 (`409 held_after_approval`) | `scripts/replay.ts` (no screen file) |
 | One spend per grant | `bash scripts/replay.sh`, rows S5a-01 and S5a-02 | `evidence/grant-and-consume/spender-consume.txt`, `evidence/grant-and-consume/receipts.jsonl` |
 | The refusal count | `node scripts/refusal-count.ts <path to refusals.log>` | `scripts/refusal-count.ts` (no stored count) |
+| The lens shows the same terms as the card | `node --test app/test/screens.test.ts`, test "lens agent card shows the same amount currency payee and reason as the Telegram card" | `evidence/lens-queue/l1-agent-40-char-payee.png` |
+| Only a lens approve creates a grant | `node --test backend/test/grantOrigin.test.ts`, test "no route except the lens approve creates a grant" | `backend/test/grantOrigin.test.ts` |
+| Refused spends show on the lens and in the thread | `node --test backend/test/spendRefusalThread.test.ts app/test/screens.test.ts`, tests "second consume posts one already used line in the thread", "consume of a voided approval posts one void line", "consume while held posts one hold line" and "lens shows spend blocked for 5 s after a refused consume" | `evidence/spend-blocked/already-used.png` |
+| One real test transfer after one approval | Open the Arc Testnet explorer: https://explorer.testnet.arc.io/tx/0x59b17b188ea1169d63b4dc3b527f36e407f3ad58b6babb159be53b6eb6a38a7b | `evidence/arc/transfer-ledger.jsonl` |
 
 ## Run (simulator)
 
@@ -46,7 +50,7 @@ Each claim, what runs, and the files that show it. `JUDGE.md` has the full path 
 2. Put the bot settings in `.env` here (see `.env.example`). Never commit it.
 3. `npm run backend`
 4. In `app/`: `npm run dev`, then `npm run simulate`.
-5. From the requester account, post in the test group: `/request 7,800 USDC to Test Vendor A: Q4 hosting`
+5. From the requester account, post in the test group: `/request 15 USDC to Quillstack Design: brand refresh for the December launch`. Only allowlisted requesters can post (set in `.env`). Others get "Refused: only allowlisted requesters can post requests."
 6. The card has two buttons: Hold and Ask why?. Ask why? posts a reply request in the card thread; the requester answers by replying to it.
 
 ## Demo data
