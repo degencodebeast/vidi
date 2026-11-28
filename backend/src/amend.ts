@@ -16,7 +16,8 @@ export type AmendChange = { field: 'amount' | 'payee' | 'reason'; text: string }
 export type AmendCommand =
   | { kind: 'not_amend' }
   | { kind: 'bad_format' }
-  | { kind: 'amend'; requestId: number; change: AmendChange }
+  /** `requestId` is null for an id of 16 or more digits: no such request, and no number conversion. */
+  | { kind: 'amend'; requestId: number | null; idText: string; change: AmendChange }
 
 const COMMAND = /^\/amend(?:@(\w+))?(?:\s+([\s\S]*))?$/
 const BODY = /^(\d+)\s+([\s\S]+)$/
@@ -31,17 +32,20 @@ export function parseAmendCommand({ text, botUsername }: { text: string; botUser
   }
   const body = BODY.exec((command[2] ?? '').trim())
   if (!body) return { kind: 'bad_format' }
-  const requestId = Number(body[1])
+  const idText = body[1] ?? ''
+  const requestId = idText.length >= 16 ? null : Number(idText)
   const rest = (body[2] ?? '').trim()
   const named = NAMED.exec(rest)
   if (named) {
     const value = (named[2] ?? '').trim()
-    // One field per amend: a second `payee=` or `reason=` inside the value is a bad form.
-    if (!value || /\s(?:payee|reason)\s*=/i.test(value)) return { kind: 'bad_format' }
-    return { kind: 'amend', requestId, change: { field: named[1]?.toLowerCase() === 'payee' ? 'payee' : 'reason', text: value } }
+    const field = named[1]?.toLowerCase() === 'payee' ? 'payee' : 'reason'
+    // One field per amend. A reason is the whole text after `reason=`, as for /hold, so words
+    // inside it never count; a payee refuses a second ` payee=` or ` reason=` field.
+    if (!value || (field === 'payee' && /\s(?:payee|reason)\s*=/i.test(value))) return { kind: 'bad_format' }
+    return { kind: 'amend', requestId, idText, change: { field, text: value } }
   }
   if (rest.includes('=') || /\s/.test(rest)) return { kind: 'bad_format' }
-  return { kind: 'amend', requestId, change: { field: 'amount', text: rest } }
+  return { kind: 'amend', requestId, idText, change: { field: 'amount', text: rest } }
 }
 
 export type AmendOutcome =
@@ -144,9 +148,9 @@ export function createAmendService({
     if (command.kind === 'not_amend') return { kind: 'ignored', why: 'not an amend command' }
     if (command.kind === 'bad_format') return badFormat(message, enqueue, 'command')
 
-    const request = store.get(command.requestId)
-    if (request === null) {
-      replyToMessage(message, `No request #${command.requestId}.`, enqueue)
+    const request = command.requestId === null ? null : store.get(command.requestId)
+    if (command.requestId === null || request === null) {
+      replyToMessage(message, `No request #${command.idText}.`, enqueue)
       return { kind: 'amend', source: 'command', result: 'unknown' }
     }
     const next = changed(request, command.change)

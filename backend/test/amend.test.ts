@@ -134,16 +134,19 @@ test('S7-04 /amend parses an amount, payee= and reason= form', () => {
   assert.deepEqual(parseAmendCommand({ text: '/amend 3 8,100', botUsername }), {
     kind: 'amend',
     requestId: 3,
+    idText: '3',
     change: { field: 'amount', text: '8,100' },
   })
   assert.deepEqual(parseAmendCommand({ text: '/amend@aoh_test_team_bot 3 payee=Test Vendor B', botUsername }), {
     kind: 'amend',
     requestId: 3,
+    idText: '3',
     change: { field: 'payee', text: 'Test Vendor B' },
   })
   assert.deepEqual(parseAmendCommand({ text: '/amend 3 reason=Q1 hosting', botUsername }), {
     kind: 'amend',
     requestId: 3,
+    idText: '3',
     change: { field: 'reason', text: 'Q1 hosting' },
   })
   assert.deepEqual(parseAmendCommand({ text: '/amend@other_bot 3 8100', botUsername }), { kind: 'not_amend' })
@@ -534,7 +537,6 @@ test('S4-16 a currency change shows the old currency in was', async () => {
 test('S7-04 an amend with two fields answers BAD_FORMAT', async () => {
   const botUsername = 'aoh_test_team_bot'
   assert.deepEqual(parseAmendCommand({ text: '/amend 1 payee=Test Vendor B reason=Q1 hosting', botUsername }), { kind: 'bad_format' })
-  assert.deepEqual(parseAmendCommand({ text: '/amend 1 reason=Q1 hosting payee=Test Vendor B', botUsername }), { kind: 'bad_format' })
   const h = open()
   await createRequest(h)
   const outcome = await h.deliver(say(TEAMMATE, '/amend 1 payee=Test Vendor B reason=Q1 hosting', 11))
@@ -559,5 +561,35 @@ test('S4-19 a same-terms amend reopens a held request', async () => {
   const spend = h.store.consume({ requestId: 1, grantId: 'grant-1', termsHash: termsHash(terms), receiptRef: 'r', now: T3, actor: 'runner', source: 'consume' })
   assert.equal(spend.state, 'held_after_approval')
   assert.equal(h.store.get(1)?.state, 'pending')
+  h.store.close()
+})
+
+test('S4-34 an amend with a 20-digit id quotes the id as typed', async () => {
+  const h = open()
+  await createRequest(h)
+  const huge = '99999999999999999999'
+  assert.deepEqual(parseAmendCommand({ text: `/amend ${huge} 8,100`, botUsername: 'aoh_test_team_bot' }), {
+    kind: 'amend',
+    requestId: null,
+    idText: huge,
+    change: { field: 'amount', text: '8,100' },
+  })
+  const outcome = await h.deliver(say(TEAMMATE, `/amend ${huge} 8,100`, 11))
+  assert.deepEqual(outcome, { kind: 'amend', source: 'command', result: 'unknown' })
+  assert.equal(h.tg.sent.at(-1)?.text, `No request #${huge}.`)
+  const nines = '9'.repeat(400)
+  await h.deliver(say(TEAMMATE, `/amend ${nines} 8,100`, 12))
+  assert.equal(h.tg.sent.at(-1)?.text, `No request #${nines}.`)
+  assert.equal(h.store.get(1)?.version, 1)
+  h.store.close()
+})
+
+test('S7-04 a reason may contain payee=', async () => {
+  const h = open()
+  await createRequest(h)
+  const outcome = await h.deliver(say(TEAMMATE, '/amend 1 reason=Q4 hosting, payee=Test Vendor A asked', 11))
+  assert.deepEqual(outcome, { kind: 'amend', source: 'command', result: 'applied' })
+  assert.equal(h.store.get(1)?.reason, 'Q4 hosting, payee=Test Vendor A asked')
+  assert.equal(h.store.get(1)?.payee, 'Test Vendor A')
   h.store.close()
 })
