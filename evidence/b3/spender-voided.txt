@@ -1,0 +1,4 @@
+$ node scripts/spender.ts grant 3 --terms "2,150 USDC to Test Vendor C: domain renewal" --receipts evidence/b3/receipts.jsonl
+waiting for approval #3 (poll 1)
+{"at":"2026-11-28T11:52:39.403Z","action":"grant","request_id":3,"state":"voided_after_edit","http_status":409,"spent":false,"terms_hash":"0fb37dddd858d7579686491a012ae4a1c4bf2b5e8ac1b36ac6be07e2d5a9b484","detail":{"state":"voided_after_edit","voided_at":"2026-11-28T11:51:51.000Z","current_state":"pending"}}
+exit 1
