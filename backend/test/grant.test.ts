@@ -2,11 +2,11 @@ import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync } from 'node:fs'
-import { request as httpRequest } from 'node:http'
+import { createServer, request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { RefusalRecord } from '../src/contract.ts'
-import { startHttp } from '../src/http.ts'
+import { guarded, startHttp } from '../src/http.ts'
 import { DecisionStore, Store, type DecisionResult } from '../src/store.ts'
 import { termsHash, type Terms } from '../src/terms.ts'
 
@@ -330,6 +330,31 @@ test('S5-10 a missing terms hash or a non-safe route parameter answers 400 bad_r
     assert.deepEqual(await getGrant(base, 'abc', hash), { status: 400, body: { state: 'bad_request' } })
     assert.deepEqual(await getGrant(base, id, hash.toUpperCase()), { status: 400, body: { state: 'bad_request' } })
     assert.deepEqual(await getGrant(base, id, 'not-hex'), { status: 400, body: { state: 'bad_request' } })
+  })
+})
+
+test('S5-10 a 20-digit id answers 404 unknown', async (t) => {
+  await withServer(t, async ({ store, base, dir }) => {
+    const terms = USDC(7_800_000_000)
+    const hash = termsHash(terms)
+    create(store, terms)
+    const body = { grant_id: GRANT_1, terms_hash: hash, receipt_ref: 'receipt-1' }
+    // 16 digits and more never reach a Number: 9007199254740993 would round to a different id.
+    for (const id of ['99999999999999999999', '9007199254740993', '0000000000000001']) {
+      assert.deepEqual({ id, ...(await getGrant(base, id, hash)) }, { id, status: 404, body: { state: 'unknown' } })
+      assert.deepEqual({ id, ...(await consume(base, id, body)) }, { id, status: 404, body: { state: 'unknown' } })
+    }
+    assert.equal(store.grants(1).length, 0)
+    assert.equal(logLines(dir).length, 0)
+  })
+})
+
+test('S5-10 a 15-digit unknown id answers 404 unknown', async (t) => {
+  await withServer(t, async ({ base }) => {
+    const id = '999999999999999'
+    assert.deepEqual(await getGrant(base, id, NEVER_APPROVED), { status: 404, body: { state: 'unknown' } })
+    const consumed = await consume(base, id, { grant_id: GRANT_1, terms_hash: NEVER_APPROVED, receipt_ref: 'receipt-1' })
+    assert.deepEqual(consumed, { status: 404, body: { state: 'unknown' } })
   })
 })
 
@@ -910,4 +935,47 @@ test('W5 an absolute-form target is matched by its path', async (t) => {
     assert.equal(consumed.status, 200)
     assert.equal(consumed.body.state, 'consumed')
   })
+})
+
+test('W5 GET // answers 400 and the server answers the next request', async (t) => {
+  await withServer(t, async ({ port }) => {
+    // Each of these targets makes `new URL` throw "Invalid URL".
+    for (const path of ['//', 'http://', 'http://[']) {
+      assert.deepEqual({ path, ...(await rawRequest(port, 'GET', path)) }, { path, status: 400, body: { state: 'bad_request' } })
+      assert.deepEqual(await rawRequest(port, 'GET', '/api/health'), { status: 200, body: { ok: true } })
+    }
+  })
+})
+
+test('W5 an async rejection answers 500 and the server answers the next request', async (t) => {
+  // A sync throw from the lens store goes through the same guard as an async rejection.
+  const throwing = { pending: () => { throw new Error('lens store failed') } }
+  const lens = startHttp({ store: throwing, port: 0 })
+  t.after(() => new Promise<void>((resolve) => lens.close(() => resolve())))
+  await once(lens, 'listening')
+  const lensPort = (lens.address() as { port: number }).port
+  assert.equal((await rawRequest(lensPort, 'GET', '/api/lens')).status, 500)
+  assert.deepEqual(await rawRequest(lensPort, 'GET', '/api/health'), { status: 200, body: { ok: true } })
+
+  const server = createServer(
+    guarded(async (req, res) => {
+      await Promise.resolve()
+      if (req.url === '/reject') throw new Error('handler rejected')
+      if (req.url === '/reject-after-headers') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        throw new Error('handler rejected after headers')
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end('{"ok":true}')
+    }),
+  ).listen(0, '127.0.0.1')
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())))
+  await once(server, 'listening')
+  const port = (server.address() as { port: number }).port
+
+  assert.deepEqual(await rawRequest(port, 'GET', '/reject'), { status: 500, body: { state: 'error' } })
+  assert.deepEqual(await rawRequest(port, 'GET', '/ok'), { status: 200, body: { ok: true } })
+  // Headers already sent: the response ends with no body.
+  assert.deepEqual(await rawRequest(port, 'GET', '/reject-after-headers'), { status: 200, body: {} })
+  assert.deepEqual(await rawRequest(port, 'GET', '/ok'), { status: 200, body: { ok: true } })
 })

@@ -62,6 +62,39 @@ function servePair({ pairing, req, res }: { pairing: Pairing; req: IncomingMessa
     .catch(() => json(res, 401, { state: 'refused', code: 'BAD_PAIR_CODE' }))
 }
 
+function parseTarget(target: string | undefined): URL | null {
+  try {
+    return new URL(target ?? '/', 'http://localhost')
+  } catch {
+    return null
+  }
+}
+
+type Handler = (req: IncomingMessage, res: ServerResponse) => void | Promise<void>
+
+/**
+ * §12 W5: one try/catch around the whole request handler, sync throws and async rejections alike.
+ * An uncaught error answers 500 and is logged; the process stays up. If the headers already left,
+ * the response ends with no body.
+ */
+export function guarded(handler: Handler): (req: IncomingMessage, res: ServerResponse) => void {
+  return (req, res) => {
+    void (async () => {
+      try {
+        await handler(req, res)
+      } catch (error) {
+        try {
+          log('error', 'http.uncaught', { message: error instanceof Error ? error.message : 'unknown' })
+          if (res.headersSent) res.end()
+          else json(res, 500, { state: 'error' })
+        } catch {
+          res.destroy()
+        }
+      }
+    })()
+  }
+}
+
 export function startHttp({
   store,
   decisionStore,
@@ -73,8 +106,10 @@ export function startHttp({
   pairing?: Pairing
   port: number
 }): Server {
-  const server = createServer((req, res) => {
-    const url = new URL(req.url ?? '/', 'http://localhost')
+  const server = createServer(guarded((req, res) => {
+    const url = parseTarget(req.url)
+    // §12 W5: a target `new URL` cannot parse (`//`, `http://[`) is a bad request, not a crash.
+    if (url === null) return json(res, 400, { state: 'bad_request' })
     if (req.method === 'OPTIONS') {
       res.writeHead(204, CORS)
       res.end()
@@ -88,7 +123,7 @@ export function startHttp({
       return servePair({ pairing, req, res })
     }
     json(res, 404, { state: 'unknown' })
-  })
+  }))
   server.listen(port, '127.0.0.1', () => log('info', 'http.listening', { port }))
   return server
 }

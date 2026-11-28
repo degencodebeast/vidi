@@ -48,10 +48,17 @@ function grantRefusalCode(
   }
 }
 
-function requestIdOf(raw: string): number | null {
+/** Every 15-digit number is a safe integer; 16 digits or more could round to another id. */
+const MAX_ID_DIGITS = 15
+
+/**
+ * §12 W5: a route id is digits only, else `null` (400). An id of 16 or more digits names no request
+ * this store could hold, so it is `'unknown'` (404) before any Number conversion (S5-10).
+ */
+function requestIdOf(raw: string): number | 'unknown' | null {
   if (!DIGITS.test(raw)) return null
-  const value = Number(raw)
-  return Number.isSafeInteger(value) ? value : null
+  if (raw.length > MAX_ID_DIGITS) return 'unknown'
+  return Number(raw)
 }
 
 /** The latest grant issued for a hash, the one the runner saw last (§5 answer order step 4). */
@@ -204,11 +211,13 @@ async function serveConsume({
   decisionStore: DecisionStore
   req: IncomingMessage
   res: ServerResponse
-  requestId: number
+  requestId: number | 'unknown'
 }): Promise<void> {
   const raw = await readBody(req, MAX_CONSUME_BODY)
   const body = parseConsumeBody(raw)
   if (body === null || !HEX.test(body.termsHash)) return json(res, 400, { state: 'bad_request' })
+  // S5-10: a 16-digit or longer id is unknown; the store is never asked and writes no record.
+  if (requestId === 'unknown') return json(res, 404, { state: 'unknown' })
 
   let result: DecisionResult
   try {
@@ -300,6 +309,10 @@ export function handleGrantRequest({
       const termsHash = url.searchParams.get('terms_hash')
       if (requestId === null || termsHash === null || !HEX.test(termsHash)) {
         json(res, 400, { state: 'bad_request' })
+        return true
+      }
+      if (requestId === 'unknown') {
+        json(res, 404, { state: 'unknown' })
         return true
       }
       serveGrant({ decisionStore, res, requestId, termsHash })
