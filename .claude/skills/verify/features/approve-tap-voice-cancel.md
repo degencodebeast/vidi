@@ -11,7 +11,7 @@ Only the paired lens approves. A tap approves the card drawn, with its terms has
 ## Screen
 
 - Tap: `APPROVED <time>`, the terms, `Posted in the thread. <n> pending.`, then `0 pending.` and `Last: #<id> approved <time>.`
-- Voice approve: no change. The status line reads `Heard: Approve.` and the card stays.
+- Voice approve: no change. The status line stays empty, because a heard "none" is not drawn. The card stays.
 - Cancel by swipe: not built. A swipe only moves through the queue.
 
 ## Evidence

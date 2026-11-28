@@ -8,7 +8,7 @@ Approve on the lens, then Hold (group card, `/hold`, the lens menu, or voice) be
 
 ## Screen
 
-The card edits to held before spend. The lens shows `L4a`: the request, the withdrawal and the spender line. The spender prints `409 held_after_approval`, spent false.
+The card edits to held before spend. The lens shows L4a: `HELD BEFORE SPEND <time>`, then `The approval is withdrawn.` and `The spender gets no grant.` The spender prints `409 held_after_approval`, spent false.
 
 ## Evidence
 

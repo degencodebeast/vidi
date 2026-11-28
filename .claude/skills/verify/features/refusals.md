@@ -8,7 +8,7 @@ Any refused call: a wrong pairing code, a stale hash, a second consume, a non-ap
 
 ## Screen
 
-The lens shows no refusal screen. The refused card stays as it was, or the result screen of the real state. The bot replies in the thread for Telegram refusals, for example `NOT_APPROVER` or `STALE_TERMS`.
+The lens shows no refusal screen (a failed lens approve draws `Not approved. Try again.`). The refused card stays as it was, or the result screen of the real state. The bot replies in the thread for Telegram refusals, for example `NOT_APPROVER` or `STALE_TERMS`.
 
 ## Evidence
 
