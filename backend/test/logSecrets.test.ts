@@ -234,3 +234,71 @@ test('log secrets never print ANTHROPIC_API_KEY', async () => {
     assert.ok(!text.includes(hookSecret), `${where} prints the hook secret`)
   }
 })
+
+test('arc transfer never prints the key', async () => {
+  const { payGrant } = await import('../../scripts/arcTransfer.ts')
+  const key = `0x${'7e'.repeat(32)}` as const
+  const dir = mkdtempSync(join(tmpdir(), 'aoh-arc-secrets-'))
+  const actionsLog = join(dir, 'ACTIONS.log')
+  const transfers = join(dir, 'arc-transfers.jsonl')
+  const tx = `0x${'cd'.repeat(32)}` as const
+  // Each failure echoes the key, as a client error might, so a log of the error would show it.
+  const answers: (() => Promise<`0x${string}`>)[] = [
+    async () => tx,
+    async () => Promise.reject(new Error(`signer failed for private key ${key}`)),
+    async () => tx,
+  ]
+  const receipts: (() => Promise<'success' | 'reverted'>)[] = [
+    async () => 'success',
+    async () => Promise.reject(new Error(`receipt failed ${key}`)),
+  ]
+  const keysSeen: string[] = []
+  const posted: string[] = []
+  const results: string[] = []
+  const output = await captureOutput(async () => {
+    const runs: { grant: string; env: Record<string, string> }[] = [
+      { grant: 'a'.repeat(32), env: { GG_ARC_SPENDER_KEY: key } },
+      { grant: 'b'.repeat(32), env: { GG_ARC_SPENDER_KEY: key } },
+      { grant: 'c'.repeat(32), env: { GG_ARC_SPENDER_KEY: key } },
+      // A key in a bad form is refused, and the refusal does not repeat it.
+      { grant: 'd'.repeat(32), env: { GG_ARC_SPENDER_KEY: `${key}zz` } },
+      { grant: 'e'.repeat(32), env: { GG_ARC_SPENDER_KEY: key, ARC_TESTNET_RPC_URL: `https://rpc.example/${key}` } },
+    ]
+    for (const run of runs) {
+      const result = await payGrant({
+        env: { GG_ARC_PAYEE_ADDRESS: '0x1111111111111111111111111111111111111111', AOH_ACTIONS_LOG: actionsLog, ...run.env },
+        requestId: 3,
+        grantId: run.grant,
+        amountMinor: 1_000_000,
+        currency: 'USDC',
+        clientFor: ({ key: given }) => {
+          keysSeen.push(given)
+          return {
+            chainId: async () => 5042002,
+            symbol: async () => 'USDC',
+            decimals: async () => 6,
+            transfer: () => (answers.shift() ?? (async () => Promise.reject(new Error(key))))(),
+            waitForReceipt: () => (receipts.shift() ?? (async () => Promise.reject(new Error(key))))(),
+          }
+        },
+        postLine: (line) => {
+          posted.push(line)
+        },
+        transfersPath: transfers,
+      })
+      results.push(JSON.stringify(result))
+    }
+  })
+  assert.ok(keysSeen.length >= 3 && keysSeen.every((given) => given === key), 'the client gets the key and only the client')
+  assert.match(output, /"event":"arc\.transfer_/, 'the runs wrote log lines to check')
+  for (const [where, text] of [
+    ['a log line', output],
+    ['ACTIONS.log', readFileSync(actionsLog, 'utf8')],
+    ['the transfer ledger', readFileSync(transfers, 'utf8')],
+    ['a run result', results.join('\n')],
+    ['a thread line', posted.join('\n')],
+  ] as const) {
+    assert.ok(!text.includes(key), `${where} prints the Arc key`)
+    assert.ok(!text.includes(key.slice(4, 40)), `${where} prints part of the Arc key`)
+  }
+})

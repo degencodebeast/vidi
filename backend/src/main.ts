@@ -1,4 +1,4 @@
-import { loadConfig } from './config.ts'
+import { loadConfig, warnSpenderSecret } from './config.ts'
 import { startHttp } from './http.ts'
 import { createIntake, handleUpdates, logOutcome } from './intake.ts'
 import { log } from './log.ts'
@@ -7,6 +7,8 @@ import { DecisionStore } from './store.ts'
 import { TelegramApiError, TelegramClient } from './telegram.ts'
 
 const config = loadConfig(process.env)
+// §9 TC72: a missing or weak spender secret turns the note route off (503) and is logged once.
+warnSpenderSecret(config)
 const [approverUserId] = config.approverUserIds
 if (approverUserId === undefined) throw new Error('missing setting TELEGRAM_APPROVER_USER_ID')
 // One store, one writer (§12 W1): intake, pairing, the lens and the card all use the decision module.
@@ -31,6 +33,8 @@ const server = startHttp({
   // One silent speech call at start, so the first voice command is not a cold start (TC18).
   warmUp: true,
   port: config.port,
+  // §9 TC72: the spender's transfer note runs only with a sound secret of its own (see the warning).
+  ...(config.spenderSecret === null ? {} : { spender: { secret: config.spenderSecret } }),
   // §6: the agent hook runs only when its shared secret is set; it posts cards like intake.
   ...(config.hookSecret === null
     ? {}

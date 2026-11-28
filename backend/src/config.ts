@@ -1,3 +1,4 @@
+import { log } from './log.ts'
 import { parseAmount, type Currency } from './money.ts'
 import { SPEECH_ENGINES, type SpeechEngine } from './stt.ts'
 
@@ -16,7 +17,13 @@ export type Config = {
   hookSecret: string | null
   /** §6: the agent names the hook accepts as `requester` (§3); anything else gets NOT_REQUESTER. */
   hookRequesters: readonly string[]
+  /** §9 TC72: the spender's own note secret, from `GG_SPENDER_SECRET`; null keeps the note route off (503). */
+  spenderSecret: string | null
+  /** Why `spenderSecret` is null. The backend still starts; it logs this once (`warnSpenderSecret`). */
+  spenderSecretProblem: SpenderSecretProblem | null
 }
+
+export type SpenderSecretProblem = 'missing' | 'too_short' | 'same_as_hook'
 
 /** The Claude agent's requester name: the card's "from" line. Fixed here, never taken from model text. */
 export const CLAUDE_AGENT_NAME = 'claude-agent'
@@ -33,6 +40,25 @@ function hookSecret(env: NodeJS.ProcessEnv): string | null {
   // The message names the setting only, never the value.
   if (value.length < MIN_HOOK_SECRET_LENGTH) throw new Error(`setting AOH_HOOK_SECRET is shorter than ${MIN_HOOK_SECRET_LENGTH} characters`)
   return value
+}
+
+/**
+ * A note signed with the hook secret must fail (TC72), so the two may never be the same. A weak or
+ * missing secret never stops the backend: the note route answers 503 and one warning names the
+ * reason, never the value.
+ */
+function spenderSecret(env: NodeJS.ProcessEnv, hook: string | null): { secret: string | null; problem: SpenderSecretProblem | null } {
+  const value = env.GG_SPENDER_SECRET?.trim()
+  if (!value) return { secret: null, problem: 'missing' }
+  if (value.length < MIN_HOOK_SECRET_LENGTH) return { secret: null, problem: 'too_short' }
+  if (value === hook) return { secret: null, problem: 'same_as_hook' }
+  return { secret: value, problem: null }
+}
+
+/** The one start-up warning for a note route that is off. Names the reason only. */
+export function warnSpenderSecret(config: Pick<Config, 'spenderSecretProblem'>): void {
+  if (config.spenderSecretProblem === null) return
+  log('warn', 'note.route_off', { why: config.spenderSecretProblem, setting: 'GG_SPENDER_SECRET' })
 }
 
 function required(env: NodeJS.ProcessEnv, name: string): string {
@@ -68,6 +94,7 @@ function integer(text: string, name: string): number {
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv): Config {
+  const spender = spenderSecret(env, hookSecret(env))
   return {
     botToken: required(env, 'TELEGRAM_BOT_TOKEN'),
     botUsername: required(env, 'TELEGRAM_BOT_USERNAME'),
@@ -81,5 +108,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     speechEngine: speechEngine(env.AOH_SPEECH_ENGINE?.trim() || 'parakeet'),
     hookSecret: hookSecret(env),
     hookRequesters: HOOK_REQUESTERS,
+    spenderSecret: spender.secret,
+    spenderSecretProblem: spender.problem,
   }
 }

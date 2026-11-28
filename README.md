@@ -8,6 +8,11 @@ Status: walking skeleton. A `/request` in the test group becomes a request card 
 
 Tested in the simulator only (Even Hub simulator 0.9.5, SDK 0.0.16). Not tested on G2 hardware or with the Even app in the background.
 
+## How it works
+
+- With `--arc`, after a `200` consume and only then, the spender sends the granted amount as one test USDC transfer on Arc Testnet: `node scripts/spender.ts consume <id> --arc --terms "<terms>"`.
+- When the send returns a tx hash, the spender reports it to the backend (`POST /api/requests/:id/transfer-note`, signed with its own secret `GG_SPENDER_SECRET`). The backend posts one card-thread line reported by the spender, with the explorer link and no amount. The backend does not check the chain.
+
 ## Proof
 
 Each claim, what runs, and the files that show it. `JUDGE.md` has the full path to check them. `evidence/README.md` says what each file shows. Test data only.
@@ -45,6 +50,9 @@ The demo names (Northwind Hosting, Quillstack Design, Parkline Domains) are inve
 - If every timer on the device fails, the lens stops reading until it is restarted.
 - A demo cap (`AOH_CAP_USDC`) applies to new and amended requests only. A request created before a restart with a lower cap keeps its terms, and its "% of cap" can show more than 100%.
 - The pairing alert counts its quiet times on the server clock. If that clock jumps, or the backend is out of reach for more than 30 seconds, the alert can show for up to 6 seconds or soon after a decision.
+- The Arc transfer is testnet only (Arc Testnet, chain id 5042002), on one network, with test USDC. The spender holds a test key in its environment. No mainnet, no real money.
+- The Arc demo pays one test address from a setting (`GG_ARC_PAYEE_ADDRESS`). The payee name in the approved terms is not mapped to an address.
+- If the transfer send fails, the thread shows nothing; the approval is used and is not retried.
 
 ## Future work
 
