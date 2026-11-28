@@ -91,7 +91,10 @@ function numberField(source: Record<string, unknown>, key: string): number | nul
 function messageOf(error: unknown): string {
   if (error instanceof Error) return error.message
   const record = asRecord(error)
-  if (record !== null && typeof record.description === 'string') return record.description
+  if (record !== null) {
+    if (typeof record.description === 'string') return record.description
+    if (typeof record.message === 'string') return record.message
+  }
   return String(error)
 }
 
