@@ -291,8 +291,37 @@ export type CardService = {
    * the refusal itself, and the "Why?" thread post belongs to the why flow.
    */
   afterLensDecision(input: { action: 'approve' | 'hold' | 'why' | 'cancel'; result: DecisionResult }, enqueue: Enqueue): void
+  /** A committed consume, queued in the consume's own transaction: the SPENT audit line (§11, S4-14). */
+  afterConsume(result: DecisionResult, enqueue: Enqueue): void
   /** The outbox listener: keeps a sent card's message id and catches the card up if it changed. */
   cardSent: OutboxSentListener
+}
+
+/** The name on a consume's audit line: the spender is the stand-in runner, not a Telegram account. */
+export const RUNNER_NAME = 'stand-in runner'
+
+/**
+ * §11: `<STATE> by <name> <HH:MM>, terms #<terms_id>[, grant <grant_id short>][, receipt <receipt_ref>]`.
+ * The short grant id is its first 4 characters, like `terms_id`. Names and the receipt are free
+ * text, so they show as plain text. The line never says "signed" (no signature field exists).
+ */
+export function auditLine({
+  state,
+  name,
+  at,
+  termsHash,
+  grantId,
+  receiptRef,
+}: {
+  state: 'APPROVED' | 'SPENT'
+  name: string
+  at: string
+  termsHash: string
+  grantId: string
+  receiptRef?: string
+}): string {
+  const receipt = receiptRef === undefined ? '' : `, receipt ${shownPlain(receiptRef)}`
+  return `${state} by ${shownPlain(name)} ${clock(at)}, terms #${termsId(termsHash)}, grant ${grantId.slice(0, 4)}${receipt}`
 }
 
 export function createCardService({
@@ -589,8 +618,39 @@ export function createCardService({
       editCard(request, enqueue)
       return
     }
-    if (action === 'approve' && result.state === 'approved') editCard(request, enqueue)
+    if (action === 'approve' && result.state === 'approved') {
+      const grant = store.grants(request.id).find((row) => row.grant_id === result.grantId)
+      if (grant !== undefined) {
+        replyInThread(enqueue, {
+          chatId: request.chatId,
+          cardMessageId: request.cardMessageId,
+          requestId: request.id,
+          text: auditLine({ state: 'APPROVED', name: grant.decided_by, at: grant.decided_at, termsHash: grant.terms_hash, grantId: grant.grant_id }),
+        })
+      }
+      editCard(request, enqueue)
+    }
   }
 
-  return { postCard, refresh, reply, handleHoldCommand, handleCallback, afterLensDecision, cardSent }
+  function afterConsume(result: DecisionResult, enqueue: Enqueue): void {
+    if (result.state !== 'consumed' || result.code !== null) return
+    const request = store.get(result.requestId)
+    const grant = store.grants(result.requestId).find((row) => row.grant_id === result.grantId)
+    if (request === null || grant === undefined || grant.consumed_at === null) return
+    replyInThread(enqueue, {
+      chatId: request.chatId,
+      cardMessageId: request.cardMessageId,
+      requestId: request.id,
+      text: auditLine({
+        state: 'SPENT',
+        name: RUNNER_NAME,
+        at: grant.consumed_at,
+        termsHash: grant.terms_hash,
+        grantId: grant.grant_id,
+        ...(grant.receipt_ref === null ? {} : { receiptRef: grant.receipt_ref }),
+      }),
+    })
+  }
+
+  return { postCard, refresh, reply, handleHoldCommand, handleCallback, afterLensDecision, afterConsume, cardSent }
 }

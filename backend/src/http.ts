@@ -82,7 +82,7 @@ export function startHttp({
   approvers?: readonly string[]
   /** The name for a lens decision when the paired device has no display name (§10). */
   approverName?: string
-  /** The Telegram card service, so a lens hold or approve edits the card through the outbox. */
+  /** The Telegram card service: a lens hold or approve edits the card, and an approve or consume posts its audit line, through the outbox. */
   cards?: CardService
   port: number
   now?: () => Date
@@ -104,7 +104,15 @@ export function startHttp({
     if (hasUnsafePathSegment(rawPath(req))) return json(res, 400, { state: 'bad_request' })
     if (req.method === 'GET' && url.pathname === '/api/health') return json(res, 200, { ok: true })
     if (handleLensRequest(lens, req, res)) return
-    if (handleGrantRequest({ decisionStore: store, req, res })) return
+    if (
+      handleGrantRequest({
+        decisionStore: store,
+        req,
+        res,
+        ...(cards === undefined ? {} : { afterConsume: (result, enqueue) => cards.afterConsume(result, enqueue) }),
+      })
+    )
+      return
     if (req.method === 'POST' && url.pathname === '/api/pair') {
       if (pairing === undefined) return json(res, 503, { state: 'unavailable' })
       return servePair({ pairing, req, res })
