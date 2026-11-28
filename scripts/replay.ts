@@ -39,6 +39,8 @@ const APPROVER: TgUser = { id: 11, is_bot: false, first_name: 'Approver', last_n
 const TEAMMATE: TgUser = { id: 22, is_bot: false, first_name: 'Test', last_name: 'requester' }
 const STRANGER: TgUser = { id: 33, is_bot: false, first_name: 'Not', last_name: 'allowlisted' }
 const BOT = 'aoh_replay_bot'
+const TERMS_TEXT = '7,800 USDC to Test Vendor A: Q4 hosting'
+const MORE_TEXT = '8,100 USDC to Test Vendor A: Q4 hosting'
 
 // ------------------------------------------------------------------ the fake Telegram port
 
@@ -163,6 +165,23 @@ function rawConsume(requestId: number | string, body: Record<string, unknown>): 
 
 const fakeGrantId = (): string => randomBytes(16).toString('hex')
 
+/** A lens approve that must commit: exactly `200 {state: approved, request_id, grant_id}` (§8, TC29). */
+async function approveOnLens(requestId: number): Promise<{ grantId: string; at: Between }> {
+  const { value: answer, at } = await timed(() => decide(requestId, 'approve', hashTerms(termsOf(requestId))))
+  assert.equal(answer.status, 200, `approve ${JSON.stringify(answer.body)}`)
+  const issued = store.grants(requestId).at(-1)
+  assert.ok(issued !== undefined, 'no grant row after the approve')
+  assertBody(answer.body, { state: 'approved', request_id: requestId, grant_id: issued.grant_id })
+  return { grantId: issued.grant_id, at }
+}
+
+/** The current terms of a request, in the `/request` form the spender hashes. */
+function termsOf(requestId: number): string {
+  const row = store.get(requestId)
+  assert.ok(row !== null, `no request #${requestId}`)
+  return row.amountMinor === 7_800_000_000 ? TERMS_TEXT : MORE_TEXT
+}
+
 function refusals(): RefusalRecord[] {
   if (!existsSync(refusalsPath)) return []
   return readFileSync(refusalsPath, 'utf8')
@@ -171,30 +190,70 @@ function refusals(): RefusalRecord[] {
     .map((line) => JSON.parse(line) as RefusalRecord)
 }
 
-/** The refusal line for `code` written after `mark` lines, with the right status and source. */
-function assertRefusalLine(code: RefusalCode, mark: number, source: RefusalRecord['source'], status: number): void {
+type LineWant = {
+  source: RefusalRecord['source']
+  status: number
+  /** The caller: a Telegram user id, the paired approver's id, `spender`, or `unknown` before auth. */
+  actor: string
+  /** The request the refusal is about; `null` for a refusal with no request (pair, auth, intake). */
+  requestId: number | null
+}
+
+/** The refusal line for `code` written after `mark` lines, with its status, source, actor and request. */
+function assertRefusalLine(code: RefusalCode, mark: number, want: LineWant): void {
   const line = refusals()
     .slice(mark)
     .find((row) => row.code === code)
   assert.ok(line !== undefined, `no ${code} line in refusals.log`)
-  assert.equal(line.source, source)
-  assert.equal(line.http_status, status)
+  assert.equal(line.source, want.source, 'source')
+  assert.equal(line.http_status, want.status, 'http_status')
+  assert.equal(line.actor, want.actor, 'actor')
+  if (want.requestId === null) assert.equal('request_id' in line, false, `request_id ${String(line.request_id)} on a line with no request`)
+  else assert.equal(line.request_id, want.requestId, 'request_id')
 }
 
-/** Placeholders for values a body must carry but the replay cannot know in advance. */
-const ISO_TIME = Symbol('an ISO time')
-const NAME = Symbol('a non-empty name')
+const APPROVER_ID = String(APPROVER.id)
+const TEAMMATE_ID = String(TEAMMATE.id)
+/** The approver's Telegram display name; the lens takes it from the approver's own `/pair` message. */
+const APPROVER_NAME = 'Approver (test)'
+const lensLine = (status: number, requestId: number | null): LineWant => ({ source: 'lens', status, actor: APPROVER_ID, requestId })
+const spenderLine = (source: 'grant' | 'consume', requestId: number): LineWant => ({ source, status: 409, actor: 'spender', requestId })
+
+/**
+ * A time the replay caused: from just before the action to just after it. The start is cut to the
+ * whole second, because a Telegram message carries its time in whole seconds.
+ */
+class Between {
+  readonly from: number
+  readonly to: number
+  constructor(from: number, to: number) {
+    this.from = from
+    this.to = to
+  }
+}
+
+/** Runs one action and returns it with the window of the time it may stamp. */
+async function timed<T>(action: () => Promise<T>): Promise<{ value: T; at: Between }> {
+  const from = Math.floor(Date.now() / 1000) * 1000
+  const value = await action()
+  return { value, at: new Between(from, Date.now()) }
+}
+
 type Shape = Record<string, unknown>
 
-/** The body has exactly these fields (no more, no fewer), each with its value or kind. */
+/** The body has exactly these fields (no more, no fewer), each with its value or time window. */
 function assertBody(body: Record<string, unknown> | undefined, shape: Shape): void {
   assert.ok(body !== undefined, 'no body')
   assert.deepEqual(Object.keys(body).sort(), Object.keys(shape).sort(), `fields of ${JSON.stringify(body)}`)
   for (const [key, want] of Object.entries(shape)) {
     const value: unknown = body[key]
-    if (want === ISO_TIME) assert.ok(typeof value === 'string' && !Number.isNaN(Date.parse(value)), `${key} is not a time: ${String(value)}`)
-    else if (want === NAME) assert.ok(typeof value === 'string' && value !== '', `${key} is not a name: ${String(value)}`)
-    else assert.deepEqual(value, want, `${key}`)
+    if (want instanceof Between) {
+      const ms = typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value) ? Date.parse(value) : Number.NaN
+      assert.ok(
+        ms >= want.from && ms <= want.to,
+        `${key} ${String(value)} is not between ${new Date(want.from).toISOString()} and ${new Date(want.to).toISOString()}`,
+      )
+    } else assert.deepEqual(value, want, `${key}`)
   }
 }
 
@@ -220,10 +279,9 @@ async function check(row: string, what: string, run: () => Promise<void> | void)
 
 // ------------------------------------------------------------------ the replay
 
-const TERMS = '7,800 USDC to Test Vendor A: Q4 hosting'
-const MORE = '8,100 USDC to Test Vendor A: Q4 hosting'
+const TERMS = TERMS_TEXT
 const HASH = hashTerms(TERMS)
-const HASH_MORE = hashTerms(MORE)
+const HASH_MORE = hashTerms(MORE_TEXT)
 
 // Pairing (§8): a wrong code, the right code, then the lock.
 await check('§9-BAD_PAIR_CODE', 'a wrong pair code answers 401 BAD_PAIR_CODE with one pair line', async () => {
@@ -233,20 +291,23 @@ await check('§9-BAD_PAIR_CODE', 'a wrong pair code answers 401 BAD_PAIR_CODE wi
   const mark = refusals().length
   const wrong = await call('POST', '/api/pair', { code: code === '000000' ? '111111' : '000000' })
   assert.equal(wrong.status, 401)
-  assert.equal(wrong.body.code, 'BAD_PAIR_CODE')
-  assertRefusalLine('BAD_PAIR_CODE', mark, 'pair', 401)
+  assertBody(wrong.body, { state: 'refused', code: 'BAD_PAIR_CODE' })
+  assertRefusalLine('BAD_PAIR_CODE', mark, { source: 'pair', status: 401, actor: 'unknown', requestId: null })
   const right = await call('POST', '/api/pair', { code })
   assert.equal(right.status, 200)
-  assert.equal(typeof right.body.device_token, 'string')
-  deviceToken = right.body.device_token as string
+  const token = store.pairedDevice()?.deviceToken
+  assert.ok(token !== undefined, 'no paired device after the right code')
+  assertBody(right.body, { device_token: token })
+  deviceToken = token
 })
 
 await check('§9-PAIR_LOCKED', 'a second pair attempt answers 403 PAIR_LOCKED with one pair line', async () => {
   const mark = refusals().length
   const again = await call('POST', '/api/pair', { code: '123456' })
   assert.equal(again.status, 403)
-  assert.equal(again.body.code, 'PAIR_LOCKED')
-  assertRefusalLine('PAIR_LOCKED', mark, 'pair', 403)
+  assertBody(again.body, { state: 'refused', code: 'PAIR_LOCKED' })
+  assertRefusalLine('PAIR_LOCKED', mark, { source: 'pair', status: 403, actor: 'unknown', requestId: null })
+  assert.equal(store.pairedDevice()?.deviceToken, deviceToken)
 })
 
 // Intake refusals (§7, §9).
@@ -254,21 +315,21 @@ await check('§9-BAD_FORMAT', '/request in a bad form is refused BAD_FORMAT with
   const mark = refusals().length
   const outcome = await say(TEAMMATE, '/request some money please')
   assert.deepEqual(outcome, { kind: 'refused', code: 'BAD_FORMAT' })
-  assertRefusalLine('BAD_FORMAT', mark, 'telegram', 422)
+  assertRefusalLine('BAD_FORMAT', mark, { source: 'telegram', status: 422, actor: TEAMMATE_ID, requestId: null })
 })
 
 await check('§9-OVER_CAP', '/request above the 10,000 USDC cap is refused OVER_CAP with one line', async () => {
   const mark = refusals().length
   const outcome = await say(TEAMMATE, '/request 20,000 USDC to Test Vendor B: too much')
   assert.deepEqual(outcome, { kind: 'refused', code: 'OVER_CAP' })
-  assertRefusalLine('OVER_CAP', mark, 'telegram', 422)
+  assertRefusalLine('OVER_CAP', mark, { source: 'telegram', status: 422, actor: TEAMMATE_ID, requestId: null })
 })
 
 await check('§9-NOT_REQUESTER', '/request from someone not on the allowlist is refused NOT_REQUESTER', async () => {
   const mark = refusals().length
   const outcome = await say(STRANGER, `/request ${TERMS}`)
   assert.deepEqual(outcome, { kind: 'refused', code: 'NOT_REQUESTER' })
-  assertRefusalLine('NOT_REQUESTER', mark, 'telegram', 403)
+  assertRefusalLine('NOT_REQUESTER', mark, { source: 'telegram', status: 403, actor: String(STRANGER.id), requestId: null })
 })
 
 // S4-03: Telegram has no approve route; only the lens decision call approves.
@@ -290,9 +351,7 @@ await check('S4-03', 'the card has Hold and Why only; a Telegram approve does no
   assert.equal(store.get(id)?.state, 'pending')
   assert.equal(store.grants(id).length, 0)
   assertReceipt(await grant(id, TERMS), 'pending', 202)
-  const approved = await decide(id, 'approve', HASH)
-  assert.equal(approved.status, 200)
-  assert.equal(approved.body.state, 'approved')
+  await approveOnLens(id)
   assertReceipt(await grant(id, TERMS), 'granted', 200)
 })
 
@@ -304,7 +363,7 @@ await check('S5-01', 'no decision yet: the spender polls 202 pending, then stops
   assertBody(pending.detail, { state: 'pending', request_id: id })
   const polling = grant(id, TERMS, 200)
   await new Promise((done) => setTimeout(done, 100))
-  assert.equal((await decide(id, 'approve', HASH)).status, 200)
+  await approveOnLens(id)
   const receipt = await polling
   assertReceipt(receipt, 'granted', 200)
   assert.equal(receipt.spent, false)
@@ -316,13 +375,13 @@ let consumedAt = ''
 let repeatMark = 0
 await check('S5-02', 'an approved hash answers 200 granted with decided_by; a repeat gives the same grant_id', async () => {
   const id = await request(TERMS)
-  const approved = await decide(id, 'approve', HASH)
+  const approved = await approveOnLens(id)
   const first = await grant(id, TERMS)
   const second = await grant(id, TERMS)
   assertReceipt(first, 'granted', 200)
-  assert.equal(first.grant_id, approved.body.grant_id)
+  assert.equal(first.grant_id, approved.grantId)
   assert.equal(second.grant_id, first.grant_id)
-  assertBody(first.detail, { state: 'granted', request_id: id, grant_id: approved.body.grant_id, decided_by: NAME, decided_at: ISO_TIME })
+  assertBody(first.detail, { state: 'granted', request_id: id, grant_id: approved.grantId, decided_by: APPROVER_NAME, decided_at: approved.at })
   assertBody(second.detail, { ...first.detail })
   consumedId = id
   consumedGrantId = first.grant_id ?? ''
@@ -330,10 +389,11 @@ await check('S5-02', 'an approved hash answers 200 granted with decided_by; a re
 
 // §5a consume on that grant.
 await check('S5a-01', 'the first consume of the granted hash answers 200 consumed and spends', async () => {
-  const receipt = await consume(consumedId)
+  const { value: receipt, at } = await timed(() => consume(consumedId))
   assertReceipt(receipt, 'consumed', 200)
   assert.equal(receipt.spent, true)
-  assertBody(receipt.detail, { state: 'consumed', request_id: consumedId, grant_id: consumedGrantId, consumed_at: ISO_TIME })
+  assertBody(receipt.detail, { state: 'consumed', request_id: consumedId, grant_id: consumedGrantId, consumed_at: at })
+  assert.equal(store.grants(consumedId)[0]?.consumed_at, receipt.detail?.consumed_at)
   consumedAt = receipt.detail?.consumed_at as string
   assert.equal(store.get(consumedId)?.state, 'consumed')
 })
@@ -348,19 +408,25 @@ await check('S5a-02', 'a repeat consume answers 409 already_consumed and spends 
 })
 
 await check('§9-ALREADY_CONSUMED', 'the repeat consume writes one ALREADY_CONSUMED consume line', () => {
-  assertRefusalLine('ALREADY_CONSUMED', repeatMark, 'consume', 409)
+  assertRefusalLine('ALREADY_CONSUMED', repeatMark, spenderLine('consume', consumedId))
 })
 
-await check('S4-24', 'a hold after the consume is refused ALREADY_CONSUMED with one telegram line; nothing changes', async () => {
+await check('S4-24', 'a hold or a lens approve after the consume is refused ALREADY_CONSUMED with one line each; nothing changes', async () => {
+  const before = { request: store.get(consumedId), grants: store.grants(consumedId) }
   const mark = refusals().length
   const outcome = await say(APPROVER, `/hold ${consumedId}`)
   assert.equal((outcome as { result?: string }).result, 'refused')
-  assertRefusalLine('ALREADY_CONSUMED', mark, 'telegram', 409)
+  assertRefusalLine('ALREADY_CONSUMED', mark, { source: 'telegram', status: 409, actor: APPROVER_ID, requestId: consumedId })
   assert.equal(refusals().slice(mark).filter((row) => row.code === 'ALREADY_CONSUMED').length, 1)
-  assert.equal(store.get(consumedId)?.state, 'consumed')
-  const [row] = store.grants(consumedId)
-  assert.equal(row?.consumed_at, consumedAt)
-  assert.equal(row?.revoked_at, null)
+  const lensMark = refusals().length
+  const approve = await decide(consumedId, 'approve', HASH)
+  assert.equal(approve.status, 409)
+  assertBody(approve.body, { state: 'refused', code: 'ALREADY_CONSUMED' })
+  assertRefusalLine('ALREADY_CONSUMED', lensMark, lensLine(409, consumedId))
+  assert.equal(refusals().slice(lensMark).length, 1)
+  assert.deepEqual({ request: store.get(consumedId), grants: store.grants(consumedId) }, before)
+  assert.equal(before.grants[0]?.consumed_at, consumedAt)
+  assert.equal(before.grants[0]?.revoked_at, null)
 })
 
 await check('S5-06', 'after the consume, the grant gate answers 409 already_consumed with consumed_at', async () => {
@@ -371,11 +437,11 @@ await check('S5-06', 'after the consume, the grant gate answers 409 already_cons
 
 await check('S5-03', 'a held request answers 403 held with decided_by and decided_at', async () => {
   const id = await request(TERMS)
-  const outcome = await say(APPROVER, `/hold ${id} not now`)
+  const { value: outcome, at } = await timed(() => say(APPROVER, `/hold ${id} not now`))
   assert.equal((outcome as { result?: string }).result, 'applied')
   const receipt = await grant(id, TERMS)
   assertReceipt(receipt, 'held', 403)
-  assertBody(receipt.detail, { state: 'held', decided_by: NAME, decided_at: ISO_TIME })
+  assertBody(receipt.detail, { state: 'held', decided_by: APPROVER_NAME, decided_at: at })
 })
 
 await check('S5a-05', 'consume on a held request whose grant was never issued answers 403 held', async () => {
@@ -389,36 +455,36 @@ await check('S5a-05', 'consume on a held request whose grant was never issued an
 // Approve, amend: the old grant is voided.
 await check('S5-04', 'the old hash after an amend voided its approval answers 409 voided_after_edit, never the new hash', async () => {
   const id = await request(TERMS)
-  await decide(id, 'approve', HASH)
+  await approveOnLens(id)
   assertReceipt(await grant(id, TERMS), 'granted', 200)
-  const amended = await say(TEAMMATE, `/amend ${id} 8,100`)
+  const { value: amended, at } = await timed(() => say(TEAMMATE, `/amend ${id} 8,100`))
   assert.equal((amended as { result?: string }).result, 'applied')
   const receipt = await grant(id, TERMS)
   assertReceipt(receipt, 'voided_after_edit', 409)
-  assertBody(receipt.detail, { state: 'voided_after_edit', voided_at: ISO_TIME, current_state: 'pending' })
+  assertBody(receipt.detail, { state: 'voided_after_edit', voided_at: at, current_state: 'pending' })
   assert.doesNotMatch(JSON.stringify(receipt.detail), new RegExp(HASH_MORE))
 })
 
 await check('S5a-03', 'consume of the grant an amend voided answers 409 voided_after_edit and spends nothing', async () => {
   const id = await request(TERMS)
-  await decide(id, 'approve', HASH)
+  await approveOnLens(id)
   assertReceipt(await grant(id, TERMS), 'granted', 200)
-  await say(TEAMMATE, `/amend ${id} 8,100`)
+  const { at } = await timed(() => say(TEAMMATE, `/amend ${id} 8,100`))
   const mark = refusals().length
   const receipt = await consume(id)
   assertReceipt(receipt, 'voided_after_edit', 409)
   assert.equal(receipt.spent, false)
-  assertBody(receipt.detail, { state: 'voided_after_edit', voided_at: ISO_TIME })
-  assertRefusalLine('VOIDED_AFTER_EDIT', mark, 'consume', 409)
+  assertBody(receipt.detail, { state: 'voided_after_edit', voided_at: at })
+  assertRefusalLine('VOIDED_AFTER_EDIT', mark, spenderLine('consume', id))
 })
 
 await check('§9-VOIDED_AFTER_EDIT', 'the voided grant on the gate writes one VOIDED_AFTER_EDIT grant line', async () => {
   const id = await request(TERMS)
-  await decide(id, 'approve', HASH)
+  await approveOnLens(id)
   await say(TEAMMATE, `/amend ${id} 8,100`)
   const mark = refusals().length
   assertReceipt(await grant(id, TERMS), 'voided_after_edit', 409)
-  assertRefusalLine('VOIDED_AFTER_EDIT', mark, 'grant', 409)
+  assertRefusalLine('VOIDED_AFTER_EDIT', mark, spenderLine('grant', id))
 })
 
 // Amend a pending request: the old hash was never approved.
@@ -445,41 +511,40 @@ await check('§9-STALE_TERMS', 'a lens approve with a hash that is not current a
   const mark = refusals().length
   const answer = await decide(id, 'approve', HASH)
   assert.equal(answer.status, 409)
-  assert.equal(answer.body.code, 'STALE_TERMS')
-  assertRefusalLine('STALE_TERMS', mark, 'lens', 409)
+  assertBody(answer.body, { state: 'refused', code: 'STALE_TERMS' })
+  assertRefusalLine('STALE_TERMS', mark, lensLine(409, id))
   assert.equal(store.get(id)?.state, 'pending')
 })
 
 // F1: approve (committed at once, TC29), hold, consume.
 await check('S5a-06', 'approve, hold, then consume of the issued grant answers 409 held_after_approval; consumed_at stays empty', async () => {
   const id = await request(TERMS)
-  const approved = await decide(id, 'approve', HASH)
-  assert.equal(approved.body.state, 'approved')
+  await approveOnLens(id)
   assertReceipt(await grant(id, TERMS), 'granted', 200)
-  const held = await say(APPROVER, `/hold ${id}`)
+  const { value: held, at } = await timed(() => say(APPROVER, `/hold ${id}`))
   assert.equal((held as { result?: string }).result, 'applied')
   const mark = refusals().length
   const receipt = await consume(id)
   assertReceipt(receipt, 'held_after_approval', 409)
   assert.equal(receipt.spent, false)
-  assertBody(receipt.detail, { state: 'held_after_approval', revoked_at: ISO_TIME })
+  assertBody(receipt.detail, { state: 'held_after_approval', revoked_at: at })
   const [row] = store.grants(id)
   assert.equal(row?.consumed_at, null)
-  assert.equal(typeof row?.revoked_at, 'string')
-  assertRefusalLine('HELD_AFTER_APPROVAL', mark, 'consume', 409)
+  assert.equal(row?.revoked_at, receipt.detail?.revoked_at)
+  assertRefusalLine('HELD_AFTER_APPROVAL', mark, spenderLine('consume', id))
   assertReceipt(await grant(id, TERMS), 'held', 403)
 })
 
 await check('S5-07', 'a grant revoked by a hold, then an amend, answers 409 held_after_approval for the old hash', async () => {
   const id = await request(TERMS)
-  await decide(id, 'approve', HASH)
-  await say(APPROVER, `/hold ${id}`)
+  await approveOnLens(id)
+  const { at } = await timed(() => say(APPROVER, `/hold ${id}`))
   await say(TEAMMATE, `/amend ${id} 8,100`)
   const mark = refusals().length
   const receipt = await grant(id, TERMS)
   assertReceipt(receipt, 'held_after_approval', 409)
-  assertBody(receipt.detail, { state: 'held_after_approval', revoked_at: ISO_TIME, current_state: 'pending' })
-  assertRefusalLine('HELD_AFTER_APPROVAL', mark, 'grant', 409)
+  assertBody(receipt.detail, { state: 'held_after_approval', revoked_at: at, current_state: 'pending' })
+  assertRefusalLine('HELD_AFTER_APPROVAL', mark, spenderLine('grant', id))
 })
 
 await check('§9-HELD_AFTER_APPROVAL', 'held_after_approval lines name source grant and consume', () => {
@@ -490,16 +555,15 @@ await check('§9-HELD_AFTER_APPROVAL', 'held_after_approval lines name source gr
 // Approve, then amend over the cap: the approval is voided before the request is refused.
 await check('S4-18', 'approve, amend over the cap, then consume of the old grant answers 409 voided_after_edit', async () => {
   const id = await request(TERMS)
-  await decide(id, 'approve', HASH)
+  await approveOnLens(id)
   assertReceipt(await grant(id, TERMS), 'granted', 200)
-  await say(TEAMMATE, `/amend ${id} 20,000`)
+  const { at } = await timed(() => say(TEAMMATE, `/amend ${id} 20,000`))
   assert.equal(store.get(id)?.state, 'refused')
-  const [row] = store.grants(id)
-  assert.equal(typeof row?.voided_at, 'string')
   const receipt = await consume(id)
   assertReceipt(receipt, 'voided_after_edit', 409)
   assert.equal(receipt.spent, false)
-  assertBody(receipt.detail, { state: 'voided_after_edit', voided_at: ISO_TIME })
+  assertBody(receipt.detail, { state: 'voided_after_edit', voided_at: at })
+  assert.equal(store.grants(id)[0]?.voided_at, receipt.detail?.voided_at)
   assert.equal(store.grants(id)[0]?.consumed_at, null)
 })
 
@@ -560,7 +624,7 @@ await check('S5a-10', 'consume while pending (no grant yet) or for no such reque
   assertBody(missing.body, { state: 'unknown' })
   assert.equal((await consume(id)).state, 'no_grant')
   // No grant row for this grant id on an approved request with the current hash: no such grant.
-  assert.equal((await decide(id, 'approve', HASH)).status, 200)
+  await approveOnLens(id)
   const madeUp = await rawConsume(id, { grant_id: fakeGrantId(), terms_hash: HASH, receipt_ref: 'receipt-replay-made-up' })
   assert.equal(madeUp.status, 404)
   assertBody(madeUp.body, { state: 'unknown' })
@@ -599,25 +663,27 @@ await check('§9-NOT_PAIRED', 'a lens decision with no device token answers 401 
   const answer = await decide(id, 'approve', HASH, null)
   assert.equal(answer.status, 401)
   assertBody(answer.body, { state: 'refused', code: 'NOT_PAIRED' })
-  assertRefusalLine('NOT_PAIRED', mark, 'lens', 401)
+  assertRefusalLine('NOT_PAIRED', mark, { source: 'lens', status: 401, actor: 'unknown', requestId: null })
   // A made-up token is unpaired too, never a session.
   const unknownMark = refusals().length
   const unknown = await decide(id, 'approve', HASH, randomBytes(32).toString('hex'))
   assert.equal(unknown.status, 401)
   assertBody(unknown.body, { state: 'refused', code: 'NOT_PAIRED' })
-  assertRefusalLine('NOT_PAIRED', unknownMark, 'lens', 401)
+  assertRefusalLine('NOT_PAIRED', unknownMark, { source: 'lens', status: 401, actor: 'unknown', requestId: null })
   assert.equal(store.get(id)?.state, 'pending')
   assert.equal(store.grants(id).length, 0)
 })
 
 await check('§9-ALREADY_DECIDED', 'a second approve on an approved request answers 409 ALREADY_DECIDED with one lens line', async () => {
   const id = await request(TERMS)
-  assert.equal((await decide(id, 'approve', HASH)).status, 200)
+  await approveOnLens(id)
+  const before = store.grants(id)
   const mark = refusals().length
   const answer = await decide(id, 'approve', HASH)
   assert.equal(answer.status, 409)
-  assert.equal(answer.body.code, 'ALREADY_DECIDED')
-  assertRefusalLine('ALREADY_DECIDED', mark, 'lens', 409)
+  assertBody(answer.body, { state: 'refused', code: 'ALREADY_DECIDED' })
+  assertRefusalLine('ALREADY_DECIDED', mark, lensLine(409, id))
+  assert.deepEqual(store.grants(id), before)
 })
 
 await check('§9-NOT_APPROVER', '/hold from the teammate is refused NOT_APPROVER and the request stays pending', async () => {
@@ -625,7 +691,7 @@ await check('§9-NOT_APPROVER', '/hold from the teammate is refused NOT_APPROVER
   const mark = refusals().length
   const outcome = await say(TEAMMATE, `/hold ${id}`)
   assert.equal((outcome as { result?: string }).result, 'refused')
-  assertRefusalLine('NOT_APPROVER', mark, 'telegram', 403)
+  assertRefusalLine('NOT_APPROVER', mark, { source: 'telegram', status: 403, actor: TEAMMATE_ID, requestId: id })
   assert.equal(store.get(id)?.state, 'pending')
 })
 
@@ -634,7 +700,7 @@ await check('§9-NOT_ORIGINAL_REQUESTER', '/amend from someone other than the re
   const mark = refusals().length
   const outcome = await say(APPROVER, `/amend ${id} 8,100`)
   assert.equal((outcome as { result?: string }).result, 'refused')
-  assertRefusalLine('NOT_ORIGINAL_REQUESTER', mark, 'telegram', 403)
+  assertRefusalLine('NOT_ORIGINAL_REQUESTER', mark, { source: 'telegram', status: 403, actor: APPROVER_ID, requestId: id })
   assert.equal(store.get(id)?.termsHash, HASH)
 })
 
