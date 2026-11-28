@@ -71,7 +71,7 @@ Run the container:
 docker run -d --name glancegate \
   --network coolify \
   --init \
-  --stop-timeout 15 \
+  --stop-timeout 60 \
   -p 127.0.0.1:8787:8787 \
   -v glancegate-data:/data \
   --env-file /etc/glancegate/backend.env \
@@ -82,11 +82,12 @@ docker run -d --name glancegate \
 - `--network coolify`: Traefik reaches the container as `http://glancegate:8787`.
 - `-p 127.0.0.1:8787:8787`: the port is open on the VPS loopback only, for the SSH tunnel. No public port.
 - `--init`: tini runs as process 1. On `docker stop` it passes the stop signal to the backend, its one child. whisper-server gets no signal; it ends when the container stops.
-- `--stop-timeout 15`: the time the backend gets to stop before Docker kills it. The stop takes about 5 seconds at most:
+- `--stop-timeout 60`: the time the backend gets to stop before Docker kills it. The stop takes up to 15 seconds (a voice call or a transfer check in progress):
   - The Telegram poll and any poll wait end at once.
   - Open requests, such as a lens long poll, get up to 5 seconds. Then their connections are closed.
   - Apart from a stop, a request that takes more than 30 seconds to arrive in full gets a 408 answer, and its connection closes.
   - Then the backend closes the database and logs `backend.store_closed` and `backend.stopped`.
+  - A voice call or a transfer check in progress keeps the process running until its own 10-second limit ends, so the process can exit up to about 15 seconds after the stop.
 - A card or thread line that is being sent at the stop can be posted twice after the restart.
 - Stop the container only when no card is being posted.
 - On a redeploy, start the new container only after the old one exits. Two pollers on one bot token get 409 Conflict.
