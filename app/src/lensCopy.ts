@@ -35,6 +35,25 @@ export function isLensView(v: unknown): v is LensView {
   )
 }
 
+export const UNPAIRED_TEXT = 'Not paired.'
+
+/** What the lens does with a `GET /api/lens` answer: no card while unpaired, else the first card of the queue. */
+export type LensAnswer = { kind: 'unpaired'; version: string } | { kind: 'view'; view: LensView }
+
+/**
+ * Reads the §8 payload (`paired`, `queue_count`, `cards`). The older flat shape (`pending_count`, `card`)
+ * is still accepted, because the helper self-test serves it.
+ */
+export function lensViewFrom(body: unknown): LensAnswer | null {
+  if (isLensView(body)) return { kind: 'view', view: body }
+  if (!isObject(body) || typeof body.version !== 'string') return null
+  if (body.paired === false) return { kind: 'unpaired', version: body.version }
+  if (body.paired !== true || typeof body.queue_count !== 'number' || !Array.isArray(body.cards)) return null
+  const first: unknown = body.cards[0]
+  if (first !== undefined && !isCard(first)) return null
+  return { kind: 'view', view: { pending_count: body.queue_count, index: first === undefined ? 0 : 1, card: first ?? null, version: body.version } }
+}
+
 /** Design pack L0 (idle) and L1 (pending, human). The lens never shows a hash, a URL or an id beyond `#n`. */
 export function lensText(view: LensView): string {
   if (!view.card) return 'APPROVE OR HOLD        test team\n0 pending.'
