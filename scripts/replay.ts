@@ -10,6 +10,7 @@ import { startHttp } from '../backend/src/http.ts'
 import { createIntake, type IntakeOutcome } from '../backend/src/intake.ts'
 import { createPairing } from '../backend/src/pairing.ts'
 import { DecisionStore } from '../backend/src/store.ts'
+import { applyVoiceCommand } from '../backend/src/voiceRoute.ts'
 import type { InlineKeyboardButton, TelegramPort, TgUpdate, TgUser } from '../backend/src/telegram.ts'
 import { hashTerms, runConsume, runGrant, type Receipt } from './spender.ts'
 
@@ -752,6 +753,26 @@ await check('§9-NOT_ORIGINAL_REQUESTER', '/amend from someone other than the re
   assert.equal((outcome as { result?: string }).result, 'refused')
   assertRefusalLine('NOT_ORIGINAL_REQUESTER', mark, { source: 'telegram', status: 403, actor: APPROVER_ID, requestId: id })
   assert.equal(store.get(id)?.termsHash, HASH)
+})
+
+// §8 voice, in process: recognised text goes straight into the voice command, so no speech engine
+// runs and the replay opens no test endpoint. The text stands for what speech-to-text returned.
+await check('§8-voice', 'voice: recognised text only: "hold" holds through the decision module from voice; "approve" decides nothing (TC29)', async () => {
+  const caller = { approver: true, actor: APPROVER_ID, actorName: 'Approver (test)' }
+  const id = await request(TERMS)
+  const approve = applyVoiceCommand({ store, ...(intake.cards === undefined ? {} : { cards: intake.cards }), caller, requestId: id, termsHash: HASH, speech: { text: 'approve', confidence: 1, delay_ms: 0 }, now: new Date() })
+  assert.equal(approve.action, 'none')
+  assert.equal(approve.decision, null)
+  assert.equal(store.get(id)?.state, 'pending')
+  assert.equal(store.grants(id).length, 0)
+  const hold = applyVoiceCommand({ store, ...(intake.cards === undefined ? {} : { cards: intake.cards }), caller, requestId: id, termsHash: HASH, speech: { text: 'hold', confidence: 1, delay_ms: 0 }, now: new Date() })
+  await store.outbox.drain()
+  assert.equal(hold.action, 'hold')
+  assert.deepEqual(hold.decision, { state: 'held', request_id: id })
+  assert.equal(store.get(id)?.state, 'held')
+  const signals = store.lensSignals(new Date())
+  assert.equal(signals.heard?.action, 'hold')
+  assert.equal(signals.lastEvent?.kind === 'held' ? signals.lastEvent.source : null, 'voice')
 })
 
 // §9 `at` on every line, after every other row has written its lines.

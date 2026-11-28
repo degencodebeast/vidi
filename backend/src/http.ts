@@ -6,6 +6,8 @@ import { handleLensRequest, LENS_HOLD_MS } from './lensRoutes.ts'
 import { log } from './log.ts'
 import type { Pairing } from './pairing.ts'
 import type { DecisionStore } from './store.ts'
+import { createSpeechToText, type SpeechOptions } from './stt.ts'
+import { handleVoiceRequest } from './voiceRoute.ts'
 
 const MAX_PAIR_BODY = 4_096
 
@@ -73,6 +75,7 @@ export function startHttp({
   port,
   now = () => new Date(),
   lensHoldMs = LENS_HOLD_MS,
+  speech = {},
 }: {
   /** The decision module: the lens, decision, grant and consume routes all use it (§12 W1). */
   store: DecisionStore
@@ -87,8 +90,11 @@ export function startHttp({
   port: number
   now?: () => Date
   lensHoldMs?: number
+  /** The speech-to-text engine for `POST /api/voice`: Parakeet unless `engine` says otherwise (TC36). */
+  speech?: SpeechOptions
 }): Server {
   const lens = { store, pairing, approvers, approverName, ...(cards === undefined ? {} : { cards }), now, holdMs: lensHoldMs }
+  const voice = { ...lens, speech: createSpeechToText(speech) }
   const server = createServer(guarded((req, res) => {
     const url = parseTarget(req.url)
     // §12 W5: a target `new URL` cannot parse (`//`, `http://[`) is a bad request, not a crash.
@@ -104,6 +110,7 @@ export function startHttp({
     if (hasUnsafePathSegment(rawPath(req))) return json(res, 400, { state: 'bad_request' })
     if (req.method === 'GET' && url.pathname === '/api/health') return json(res, 200, { ok: true })
     if (handleLensRequest(lens, req, res)) return
+    if (handleVoiceRequest(voice, req, res)) return
     if (
       handleGrantRequest({
         decisionStore: store,

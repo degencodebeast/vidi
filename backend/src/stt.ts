@@ -12,7 +12,8 @@ export type SpeechOptions = {
 }
 
 export function createSpeechToText(options: SpeechOptions = {}): SpeechToText {
-  const engine = options.engine ?? 'whisper'
+  // TC36: Parakeet is the default for its word accuracy; Whisper is the fallback.
+  const engine = options.engine ?? 'parakeet'
   if (engine === 'parakeet') return createParakeetSpeechToText(options.parakeet)
   return createWhisperSpeechToText(options.whisper)
 }

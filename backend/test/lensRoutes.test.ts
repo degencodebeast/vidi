@@ -881,7 +881,10 @@ test('§4 Telegram has no approve route: only the lens decision route calls the 
     .filter((name) => name.endsWith('.ts') && name !== 'store.ts')
     .filter((name) => /\.(approve|lensDecision)\(/.test(readFileSync(join(src, name), 'utf8')))
   // The seed approves its own labelled test history through the same store command; it is no chat path.
-  assert.deepEqual(callers, ['lensRoutes.ts', 'seedKnownPayee.ts'])
+  // Voice is hold-only (TC29): it makes the lens decision call with a hold and nothing else.
+  assert.deepEqual(callers, ['lensRoutes.ts', 'seedKnownPayee.ts', 'voiceRoute.ts'])
+  const voiceActions = readFileSync(join(src, 'voiceRoute.ts'), 'utf8').match(/action: '[a-z]+'/g) ?? []
+  assert.deepEqual([...new Set(voiceActions)], ["action: 'hold'"])
   for (const name of ['telegram.ts', 'intake.ts']) {
     const text = readFileSync(join(src, name), 'utf8')
     assert.doesNotMatch(text, /approve(?!r)/i, name)

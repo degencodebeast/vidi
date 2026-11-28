@@ -1,4 +1,5 @@
 import type { Currency } from './money.ts'
+import { SPEECH_ENGINES, type SpeechEngine } from './stt.ts'
 
 export type Config = {
   botToken: string
@@ -9,12 +10,20 @@ export type Config = {
   capMinor: Record<Currency, number>
   port: number
   dbPath: string
+  /** §8 voice: the speech-to-text engine; Parakeet unless `AOH_SPEECH_ENGINE=whisper` (TC36). */
+  speechEngine: SpeechEngine
 }
 
 function required(env: NodeJS.ProcessEnv, name: string): string {
   const value = env[name]?.trim()
   if (!value) throw new Error(`missing setting ${name}`)
   return value
+}
+
+function speechEngine(text: string): SpeechEngine {
+  const engine = SPEECH_ENGINES.find((name) => name === text)
+  if (engine === undefined) throw new Error(`setting AOH_SPEECH_ENGINE is not one of ${SPEECH_ENGINES.join(', ')}`)
+  return engine
 }
 
 function integer(text: string, name: string): number {
@@ -33,5 +42,6 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     capMinor: { USDC: 10_000_000_000, USD: 100 } satisfies Record<Currency, number>,
     port: integer(env.AOH_PORT?.trim() || '8787', 'AOH_PORT'),
     dbPath: env.AOH_DB_PATH?.trim() || 'data/approve-or-hold.sqlite',
+    speechEngine: speechEngine(env.AOH_SPEECH_ENGINE?.trim() || 'parakeet'),
   }
 }

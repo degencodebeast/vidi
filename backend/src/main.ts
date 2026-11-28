@@ -25,6 +25,7 @@ const server = startHttp({
   pairing,
   approvers: config.approverUserIds.map(String),
   ...(intake.cards === undefined ? {} : { cards: intake.cards }),
+  speech: { engine: config.speechEngine },
   port: config.port,
 })
 
