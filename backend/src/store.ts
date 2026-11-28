@@ -331,6 +331,27 @@ export type ConsumeInput = {
   source: RefusalSource
 }
 
+export type PairCodeRecord = {
+  code: string
+  approver: string
+  expiresAt: string
+  usedAt: string | null
+  wrongAttempts: number
+}
+
+/** §8 (TC17): after this many wrong tries the current code stops working, even for the right code. */
+export const PAIR_CODE_WRONG_LIMIT = 5
+
+export type PairedDevice = {
+  deviceToken: string
+  approver: string
+  pairedAt: string
+}
+
+export type PairDeviceResult =
+  | { paired: true; device: PairedDevice }
+  | { paired: false; code: 'BAD_PAIR_CODE' | 'PAIR_LOCKED' }
+
 export type RequestSnapshot = {
   id: number
   requester: string
@@ -446,6 +467,12 @@ export class DecisionStore {
       (this.#db.prepare('PRAGMA table_info(approve_attempts)').all() as { name: string }[]).map((column) => column.name),
     )
     if (!attemptColumns.has('actor')) this.#db.exec("ALTER TABLE approve_attempts ADD COLUMN actor TEXT NOT NULL DEFAULT ''")
+    const pairColumns = new Set(
+      (this.#db.prepare('PRAGMA table_info(pair_codes)').all() as { name: string }[]).map((column) => column.name),
+    )
+    if (!pairColumns.has('wrong_attempts')) {
+      this.#db.exec('ALTER TABLE pair_codes ADD COLUMN wrong_attempts INTEGER NOT NULL DEFAULT 0')
+    }
   }
 
   #transaction<T>(work: (defer: (record: RefusalRecord) => void) => T): T {
@@ -908,6 +935,130 @@ export class DecisionStore {
       actor: row.actor,
       source: row.source as RefusalSource,
     }))
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Pairing (§8, §9): the same writer records the code, the one paired device and the refusal line.
+  // -------------------------------------------------------------------------------------------
+
+  createPairCode({ code, approver, expiresAt }: { code: string; approver: string; expiresAt: string }): void {
+    this.#db
+      .prepare('INSERT INTO pair_codes (code, approver, expires_at, used_at) VALUES (?, ?, ?, NULL)')
+      .run(code, approver, expiresAt)
+  }
+
+  /**
+   * §8: a new `/pair` replaces the old code, so only the most recently issued code is current. A
+   * wrong try counts against it; `/pair` again starts a new row with its own count at zero.
+   */
+  currentPairCode(): PairCodeRecord | null {
+    const row = this.#db.prepare('SELECT * FROM pair_codes ORDER BY rowid DESC LIMIT 1').get() as
+      | { code: string; approver: string; expires_at: string; used_at: string | null; wrong_attempts: number }
+      | undefined
+    if (row === undefined) return null
+    return {
+      code: row.code,
+      approver: row.approver,
+      expiresAt: row.expires_at,
+      usedAt: row.used_at,
+      wrongAttempts: Number(row.wrong_attempts),
+    }
+  }
+
+  pairedDevice(): PairedDevice | null {
+    const row = this.#db.prepare('SELECT * FROM pairing ORDER BY paired_at, rowid LIMIT 1').get() as
+      | { device_token: string; approver: string; paired_at: string }
+      | undefined
+    if (row === undefined) return null
+    return {
+      deviceToken: row.device_token,
+      approver: row.approver,
+      pairedAt: row.paired_at,
+    }
+  }
+
+  deviceByToken(deviceToken: string): PairedDevice | null {
+    const row = this.#db.prepare('SELECT * FROM pairing WHERE device_token = ?').get(deviceToken) as
+      | { device_token: string; approver: string; paired_at: string }
+      | undefined
+    if (row === undefined) return null
+    return {
+      deviceToken: row.device_token,
+      approver: row.approver,
+      pairedAt: row.paired_at,
+    }
+  }
+
+  /**
+   * §8: the first successful pairing locks, so a paired request answers `PAIR_LOCKED` before the
+   * code is even read. Otherwise only the current code is checked; a wrong try counts against it,
+   * and once it reaches PAIR_CODE_WRONG_LIMIT the code stops working, even for the right code
+   * (TC17). A new `/pair` replaces it with a row whose count starts at zero.
+   */
+  pairDevice({
+    code,
+    deviceToken,
+    actor,
+    now,
+  }: {
+    code: string
+    deviceToken: string
+    actor: string
+    now: Date
+  }): PairDeviceResult {
+    return this.#transaction((defer) => {
+      const locked = this.pairedDevice()
+      if (locked !== null) {
+        this.#recordRefusal({ at: now.toISOString(), code: 'PAIR_LOCKED', actor, source: 'pair' }, defer)
+        return { paired: false, code: 'PAIR_LOCKED' } as const
+      }
+
+      const current = this.currentPairCode()
+      const usable =
+        current !== null &&
+        current.usedAt === null &&
+        Date.parse(current.expiresAt) > now.getTime() &&
+        current.wrongAttempts < PAIR_CODE_WRONG_LIMIT
+      if (usable && current.code === code) {
+        const pairedAt = now.toISOString()
+        this.#db.prepare('UPDATE pair_codes SET used_at = ? WHERE code = ?').run(pairedAt, code)
+        this.#db
+          .prepare('INSERT INTO pairing (device_token, approver, paired_at) VALUES (?, ?, ?)')
+          .run(deviceToken, current.approver, pairedAt)
+        return {
+          paired: true,
+          device: { deviceToken, approver: current.approver, pairedAt },
+        } as const
+      }
+
+      // A wrong code counts against the current code until it locks; a right code after the limit
+      // or an expired code answers the same way and adds no further count (the code is already dead).
+      if (usable && current.code !== code) {
+        this.#db.prepare('UPDATE pair_codes SET wrong_attempts = wrong_attempts + 1 WHERE code = ?').run(current.code)
+      }
+      this.#recordRefusal({ at: now.toISOString(), code: 'BAD_PAIR_CODE', actor, source: 'pair' }, defer)
+      return { paired: false, code: 'BAD_PAIR_CODE' } as const
+    })
+  }
+
+  /**
+   * Records a refusal the `/pair` command decided, through the same log. The codes are limited to
+   * the two the command can produce, so this path can never log a decision code by accident.
+   */
+  recordPairRefusal({
+    at,
+    code,
+    actor,
+    source,
+  }: {
+    at: Date
+    code: 'NOT_APPROVER' | 'PAIR_LOCKED'
+    actor: string
+    source: RefusalSource
+  }): void {
+    this.#transaction((defer) => {
+      this.#recordRefusal({ at: at.toISOString(), code, actor, source }, defer)
+    })
   }
 
   /** Read-only access for the lens and the badges, so no other module needs a writable handle. */
