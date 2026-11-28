@@ -103,14 +103,32 @@ type FailureAction = 'retry' | 'failed' | 'done'
 type FailureClass = {
   action: FailureAction
   status: number | null
+  /** A fixed wait from Telegram (a 429 `retry_after`); null means use the backoff schedule. */
   retryAfterMs: number | null
+  /** True for an unknown result (no status, status 0, any 5xx, an unnamed 400): back off. */
+  backoff: boolean
   reason: string
+}
+
+/** At most 10 tries, i.e. the first attempt plus nine backoff waits (TC23). */
+const MAX_TRIES = 10
+const BACKOFF_BASE_MS = 1_000
+const BACKOFF_CAP_MS = 60_000
+
+/**
+ * The wait after the `nextAttempt`-th failed try: 1s, 2s, 4s ... capped at 60s, so ten tries
+ * span about four to five minutes (TC23). Tests pass a clock, so nothing really sleeps.
+ */
+function backoffDelayMs(nextAttempt: number): number {
+  const doublings = Math.max(0, nextAttempt - 1)
+  return Math.min(BACKOFF_BASE_MS * 2 ** doublings, BACKOFF_CAP_MS)
 }
 
 /**
  * Telegram failure rules (TC23): a 429 waits for `retry_after`; a 400 that names a permanent
- * error is never retried; a 403 or an unknown result is never retried; "message is not modified"
- * on a card edit counts as done. Everything else (network, 5xx, an unnamed 400) stays pending.
+ * error and a 403 fail at once and are never retried; "message is not modified" on a card edit
+ * counts as done. An unknown result (a throw with no status, status 0, any 5xx, or an unnamed
+ * 400) is retried with backoff until the try limit. Everything else is retried with backoff too.
  */
 function classifyTelegramFailure(error: unknown): FailureClass {
   const record = asRecord(error)
@@ -124,22 +142,21 @@ function classifyTelegramFailure(error: unknown): FailureClass {
     (parameters === null ? null : numberField(parameters, 'retry_after'))
 
   if (lower.includes('message is not modified')) {
-    return { action: 'done', status, retryAfterMs: null, reason: description }
+    return { action: 'done', status, retryAfterMs: null, backoff: false, reason: description }
   }
   if (status === 429) {
-    return { action: 'retry', status, retryAfterMs: (retrySeconds ?? 1) * 1_000, reason: description }
+    return { action: 'retry', status, retryAfterMs: (retrySeconds ?? 1) * 1_000, backoff: false, reason: description }
   }
   if (status === 400) {
     const permanent = lower.includes('message to edit not found') || lower.includes('chat not found')
-    return { action: permanent ? 'failed' : 'retry', status, retryAfterMs: 1_000, reason: description }
+    if (permanent) return { action: 'failed', status, retryAfterMs: null, backoff: false, reason: description }
+    return { action: 'retry', status, retryAfterMs: null, backoff: true, reason: description }
   }
-  if (status === 403 || status === null || status === 401 || status === 404) {
-    return { action: 'failed', status, retryAfterMs: null, reason: description }
+  if (status === 403 || status === 401 || status === 404) {
+    return { action: 'failed', status, retryAfterMs: null, backoff: false, reason: description }
   }
-  if (status === 0 || status >= 500) {
-    return { action: 'retry', status, retryAfterMs: 1_000, reason: description }
-  }
-  return { action: 'retry', status, retryAfterMs: 1_000, reason: description }
+  // Unknown result: no status, status 0, any 5xx (and anything unclassified) gets backoff.
+  return { action: 'retry', status, retryAfterMs: null, backoff: true, reason: description }
 }
 
 function payloadOf(item: OutboxEnqueue): Record<string, unknown> {
@@ -413,7 +430,21 @@ export class Outbox {
           })
           continue
         }
-        this.#markRetry(row.id, new Date(now.getTime() + (failure.retryAfterMs ?? 0)), failure.reason)
+        const nextAttempt = row.attempts + 1
+        if (failure.backoff && nextAttempt >= MAX_TRIES) {
+          this.#markFailed(row.id, now, failure.reason)
+          result.failed += 1
+          log('error', 'outbox.failed', {
+            id: row.id,
+            kind: row.kind,
+            attempts: nextAttempt,
+            status: failure.status ?? 'unknown',
+            reason: failure.reason,
+          })
+          continue
+        }
+        const delayMs = failure.backoff ? backoffDelayMs(nextAttempt) : (failure.retryAfterMs ?? 0)
+        this.#markRetry(row.id, new Date(now.getTime() + delayMs), failure.reason)
         result.retried += 1
         log('warn', 'outbox.retry', {
           id: row.id,

@@ -307,6 +307,57 @@ test('TC23 a 403 marks the item failed and is not retried', async () => {
   db.close()
 })
 
+test('TC23 a timeout is retried and the reply is sent once the send succeeds', async () => {
+  const db = new DatabaseSync(':memory:')
+  const tg = fakeTelegram()
+  tg.sendErrors.push(new Error('socket hang up'))
+  const outbox = new Outbox(db, { telegram: tg.port })
+  const id = outbox.enqueue({ kind: 'telegram_send', chatId: GROUP, text: 'HELD #1', replyToMessageId: 5 }, T0)
+
+  await outbox.drain(T0)
+  assert.equal(tg.sendAttempts(), 1)
+  assert.equal(tg.sent.length, 0)
+  assert.equal(outbox.status(id), 'pending')
+  assert.equal(outbox.attempts(id), 1)
+
+  await outbox.drain(T0)
+  assert.equal(tg.sendAttempts(), 1, 'no retry before the backoff')
+
+  await outbox.drain(T1)
+  assert.equal(tg.sendAttempts(), 2)
+  assert.equal(tg.sent.length, 1)
+  assert.equal(tg.sent[0]?.text, 'HELD #1')
+  assert.equal(outbox.status(id), 'done')
+  db.close()
+})
+
+test('TC23 ten unknown results mark the item failed', async () => {
+  const db = new DatabaseSync(':memory:')
+  const tg = fakeTelegram()
+  for (let tryNumber = 0; tryNumber < 10; tryNumber += 1) {
+    tg.sendErrors.push({ status: 500, description: 'Internal Server Error' })
+  }
+  const outbox = new Outbox(db, { telegram: tg.port })
+  const id = outbox.enqueue({ kind: 'telegram_send', chatId: GROUP, text: 'HELD #1', replyToMessageId: 5 }, T0)
+
+  let now = T0
+  for (let tryNumber = 1; tryNumber <= 10; tryNumber += 1) {
+    await outbox.drain(now)
+    now = new Date(now.getTime() + 61_000)
+  }
+
+  assert.equal(tg.sendAttempts(), 10)
+  assert.equal(tg.sent.length, 0)
+  assert.equal(outbox.status(id), 'failed')
+  assert.equal(outbox.attempts(id), 10)
+  assert.match(outbox.lastError(id) ?? '', /Internal Server Error/)
+
+  await outbox.drain(now)
+  assert.equal(tg.sendAttempts(), 10, 'a failed item is never retried')
+  assert.equal(outbox.status(id), 'failed')
+  db.close()
+})
+
 test('TC23 message is not modified counts as done', async () => {
   const db = new DatabaseSync(':memory:')
   const tg = fakeTelegram()
