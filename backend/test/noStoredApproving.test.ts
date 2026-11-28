@@ -54,10 +54,18 @@ function approvingRows(dbPath: string): number {
   }
 }
 
-// The store's two-step `approve` and `timer` must stay unused outside store.ts. The check fails on
-// any code use of the bare words `approve` or `timer` (strings and comments do not count), and on
-// the quoted names in `Reflect.get(...)` or in brackets after a name. A computed key such as
-// `store[k](x)` cannot be found by text and is not checked here.
+// The store's two-step `approve` and `timer` must stay unused outside store.ts. This text check
+// fails on any code use of the bare words `approve` or `timer` (strings and comments do not count),
+// and on the quoted names in `Reflect.get(...)` or in brackets after a name. It finds plain call
+// forms only. It does not find:
+// - a computed key, such as `store[k](x)`
+// - a regex literal that hides the code after it
+// - a quoted key in destructuring, such as `const { 'approve': a } = store`
+// - a non-null mark before a bracket, such as `store!['approve'](x)`
+// - a Unicode escape in the name, such as `store.appr\u006fve(x)`
+// - reflection through property descriptors, such as `Object.getOwnPropertyDescriptor(p, 'approve')`
+// The real proof is the two behaviour tests below: a crash inside the lens approve and a normal
+// lens approve both leave no `approving` row in the database.
 
 /** The source without comments; with `blankStrings`, string text is blanked too (code in `${}` stays). Line breaks stay. */
 function codeOnly(text: string, blankStrings: boolean): string {
@@ -187,7 +195,7 @@ test('TC44 the stored step matcher catches each way to reach approve or timer', 
   assert.deepEqual(unexplained('sample.ts', `${local}; store.timer(x)`, [entry]), ['timer'])
 })
 
-test('TC44 no product path calls the stored approve or timer', () => {
+test('TC44 a text check of plain call forms of the stored approve or timer', () => {
   const files = readdirSync(SRC, { recursive: true, encoding: 'utf8' }).filter((name) => name.endsWith('.ts') && name !== 'store.ts')
   const callers = files.filter((name) => unexplained(name, readFileSync(join(SRC, name), 'utf8')).length > 0)
   assert.deepEqual(callers, [])
