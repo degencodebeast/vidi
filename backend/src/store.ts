@@ -246,7 +246,7 @@ type RefusalRow = {
 export type DecisionStoreOptions = {
   /** `refusals.log` (§9). Without it the refusal rows stay in SQLite only. */
   refusalsPath?: string | null
-  /** The outbox sender's ports (TC23). K10 wires the real Telegram client and the log path. */
+  /** The outbox sender's ports (TC23). Intake wires the real Telegram client; this sets the log path. */
   outbox?: OutboxOptions
 }
 
@@ -602,7 +602,7 @@ export class DecisionStore {
         after.liveAttempt?.attemptId ?? null,
         requestId,
       )
-    // K10: a held card quotes the holder's display name and the stored hold time, never the clock
+    // A held card quotes the holder's display name and the stored hold time, never the clock
     // of a later refresh. An amend away from held clears both so the next hold writes its own.
     if (after.state === 'held' && before.state !== 'held') {
       this.#db
@@ -967,6 +967,14 @@ export class DecisionStore {
       for (const item of batch.outbox ?? []) enqueue(item)
       return { claimed: true, result: work(enqueue) }
     })
+  }
+
+  /**
+   * Synchronous work and the outbox rows it queues, in one transaction, for a write that no
+   * Telegram update carries (the card listener after a card's first send). No await inside.
+   */
+  runQueued<T>(now: Date, work: (enqueue: (item: OutboxEnqueue) => number) => T): T {
+    return this.#transaction(now, work)
   }
 
   setCardMessageId({ requestId, cardMessageId }: { requestId: number; cardMessageId: number }): void {

@@ -1,9 +1,9 @@
 import type { GrantRecord, RefusalCode } from './contract.ts'
 import { clock } from './copy.ts'
-import { log } from './log.ts'
 import { formatAmount } from './money.ts'
+import type { OutboxEnqueue, OutboxSentListener } from './outbox.ts'
 import type { DecisionResult, DecisionStore, RequestSnapshot } from './store.ts'
-import type { InlineKeyboardButton, TelegramPort, TgCallbackQuery, TgMessage, TgUser } from './telegram.ts'
+import type { InlineKeyboardButton, TgCallbackQuery, TgMessage, TgUser } from './telegram.ts'
 import { termsId } from './terms.ts'
 
 /**
@@ -78,7 +78,7 @@ export function renderCard({
       return `[APPROVED, SPENT] #${id} | ${amount} -> ${request.payee} | grant used ${clock(grant?.consumed_at ?? request.createdAt)}`
     }
     case 'held': {
-      // K10: the holder's display name and the hold time come from the stored record, so a later
+      // The holder's display name and the hold time come from the stored record, so a later
       // refresh (for example a stale button) cannot rewrite them as "the approver" and the clock.
       const heldBy = request.heldBy ?? override.heldBy ?? 'the approver'
       const heldAt = request.heldAt ?? override.now?.toISOString() ?? request.createdAt
@@ -157,7 +157,7 @@ export function parseHoldCommand({ text, botUsername }: { text: string; botUsern
 }
 
 /**
- * §7 (TC22): the id form. A reply to a request card never uses this: the whole text after `/hold`
+ * §7: the id form. A reply to a request card never uses this: the whole text after `/hold`
  * is the reason and the replied card is held, even when the reason starts with a number.
  */
 export function parseHoldIdForm(body: string): { id: number; reason?: string } | null {
@@ -195,154 +195,182 @@ export type CardOutcome =
   | { kind: 'refused'; action: 'hold' | 'why'; requestId: number; code: RefusalCode }
   | { kind: 'unknown'; action: 'hold' | 'why'; requestId: number }
   | { kind: 'ignored'; action: 'hold' | 'why'; why: string }
-  | { kind: 'duplicate'; action: 'hold' | 'why' }
 
+/** Queues one outbox row in the caller's update transaction (see `DecisionStore.runUpdate`). */
+export type Enqueue = (item: OutboxEnqueue) => number
+
+/**
+ * Every function here is synchronous and only queues: the caller runs it inside the one
+ * `runUpdate` transaction of the Telegram update, so the claim, the decision and every reply or
+ * card edit commit together, and a redelivered update queues nothing (§7 S7-06, §4 S4-13).
+ */
 export type CardService = {
-  postCard(input: { requestId: number; replyToMessageId?: number }): Promise<number>
-  refresh(requestId: number): Promise<void>
-  handleHoldCommand(message: TgMessage, updateId?: number): Promise<CardOutcome>
-  handleCallback(query: TgCallbackQuery, updateId?: number): Promise<CardOutcome>
+  postCard(input: { requestId: number; replyToMessageId?: number }, enqueue: Enqueue): void
+  refresh(requestId: number, enqueue: Enqueue): void
+  handleHoldCommand(message: TgMessage, enqueue: Enqueue): CardOutcome
+  handleCallback(query: TgCallbackQuery, enqueue: Enqueue, now: Date): CardOutcome
+  /** The outbox listener: keeps a sent card's message id and catches the card up if it changed. */
+  cardSent: OutboxSentListener
 }
 
 export function createCardService({
   store,
-  telegram,
   approvers,
   botUsername,
+  clock,
 }: {
   store: DecisionStore
-  telegram: TelegramPort
   approvers: readonly number[]
   botUsername: string
+  clock: () => Date
 }): CardService {
-  async function editCard(request: RequestSnapshot, override?: CardOverride): Promise<void> {
+  function cardText(request: RequestSnapshot, override?: CardOverride): string {
+    return renderCard({ request, grants: store.grants(request.id), ...(override === undefined ? {} : { override }) })
+  }
+
+  function editCard(request: RequestSnapshot, enqueue: Enqueue, override?: CardOverride): void {
+    // A card that is not sent yet has no message id; `cardSent` edits it once it is sent.
     if (request.cardMessageId === null) return
-    await telegram.editMessageText({
+    const buttons = cardKeyboard(request)
+    enqueue({
+      kind: 'telegram_edit',
       chatId: request.chatId,
       messageId: request.cardMessageId,
-      text: renderCard({ request, grants: store.grants(request.id), ...(override === undefined ? {} : { override }) }),
-      buttons: cardKeyboard(request),
+      text: cardText(request, override),
+      ...(buttons === undefined ? {} : { buttons }),
     })
   }
 
-  async function refresh(requestId: number): Promise<void> {
+  function refresh(requestId: number, enqueue: Enqueue): void {
     const request = store.get(requestId)
-    if (request === null) return
-    // K10: a request whose first card send failed has no card id; a refresh repairs it.
-    if (request.cardMessageId === null) {
-      await postCard({ requestId })
-      return
-    }
-    await editCard(request)
+    if (request !== null) editCard(request, enqueue)
   }
 
-  async function replyInThread({
-    chatId,
-    cardMessageId,
-    text,
-  }: {
-    chatId: number
-    cardMessageId: number | null
-    text: string
-  }): Promise<void> {
-    await telegram.sendMessage({
+  function replyInThread(
+    enqueue: Enqueue,
+    { chatId, cardMessageId, text }: { chatId: number; cardMessageId: number | null; text: string },
+  ): void {
+    enqueue({ kind: 'telegram_send', chatId, text, ...(cardMessageId === null ? {} : { replyToMessageId: cardMessageId }) })
+  }
+
+  function finishHold(
+    enqueue: Enqueue,
+    {
+      result,
+      requestId,
       chatId,
-      text,
-      ...(cardMessageId === null ? {} : { replyToMessageId: cardMessageId }),
-    })
-  }
-
-  async function finishHold({
-    result,
-    requestId,
-    chatId,
-    cardMessageId,
-    reason,
-    actorName,
-    now,
-  }: {
-    result: DecisionResult
-    requestId: number
-    chatId: number
-    cardMessageId: number | null
-    reason: string | undefined
-    actorName: string
-    now: Date
-  }): Promise<CardOutcome> {
-    if (result.state === 'duplicate') return { kind: 'duplicate', action: 'hold' }
+      cardMessageId,
+      reason,
+      actorName,
+      now,
+    }: {
+      result: DecisionResult
+      requestId: number
+      chatId: number
+      cardMessageId: number | null
+      reason: string | undefined
+      actorName: string
+      now: Date
+    },
+  ): CardOutcome {
     if (result.state === 'unknown') {
-      await replyInThread({ chatId, cardMessageId, text: cardRefusalText.unknown(requestId) })
+      replyInThread(enqueue, { chatId, cardMessageId, text: cardRefusalText.unknown(requestId) })
       return { kind: 'unknown', action: 'hold', requestId }
     }
     if (result.code !== null) {
-      await replyInThread({ chatId, cardMessageId, text: refusalText(result.code) })
+      replyInThread(enqueue, { chatId, cardMessageId, text: refusalText(result.code) })
       // S4-29: a stale button updates the card to the current state.
-      if (result.code === 'STALE_TERMS') await refresh(requestId)
+      if (result.code === 'STALE_TERMS') refresh(requestId, enqueue)
       return { kind: 'refused', action: 'hold', requestId, code: result.code }
     }
-    // S4-13: the thread reply is sent before the card edit, and a failed edit must not lose it.
+    // S4-13: the thread reply is queued before the card edit; each is retried on its own, so a
+    // failed edit never loses the reply and a failed reply never loses the edit.
     const request = store.get(requestId)
     const payee = request?.payee ?? ''
-    await replyInThread({ chatId, cardMessageId, text: `HELD #${requestId} ${payee}: ${reason ?? 'not now'}` })
-    if (request !== null) {
-      try {
-        await editCard(request, { heldBy: actorName, now })
-      } catch (error) {
-        log('warn', 'card.hold_edit_failed', {
-          request_id: requestId,
-          message: error instanceof Error ? error.message : 'unknown',
-        })
-      }
-    }
+    replyInThread(enqueue, {
+      chatId,
+      cardMessageId: request?.cardMessageId ?? cardMessageId,
+      text: `HELD #${requestId} ${payee}: ${reason ?? 'not now'}`,
+    })
+    if (request !== null) editCard(request, enqueue, { heldBy: actorName, now })
     return { kind: 'applied', action: 'hold', requestId }
   }
 
-  async function finishWhy({
-    result,
-    requestId,
-    chatId,
-    cardMessageId,
-  }: {
-    result: DecisionResult
-    requestId: number
-    chatId: number
-    cardMessageId: number | null
-  }): Promise<CardOutcome> {
+  function finishWhy(
+    enqueue: Enqueue,
+    {
+      result,
+      requestId,
+      chatId,
+      cardMessageId,
+    }: { result: DecisionResult; requestId: number; chatId: number; cardMessageId: number | null },
+  ): CardOutcome {
     if (result.state === 'unknown') {
-      await replyInThread({ chatId, cardMessageId, text: cardRefusalText.unknown(requestId) })
+      replyInThread(enqueue, { chatId, cardMessageId, text: cardRefusalText.unknown(requestId) })
       return { kind: 'unknown', action: 'why', requestId }
     }
     if (result.code !== null) {
-      await replyInThread({ chatId, cardMessageId, text: refusalText(result.code) })
+      replyInThread(enqueue, { chatId, cardMessageId, text: refusalText(result.code) })
       // S4-29: a stale button updates the card to the current state.
-      if (result.code === 'STALE_TERMS') await refresh(requestId)
+      if (result.code === 'STALE_TERMS') refresh(requestId, enqueue)
       return { kind: 'refused', action: 'why', requestId, code: result.code }
     }
-    await replyInThread({ chatId, cardMessageId, text: 'Why? (asked from the card)' })
+    replyInThread(enqueue, { chatId, cardMessageId, text: 'Why? (asked from the card)' })
     return { kind: 'applied', action: 'why', requestId }
   }
 
-  async function postCard({
-    requestId,
-    replyToMessageId,
-  }: {
-    requestId: number
-    replyToMessageId?: number
-  }): Promise<number> {
+  function postCard({ requestId, replyToMessageId }: { requestId: number; replyToMessageId?: number }, enqueue: Enqueue): void {
     const request = store.get(requestId)
     if (request === null) throw new Error(`no request ${requestId}`)
-    const { messageId } = await telegram.sendMessage({
+    enqueue({
+      kind: 'telegram_send',
       chatId: request.chatId,
-      text: renderCard({ request, grants: store.grants(requestId) }),
+      text: cardText(request),
       buttons: cardButtons(request),
+      cardRequestId: requestId,
       ...(replyToMessageId === undefined ? {} : { replyToMessageId }),
     })
-    store.setCardMessageId({ requestId, cardMessageId: messageId })
-    return messageId
   }
 
-  async function handleHoldCommand(message: TgMessage, updateId?: number): Promise<CardOutcome> {
-    if (message.text === undefined || message.from === undefined) {
+  const cardSent: OutboxSentListener = (item, { messageId }) => {
+    const requestId = item.cardRequestId
+    if (requestId === undefined) return
+    store.runQueued(clock(), (enqueue) => {
+      store.setCardMessageId({ requestId, cardMessageId: messageId })
+      // A hold or amend that committed before the card went out could not edit it; do it now.
+      const request = store.get(requestId)
+      if (request === null || request.cardMessageId !== messageId) return
+      const buttons = cardKeyboard(request)
+      const text = cardText(request)
+      if (text === item.text && JSON.stringify(buttons ?? []) === JSON.stringify(item.buttons ?? [])) return
+      enqueue({
+        kind: 'telegram_edit',
+        chatId: request.chatId,
+        messageId,
+        text,
+        ...(buttons === undefined ? {} : { buttons }),
+      })
+    })
+  }
+
+  function refuseHoldFormat(message: TgMessage & { from: TgUser }, enqueue: Enqueue): CardOutcome {
+    store.recordCommandRefusal({
+      at: new Date(message.date * 1000),
+      code: 'BAD_FORMAT',
+      actor: String(message.from.id),
+      source: 'telegram',
+    })
+    replyInThread(enqueue, {
+      chatId: message.chat.id,
+      cardMessageId: message.reply_to_message?.message_id ?? null,
+      text: cardRefusalText.badHoldFormat,
+    })
+    return { kind: 'refused', action: 'hold', requestId: 0, code: 'BAD_FORMAT' }
+  }
+
+  function handleHoldCommand(message: TgMessage, enqueue: Enqueue): CardOutcome {
+    const from = message.from
+    if (message.text === undefined || from === undefined) {
       return { kind: 'ignored', action: 'hold', why: 'not a hold command' }
     }
     const command = parseHoldCommand({ text: message.text, botUsername })
@@ -357,80 +385,53 @@ export function createCardService({
     let requestId: number
     let reason: string | undefined
     if (repliedRequestId !== null) {
-      // TC22: a reply to the card holds that card; all the text after /hold is the reason.
+      // §7: a reply to the card holds that card; all the text after /hold is the reason.
       requestId = repliedRequestId
       reason = command.body === '' ? undefined : command.body
     } else {
-      // TC22: a reply to any other message uses the id form; no id is BAD_FORMAT.
+      // §7: a reply to any other message uses the id form; no id is BAD_FORMAT.
       const target = parseHoldIdForm(command.body)
-      if (target === null) {
-        const now = new Date(message.date * 1000)
-        if (updateId !== undefined && !store.claimUpdate(updateId).claimed) return { kind: 'duplicate', action: 'hold' }
-        store.recordCommandRefusal({
-          at: now,
-          code: 'BAD_FORMAT',
-          actor: String(message.from.id),
-          source: 'telegram',
-        })
-        await replyInThread({
-          chatId: message.chat.id,
-          cardMessageId: replyTo?.message_id ?? null,
-          text: cardRefusalText.badHoldFormat,
-        })
-        return { kind: 'refused', action: 'hold', requestId: 0, code: 'BAD_FORMAT' }
-      }
+      if (target === null) return refuseHoldFormat({ ...message, from }, enqueue)
       requestId = target.id
       reason = target.reason
     }
 
-    const actorName = displayName(message.from)
+    const actorName = displayName(from)
     const now = new Date(message.date * 1000)
-    if (updateId !== undefined && !store.claimUpdate(updateId).claimed) return { kind: 'duplicate', action: 'hold' }
     const result = store.hold({
       requestId,
-      approver: approvers.includes(message.from.id),
-      actor: String(message.from.id),
+      approver: approvers.includes(from.id),
+      actor: String(from.id),
       actorName,
       source: 'telegram',
       now,
     })
-    const request = store.get(requestId)
-    return finishHold({
+    return finishHold(enqueue, {
       result,
       requestId,
       chatId: message.chat.id,
-      cardMessageId: request?.cardMessageId ?? null,
+      cardMessageId: store.get(requestId)?.cardMessageId ?? null,
       reason,
       actorName,
       now,
     })
   }
 
-  async function handleCallback(query: TgCallbackQuery, updateId?: number): Promise<CardOutcome> {
+  function handleCallback(query: TgCallbackQuery, enqueue: Enqueue, now: Date): CardOutcome {
     const callback = parseCallbackData(query.data)
-    await telegram.answerCallbackQuery({ callbackQueryId: query.id })
-    if (callback === null) {
-      if (updateId !== undefined) store.claimUpdate(updateId)
-      return { kind: 'ignored', action: 'hold', why: 'unknown callback data' }
-    }
+    if (callback === null) return { kind: 'ignored', action: 'hold', why: 'unknown callback data' }
 
     const message = query.message
-    if (message === undefined) {
-      if (updateId !== undefined) store.claimUpdate(updateId)
-      return { kind: 'ignored', action: callback.action, why: 'no card message' }
-    }
+    if (message === undefined) return { kind: 'ignored', action: callback.action, why: 'no card message' }
     const chatId = message.chat.id
     const cardMessageId = message.message_id
-    // A callback carries no timestamp, so the button action is stamped when it is handled.
-    const now = new Date()
-    const actorName = displayName(query.from)
 
     if (store.get(callback.requestId) === null) {
-      if (updateId !== undefined) store.claimUpdate(updateId)
-      await replyInThread({ chatId, cardMessageId, text: cardRefusalText.unknown(callback.requestId) })
+      replyInThread(enqueue, { chatId, cardMessageId, text: cardRefusalText.unknown(callback.requestId) })
       return { kind: 'unknown', action: callback.action, requestId: callback.requestId }
     }
 
+    // A callback carries no timestamp, so the button action is stamped when it is handled.
     const common = {
       requestId: callback.requestId,
       version: callback.version,
@@ -440,25 +441,13 @@ export function createCardService({
       now,
     }
     if (callback.action === 'hold') {
-      // S7-06: the hold claims its update inside the store's own transaction.
-      if (updateId !== undefined && !store.claimUpdate(updateId).claimed) return { kind: 'duplicate', action: 'hold' }
+      const actorName = displayName(query.from)
       const result = store.hold({ ...common, actorName })
-      return finishHold({
-        result,
-        requestId: callback.requestId,
-        chatId,
-        cardMessageId,
-        reason: undefined,
-        actorName,
-        now,
-      })
-    }
-    if (updateId !== undefined && !store.claimUpdate(updateId).claimed) {
-      return { kind: 'duplicate', action: 'why' }
+      return finishHold(enqueue, { result, requestId: callback.requestId, chatId, cardMessageId, reason: undefined, actorName, now })
     }
     const result = store.why(common)
-    return finishWhy({ result, requestId: callback.requestId, chatId, cardMessageId })
+    return finishWhy(enqueue, { result, requestId: callback.requestId, chatId, cardMessageId })
   }
 
-  return { postCard, refresh, handleHoldCommand, handleCallback }
+  return { postCard, refresh, handleHoldCommand, handleCallback, cardSent }
 }
