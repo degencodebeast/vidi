@@ -12,6 +12,7 @@ import { startHttp } from '../src/http.ts'
 import { createIntake } from '../src/intake.ts'
 import { parseParakeetTranscript } from '../src/parakeet.ts'
 import { createPairing } from '../src/pairing.ts'
+import { serverOptions } from '../src/serverOptions.ts'
 import { SPEECH_LIMIT_MS, WAV_HEADER_BYTES } from '../src/speech.ts'
 import type { SpeechOptions } from '../src/stt.ts'
 import { DecisionStore } from '../src/store.ts'
@@ -777,9 +778,17 @@ test('TC18 the backend runs one silent warm-up call at start', async () => {
   } finally {
     await failing.close()
   }
-  // The real backend asks for the warm-up; tests never run the real engine.
+  // The real backend asks for the warm-up; tests never run the real engine. main.ts starts the
+  // server with the options that serverOptions builds, and those ask for the warm-up.
   const main = readFileSync(fileURLToPath(new URL('../src/main.ts', import.meta.url)), 'utf8')
-  assert.match(main, /warmUp: true/)
+  assert.match(main, /startHttp\(\s*serverOptions\(/)
+  const env = { TELEGRAM_BOT_TOKEN: 't', TELEGRAM_BOT_USERNAME: 'b', TELEGRAM_GROUP_CHAT_ID: '-1', TELEGRAM_APPROVER_USER_ID: '1', TELEGRAM_TEST_TEAMMATE_USER_ID: '2' }
+  const store = new DecisionStore(':memory:', { refusalsPath: join(mkdtempSync(join(tmpdir(), 'aoh-warm-')), 'refusals.log') })
+  try {
+    assert.equal(serverOptions({ config: loadConfig(env), store, chatId: () => -1 }).warmUp, true)
+  } finally {
+    store.close()
+  }
 })
 
 test('§4 EO a voice call with no token answers 401 before the body is read', async () => {

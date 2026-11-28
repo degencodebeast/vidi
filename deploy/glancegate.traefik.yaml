@@ -1,0 +1,30 @@
+# GlanceGate: Traefik v3 file-provider routes for the lens app.
+# Copy this one file into the Coolify proxy's dynamic folder (see deploy/README.md).
+# Only the five lens routes pass. Every other path answers 404 at the proxy.
+# backend/test/hostingRoutes.test.ts reads this file with a strict line reader: keep this shape.
+http:
+  routers:
+    glancegate:
+      rule: "Host(`glancegate.169.58.102.224.sslip.io`) && (Path(`/api/health`) || Path(`/api/lens`) || PathRegexp(`^/api/requests/[0-9]+/decision$`) || Path(`/api/voice`) || Path(`/api/pair`))"
+      entryPoints:
+        - https
+      service: glancegate
+      tls:
+        certResolver: letsencrypt
+    glancegate-http:
+      rule: "Host(`glancegate.169.58.102.224.sslip.io`)"
+      entryPoints:
+        - http
+      middlewares:
+        - glancegate-to-https
+      service: noop@internal
+  middlewares:
+    glancegate-to-https:
+      redirectScheme:
+        scheme: https
+        permanent: true
+  services:
+    glancegate:
+      loadBalancer:
+        servers:
+          - url: "http://glancegate:8787"

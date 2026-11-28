@@ -1,9 +1,11 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import type { CardService } from './card.ts'
 import { handleGrantRequest } from './grantRoutes.ts'
 import { handleHookRequest, type HookOptions } from './hook.ts'
 import { CORS, hasUnsafePathSegment, json, rawPath, readBody } from './httpShared.ts'
 import { handleLensRequest, LENS_HOLD_MS } from './lensRoutes.ts'
+import type { ListenHost } from './config.ts'
 import { log } from './log.ts'
 import type { Pairing } from './pairing.ts'
 import type { DecisionStore } from './store.ts'
@@ -13,6 +15,14 @@ import { SPEECH_LIMIT_MS } from './speech.ts'
 import { createVoiceEngine, handleVoiceRequest, warmUpVoiceEngine } from './voiceRoute.ts'
 
 const MAX_PAIR_BODY = 4_096
+
+/**
+ * The time to receive one whole request, headers and body. 30 s covers the largest voice clip
+ * (96,000 bytes) at about 3.2 KB/s. A slower request gets 408 and its socket closes, so a slow
+ * body cannot hold a stop open. Node checks the limit on an interval, so it is set to 1 s here.
+ */
+export const REQUEST_TIMEOUT_MS = 30_000
+const REQUEST_CHECK_MS = 1_000
 
 function pairCodeFromBody(raw: string): string {
   try {
@@ -76,6 +86,8 @@ export function startHttp({
   approverName = 'the approver',
   cards,
   port,
+  host = '127.0.0.1',
+  requestTimeoutMs = REQUEST_TIMEOUT_MS,
   now = () => new Date(),
   lensHoldMs = LENS_HOLD_MS,
   speech = {},
@@ -96,6 +108,10 @@ export function startHttp({
   /** The Telegram card service: a lens hold or approve edits the card, and an approve or consume posts its audit line, through the outbox. */
   cards?: CardService
   port: number
+  /** The listen address: loopback by default; only a container passes 0.0.0.0 (`AOH_HOST`). */
+  host?: ListenHost
+  /** The time to receive one whole request (`REQUEST_TIMEOUT_MS`); tests inject a short one. */
+  requestTimeoutMs?: number
   now?: () => Date
   lensHoldMs?: number
   /** The speech-to-text engine for `POST /api/voice`: Parakeet unless `engine` says otherwise (TC36). */
@@ -114,7 +130,13 @@ export function startHttp({
   const lens = { store, pairing, approvers, approverName, ...(cards === undefined ? {} : { cards }), now, holdMs: lensHoldMs }
   const engine = createVoiceEngine({ speech: createSpeechToText(speech), limitMs: speechLimitMs })
   const voice = { ...lens, engine }
-  const server = createServer(guarded((req, res) => {
+  const limits = {
+    requestTimeout: requestTimeoutMs,
+    // The headers limit is never longer than the whole-request limit (Node's default is 60 s).
+    headersTimeout: Math.min(60_000, requestTimeoutMs),
+    connectionsCheckingInterval: Math.min(REQUEST_CHECK_MS, requestTimeoutMs),
+  }
+  const server = createServer(limits, guarded((req, res) => {
     const url = parseTarget(req.url)
     // §12 W5: a target `new URL` cannot parse (`//`, `http://[`) is a bad request, not a crash.
     if (url === null) return json(res, 400, { state: 'bad_request' })
@@ -153,7 +175,8 @@ export function startHttp({
     }
     json(res, 404, { state: 'unknown' })
   }))
-  server.listen(port, '127.0.0.1', () => log('info', 'http.listening', { port }))
+  // The bound port: with port 0 the system picks one, and the start tests read it from this line.
+  server.listen(port, host, () => log('info', 'http.listening', { host, port: (server.address() as AddressInfo).port }))
   if (warmUp) warmUpVoiceEngine(engine)
   return server
 }

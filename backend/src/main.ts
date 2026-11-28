@@ -5,7 +5,9 @@ import { createIntake, handleUpdates, logOutcome } from './intake.ts'
 import { log } from './log.ts'
 import { createPairing } from './pairing.ts'
 import { DecisionStore } from './store.ts'
-import { TelegramApiError, TelegramClient } from './telegram.ts'
+import { runPollLoop } from './poll.ts'
+import { serverOptions } from './serverOptions.ts'
+import { TelegramClient } from './telegram.ts'
 import { createTransferChecks } from './transferNote.ts'
 
 const config = loadConfig(process.env)
@@ -36,65 +38,68 @@ const transferChecks =
     : createTransferChecks({ store: decisionStore, cards: intake.cards, check: transferCheck ?? (async () => 'not_checked'), now: () => new Date() })
 transferChecks?.resume()
 // The decision store serves the lens, decision, grant and consume routes.
-const server = startHttp({
-  store: decisionStore,
-  pairing,
-  approvers: config.approverUserIds.map(String),
-  ...(intake.cards === undefined ? {} : { cards: intake.cards }),
-  speech: { engine: config.speechEngine },
-  // One silent speech call at start, so the first voice command is not a cold start (TC18).
-  warmUp: true,
-  port: config.port,
-  // §9 TC72: the spender's transfer note runs only with a sound secret of its own (see the warning).
-  ...(config.spenderSecret === null ? {} : { spender: { secret: config.spenderSecret } }),
-  ...(transferCheck === undefined || transferChecks === undefined ? {} : { transferChecks }),
-  // §6: the agent hook runs only when its shared secret is set; it posts cards like intake.
-  ...(config.hookSecret === null
-    ? {}
-    : {
-        hook: {
-          secret: config.hookSecret,
-          requesters: config.hookRequesters,
-          capMinor: config.capMinor,
-          chatId: () => intake.activeChatId(),
-          ...(intake.cards === undefined ? {} : { cards: intake.cards }),
-        },
-      }),
-})
+const server = startHttp(
+  serverOptions({
+    config,
+    store: decisionStore,
+    pairing,
+    ...(intake.cards === undefined ? {} : { cards: intake.cards }),
+    chatId: () => intake.activeChatId(),
+    ...(transferCheck === undefined || transferChecks === undefined ? {} : { transferChecks }),
+  }),
+)
 
-let running = true
+/** Open requests get this long after a stop; then their sockets close. */
+const STOP_DRAIN_MS = 5_000
+
+// The stop, in order: log it; end the poll loop and any open poll or poll wait at once; start no
+// new send; stop taking requests; close open requests after the drain limit; then close the
+// store. The whole stop ends within about STOP_DRAIN_MS.
+const stopping = new AbortController()
+let storeClosed: Promise<void> = Promise.resolve()
 const stop = (): void => {
-  running = false
+  if (stopping.signal.aborted) return
+  log('info', 'backend.stopping')
+  stopping.abort()
   stopOutbox()
-  server.close()
-  decisionStore.close()
+  storeClosed = new Promise((resolve) => {
+    let done = false
+    const closeStore = (): void => {
+      if (done) return
+      done = true
+      clearTimeout(deadline)
+      decisionStore.close()
+      log('info', 'backend.store_closed')
+      resolve()
+    }
+    const deadline = setTimeout(() => {
+      server.closeAllConnections()
+      closeStore()
+    }, STOP_DRAIN_MS)
+    server.close(closeStore)
+  })
 }
 process.on('SIGINT', stop)
 process.on('SIGTERM', stop)
 
-/** Statuses that mean "stop and report", never retry: bad token, forbidden, or another getUpdates or webhook owns the bot. */
-const FATAL = new Set([401, 403, 404, 409])
-
 // S7-06: `offset` moves past an update only after its transaction commits, so an update whose
 // handling throws is fetched again instead of being dropped.
 const cursor: { offset: number | undefined } = { offset: undefined }
-while (running) {
-  try {
-    const updates = await telegram.getUpdates({ offset: cursor.offset, timeoutSeconds: 25 })
+await runPollLoop({
+  pollOnce: async () => {
+    // The stop ends an open long poll at once; the offset moves only in handleUpdates, so a
+    // stopped poll moves nothing.
+    const updates = await telegram.getUpdates({ offset: cursor.offset, timeoutSeconds: 25, signal: stopping.signal })
     await handleUpdates({
       updates,
       intake,
       cursor,
       onOutcome: logOutcome,
     })
-  } catch (error) {
-    if (error instanceof TelegramApiError && FATAL.has(error.status)) {
-      log('error', 'telegram.fatal', { status: error.status, message: error.message })
-      stop()
-      break
-    }
-    log('warn', 'telegram.retry', { message: error instanceof Error ? error.message : 'unknown' })
-    await new Promise(resolve => setTimeout(resolve, 5_000))
-  }
-}
+  },
+  signal: stopping.signal,
+  onFatal: stop,
+})
+// The loop ends only after a stop; the backend is stopped once the store is closed.
+await storeClosed
 log('info', 'backend.stopped')

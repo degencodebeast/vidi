@@ -97,19 +97,24 @@ function inlineKeyboard(buttons: InlineKeyboardButton[][] | undefined): { reply_
 /** Bot API client. The token appears only in the request URL and never in errors or logs. */
 export class TelegramClient implements TelegramPort {
   readonly #token: string
+  /** The limit of one Bot API call: 40 s, longer than the 25 s long poll. Tests pass a short one. */
+  readonly #callTimeoutMs: number
 
-  constructor(token: string) {
+  constructor(token: string, { callTimeoutMs = 40_000 }: { callTimeoutMs?: number } = {}) {
     this.#token = token
+    this.#callTimeoutMs = callTimeoutMs
   }
 
-  async #call(method: string, body: Record<string, unknown>): Promise<unknown> {
+  /** `stop` ends the call at once, as well as the time limit (a getUpdates long poll on SIGTERM). */
+  async #call(method: string, body: Record<string, unknown>, stop?: AbortSignal): Promise<unknown> {
     let response: Response
+    const limit = AbortSignal.timeout(this.#callTimeoutMs)
     try {
       response = await fetch(`https://api.telegram.org/bot${this.#token}/${method}`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(40_000),
+        signal: stop === undefined ? limit : AbortSignal.any([limit, stop]),
       })
     } catch (error) {
       const reason = error instanceof Error ? error.name : 'unknown'
@@ -182,12 +187,25 @@ export class TelegramClient implements TelegramPort {
     })
   }
 
-  async getUpdates({ offset, timeoutSeconds }: { offset: number | undefined; timeoutSeconds: number }): Promise<TgUpdate[]> {
-    const result = await this.#call('getUpdates', {
-      ...(offset === undefined ? {} : { offset }),
-      timeout: timeoutSeconds,
-      allowed_updates: ['message', 'edited_message', 'callback_query'],
-    })
+  async getUpdates({
+    offset,
+    timeoutSeconds,
+    signal,
+  }: {
+    offset: number | undefined
+    timeoutSeconds: number
+    /** The backend's stop: it ends an open long poll at once, and its updates are never read. */
+    signal?: AbortSignal
+  }): Promise<TgUpdate[]> {
+    const result = await this.#call(
+      'getUpdates',
+      {
+        ...(offset === undefined ? {} : { offset }),
+        timeout: timeoutSeconds,
+        allowed_updates: ['message', 'edited_message', 'callback_query'],
+      },
+      signal,
+    )
     return Array.isArray(result) ? result.filter(isUpdate) : []
   }
 }

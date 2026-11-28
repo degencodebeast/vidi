@@ -16,6 +16,7 @@ Tested in the simulator only (Even Hub simulator 0.9.5, SDK 0.0.16). Not tested 
 - `app/`: the lens app for the Even Realities G2 (Even Hub).
 - `backend/`: the gate. Telegram intake, the signed agent hook, decisions, the grant and consume routes, and the card thread.
 - `scripts/`: the stand-in spender, the Claude agent script, the replay check, the refusal count, the Arc transfer and packing.
+- `deploy/`: the hosted backend. The container image, the proxy file and the run guide.
 - `evidence/`: screens and logs for each claim. `evidence/README.md` lists them.
 - `JUDGE.md`: a five-minute path to check each claim.
 
@@ -63,7 +64,9 @@ The demo names (Northwind Hosting, Quillstack Design, Parkline Domains) are inve
 
 ## Known limits
 
-- A packed `.ehpk` app needs a local backend on localhost:8787 until the backend is hosted.
+- The default packed build calls localhost:8787. The hosted build is described in deploy/README.md.
+- If the backend stops while a Telegram message is being sent, that card or thread line can be posted twice after the restart. Approvals and spends are not affected.
+- Containers on the same Docker network can reach every backend route. The hook and note routes are signed; grant and consume rely on the terms hash.
 - This repo builds and keeps no .ehpk file. Packing is a manual step: `bash scripts/pack.sh <path outside the repo>`.
 - The lens follows the backend with a long poll (`fetch`), not a window timer. SDK 0.0.16 replaces window timers with shadow timers, which the host must tick, and the simulator does not tick them. Shadow timers exist so timers keep running while the Even app is in the background. How a phone treats a held 20-second `fetch` with the Even app in the background is not tested.
 - The payee and reason text rule still accepts some rare invisible or stacking characters: accent marks stacked on one letter, a few rare joining letters that attach to the next character, hidden variation marks after Chinese or Japanese characters, hidden tag characters, and the object replacement character U+FFFC.
@@ -83,7 +86,7 @@ The demo names (Northwind Hosting, Quillstack Design, Parkline Domains) are inve
 ## Future work
 
 - Name the agent's budget lock after the cost log's file identity (device and inode), so that hard links to the log share one lock.
-- A rate cap on refusal-log lines from the agent hook. The hook listens on 127.0.0.1 only, so each refusal keeps its one line today.
+- A rate cap on refusal-log lines from the agent hook. The hook is not reachable from outside: locally the backend listens on 127.0.0.1, and when hosted the proxy does not pass the hook. So each refusal keeps its one line today.
 - A Telegram message to the approver when a second device tries to pair. Today the alert shows on the lens only.
 - A key on the lens that cannot be copied out (WebCrypto `crypto.subtle`), if the Even WebView supports it. Not tested.
 - Voice approve and a short cancel window after an approve are planned. They are not in this build: an approve on the lens commits at once.
