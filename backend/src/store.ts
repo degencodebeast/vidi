@@ -147,6 +147,8 @@ export type CreateRequestInput = {
   requesterKind: RequesterKind
   requestMessageId?: number | null
   requestKey?: string | null
+  /** Fixes the new request's id. Only the seed uses it, to place test history before the next live id. */
+  requestId?: number
   /** Required for a valid create; not stored for an intake refusal. */
   terms: Terms | null
   now: Date
@@ -848,12 +850,14 @@ export class DecisionStore {
 
     const terms = input.terms as Terms
     return this.#transaction(input.now, () => {
+      const fixedId = input.requestId
       const { lastInsertRowid } = this.#db
         .prepare(
-          `INSERT INTO requests (requester, requester_name, requester_kind, amount_minor, currency, payee, reason, terms_hash, state, chat_id, request_message_id, request_key, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
+          `INSERT INTO requests (${fixedId === undefined ? '' : 'id, '}requester, requester_name, requester_kind, amount_minor, currency, payee, reason, terms_hash, state, chat_id, request_message_id, request_key, created_at)
+           VALUES (${fixedId === undefined ? '' : '?, '}?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
         )
         .run(
+          ...(fixedId === undefined ? [] : [fixedId]),
           input.requester,
           input.requesterName ?? input.requester,
           input.requesterKind,
