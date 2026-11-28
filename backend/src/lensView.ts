@@ -151,12 +151,12 @@ function deltaDisplay({ from, to, currency }: { from: number; to: number; curren
 
 /**
  * `voided` is present only while the amend that voided an approval is the newest thing that
- * happened: the request is back in `pending`, no why is open (asking why is a decision, so L7
- * replaces the void), and the voided grant is the version just before the current one, so a later
+ * happened: the request is back in `pending` (a why is not a decision, so L5 still wins over L7),
+ * and the voided grant is the version just before the current one, so a later
  * amend or decision clears it.
  */
 function voidedFor(db: DatabaseSync, row: CardRow, currentVersion: number): LensVoided | undefined {
-  if (row.state !== 'pending' || row.why_asked === 1 || currentVersion <= 1) return undefined
+  if (row.state !== 'pending' || currentVersion <= 1) return undefined
   // §8: the void clears at the next decision on the request. Any approve attempt is bound to the
   // version it saw, and an attempt on the current version can only start after the amend that
   // created it, so its presence means a decision has happened since the void.

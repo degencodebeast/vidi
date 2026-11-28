@@ -1,3 +1,4 @@
+import { createAmendService, parseAmendCommand, type AmendOutcome } from './amend.ts'
 import { createCardService, displayName, parseHoldCommand, type CardService, type Enqueue } from './card.ts'
 import type { Config } from './config.ts'
 import { log } from './log.ts'
@@ -16,6 +17,7 @@ export type IntakeOutcome =
   | { kind: 'pair_code'; code: string; messageId: number }
   | { kind: 'pair_refused'; code: 'NOT_APPROVER' | 'PAIR_LOCKED' }
   | { kind: 'card'; action: 'hold' | 'why'; result: 'applied' | 'refused' | 'unknown' | 'ignored' }
+  | Extract<AmendOutcome, { kind: 'amend' }>
 
 /** Messages older than this, relative to start, are skipped so a restart never acts on stale requests. */
 const STALE_SECONDS = 60
@@ -82,6 +84,7 @@ export function createIntake({
   // The outbox sends every reply and card edit with this port, and tells the card service each
   // card's message id once it is sent.
   store.outbox.configure({ telegram, onSent: cards.cardSent })
+  const amends = createAmendService({ config, store, cards })
 
   function requesterName(message: TgMessage): string {
     return message.from === undefined ? 'someone' : displayName(message.from)
@@ -147,6 +150,18 @@ export function createIntake({
     }
   }
 
+  function amendOutcome(outcome: AmendOutcome): IntakeOutcome {
+    return outcome
+  }
+
+  /** §4 S4-27: an edit of the `/request` message works as an amend. */
+  function handleEdited(message: TgMessage, enqueue: Enqueue): IntakeOutcome {
+    if (message.chat.id !== chatId) return { kind: 'ignored', why: 'other chat' }
+    if ((message.edit_date ?? message.date) < startedAt.getTime() / 1000 - STALE_SECONDS) return { kind: 'ignored', why: 'stale' }
+    if (message.from === undefined || message.from.is_bot) return { kind: 'ignored', why: 'not a user text' }
+    return amendOutcome(amends.handleEdit(message, enqueue))
+  }
+
   function handleMessage(message: TgMessage, enqueue: Enqueue): IntakeOutcome {
     if (message.chat.id !== chatId) return { kind: 'ignored', why: 'other chat' }
     if (message.migrate_to_chat_id !== undefined) {
@@ -162,6 +177,10 @@ export function createIntake({
     if (hold.kind === 'hold') {
       const outcome = cards.handleHoldCommand(message, enqueue)
       return { kind: 'card', action: 'hold', result: outcome.kind }
+    }
+
+    if (parseAmendCommand({ text: message.text, botUsername: config.botUsername }).kind !== 'not_amend') {
+      return amendOutcome(amends.handleCommand(message, enqueue))
     }
 
     const command = parseRequestCommand({ text: message.text, botUsername: config.botUsername })
@@ -231,6 +250,8 @@ export function createIntake({
         if (pairing !== undefined && looksLikePairCommand(message.text ?? '')) return handlePair(message, update.update_id)
         return inUpdate(update.update_id, (enqueue) => handleMessage(message, enqueue))
       }
+      const edited = update.edited_message
+      if (edited !== undefined) return inUpdate(update.update_id, (enqueue) => handleEdited(edited, enqueue))
       return { kind: 'ignored', why: 'not a new message' }
     },
   }

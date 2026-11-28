@@ -1235,6 +1235,14 @@ export class DecisionStore {
     return row === undefined ? null : Number(row.message_id)
   }
 
+  /** The request made by one `/request` message, so an edit of that message can amend it (§4 S4-27). */
+  requestIdByRequestMessage({ chatId, messageId }: { chatId: number; messageId: number }): number | null {
+    const row = this.#db
+      .prepare('SELECT id FROM requests WHERE chat_id = ? AND request_message_id = ? ORDER BY id DESC LIMIT 1')
+      .get(chatId, messageId) as { id: number } | undefined
+    return row === undefined ? null : Number(row.id)
+  }
+
   /** Resolves a `/hold` sent as a reply to any sent copy of the bot's card (§7 S7-05). */
   requestIdByCardMessage({ chatId, cardMessageId }: { chatId: number; cardMessageId: number }): number | null {
     const row = this.#db
