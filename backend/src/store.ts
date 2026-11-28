@@ -407,6 +407,47 @@ function toAttempt(row: AttemptRow): ApproveAttempt {
   }
 }
 
+/**
+ * The outbox table's writes (§12 W1: store.ts is the one writer to the SQLite file). The sender
+ * in outbox.ts decides when a row is sent and which status, time and wait it gets (TC23, TC27);
+ * this only runs the SQL. `insert` runs inside the caller's transaction, so a row commits or rolls
+ * back with the decision that queued it.
+ */
+export class OutboxRows {
+  readonly #db: DatabaseSync
+
+  constructor(db: DatabaseSync) {
+    this.#db = db
+  }
+
+  insert(kind: OutboxEnqueue['kind'], payload: string, now: Date): number {
+    const at = now.toISOString()
+    const { lastInsertRowid } = this.#db
+      .prepare('INSERT INTO outbox (kind, payload, status, attempts, due_at, created_at) VALUES (?, ?, ?, 0, ?, ?)')
+      .run(kind, payload, 'pending', at, at)
+    return Number(lastInsertRowid)
+  }
+
+  markDone(id: number, now: Date, sentMessageId: number | null = null): void {
+    this.#db
+      .prepare("UPDATE outbox SET status = 'done', done_at = ?, last_error = NULL, sent_message_id = ? WHERE id = ?")
+      .run(now.toISOString(), sentMessageId, id)
+  }
+
+  markFailed(id: number, now: Date, reason: string): void {
+    this.#db
+      .prepare("UPDATE outbox SET status = 'failed', failed_at = ?, attempts = attempts + 1, last_error = ? WHERE id = ?")
+      .run(now.toISOString(), reason, id)
+  }
+
+  /** `countsAsTry` is false for a 429: `attempts` counts only the tries that the limit covers. */
+  markRetry(id: number, dueAt: Date, reason: string, countsAsTry = true): void {
+    this.#db
+      .prepare('UPDATE outbox SET attempts = attempts + ?, due_at = ?, last_error = ? WHERE id = ?')
+      .run(countsAsTry ? 1 : 0, dueAt.toISOString(), reason, id)
+  }
+}
+
 export class DecisionStore {
   readonly #db: DatabaseSync
   readonly #refusals: RefusalLog
