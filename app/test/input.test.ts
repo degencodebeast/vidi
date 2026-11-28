@@ -7,7 +7,7 @@ import { handleLensRequest } from '../../backend/src/lensRoutes.ts'
 import { createPairing } from '../../backend/src/pairing.ts'
 import { DecisionStore } from '../../backend/src/store.ts'
 import { termsHash, type Terms } from '../../backend/src/terms.ts'
-import { MENU_ITEMS, actionFor, drawnTarget, gestureOf, menuBlocks, menuChoiceTarget, menuGesture, menuTargetAfter, sendDecision, type Target } from '../src/input.ts'
+import { MENU_ITEMS, actionFor, drawnTarget, gestureOf, gestureStep, menuChoiceTarget, menuGesture, sendDecision, type Target } from '../src/input.ts'
 import { lensViewFrom, type LensState } from '../src/lensCopy.ts'
 import { authedFetch } from '../src/pairing.ts'
 
@@ -290,33 +290,41 @@ test('S4-07 with no long press seen, a menu choice acts on the card drawn now', 
   assert.equal(menuChoiceTarget(undefined, null), null)
 })
 
-// While a long-press target is stored the menu is open: tap and swipe do nothing, and only a menu choice closes it.
+// A tap and a swipe always work. Only a menu choice clears the stored long-press target; a new long press overwrites it.
 
 test('S4-07 a swipe while the menu is open does not change the menu target', () => {
-  const open = T12
-  assert.equal(menuBlocks({ kind: 'swipe', step: 1 }, open), true)
-  assert.equal(menuBlocks({ kind: 'swipe', step: -1 }, open), true)
-  assert.deepEqual(menuTargetAfter(open, { kind: 'swipe', step: 1 }, T13), open)
-  assert.deepEqual(menuChoiceTarget(menuTargetAfter(open, { kind: 'swipe', step: 1 }, T13), T13), T12)
+  // Long press on A, swipe to B, Hold: hold for A.
+  const pressed = gestureStep(undefined, { kind: 'long_press' }, T12)
+  assert.deepEqual(pressed.menuTarget, T12)
+  const swiped = gestureStep(pressed.menuTarget, { kind: 'swipe', step: 1 }, T13)
+  assert.deepEqual(swiped.action, { kind: 'move', step: 1 })
+  assert.deepEqual(swiped.menuTarget, T12)
+  const chosen = gestureStep(swiped.menuTarget, { kind: 'menu', itemID: MENU_ITEMS[0].itemID }, T13)
+  assert.deepEqual(chosen.action, { kind: 'decide', action: 'hold', target: T12 })
+  assert.equal(chosen.menuTarget, undefined)
 })
 
-test('S4-07 a tap while the menu is open sends nothing', () => {
-  assert.equal(menuBlocks({ kind: 'tap' }, T12), true)
-  // A menu opened on a screen with no card is open too (target null).
-  assert.equal(menuBlocks({ kind: 'tap' }, null), true)
-  assert.deepEqual(menuTargetAfter(T12, { kind: 'tap' }, T13), T12)
+test('S4-07 a tap after the menu closed still approves the drawn card', () => {
+  const pressed = gestureStep(undefined, { kind: 'long_press' }, T12)
+  const back = gestureStep(pressed.menuTarget, { kind: 'menu', itemID: MENU_ITEMS[2].itemID }, T12)
+  assert.deepEqual(back.action, { kind: 'none' })
+  assert.equal(back.menuTarget, undefined)
+  assert.deepEqual(gestureStep(back.menuTarget, { kind: 'tap' }, T13).action, { kind: 'decide', action: 'approve', target: T13 })
 })
 
-test('S4-07 with no menu open, tap and swipe go through', () => {
-  assert.equal(menuBlocks({ kind: 'tap' }, undefined), false)
-  assert.equal(menuBlocks({ kind: 'swipe', step: 1 }, undefined), false)
+test('S4-07 a tap when the firmware closed the menu with no event still approves the drawn card and keeps the old target', () => {
+  const pressed = gestureStep(undefined, { kind: 'long_press' }, T12)
+  const tapped = gestureStep(pressed.menuTarget, { kind: 'tap' }, T13)
+  assert.deepEqual(tapped.action, { kind: 'decide', action: 'approve', target: T13 })
+  assert.deepEqual(tapped.menuTarget, T12)
 })
 
-test('S4-07 a menu choice (Hold, Ask why?, Back) closes the menu; a long press stores the card drawn; a double press still exits', () => {
-  for (const item of MENU_ITEMS) assert.equal(menuTargetAfter(T12, { kind: 'menu', itemID: item.itemID }, T13), undefined)
-  assert.deepEqual(menuTargetAfter(T12, { kind: 'long_press' }, T13), T13)
-  assert.equal(menuTargetAfter(undefined, { kind: 'long_press' }, null), null)
-  assert.equal(menuBlocks({ kind: 'double_press' }, T12), false)
-  assert.equal(menuBlocks({ kind: 'menu', itemID: 1 }, T12), false)
-  assert.equal(menuBlocks({ kind: 'long_press' }, T12), false)
+test('S4-07 a new long press overwrites the stored target, a long press on no card stores null, and a double press still exits', () => {
+  assert.deepEqual(gestureStep(T12, { kind: 'long_press' }, T13).menuTarget, T13)
+  assert.equal(gestureStep(T12, { kind: 'long_press' }, null).menuTarget, null)
+  assert.deepEqual(gestureStep(T12, { kind: 'double_press' }, T13).action, { kind: 'exit' })
+})
+
+test('S4-07 a menu choice with a stored null target sends nothing', () => {
+  assert.deepEqual(gestureStep(null, { kind: 'menu', itemID: MENU_ITEMS[0].itemID }, T13).action, { kind: 'none' })
 })
