@@ -255,3 +255,33 @@ test('D1: a failed mic open is retried by the next sync', async () => {
   voice.sync(view, 0)
   assert.deepEqual(opens, [true, true, true])
 })
+
+test('D1: a late failure of an old mic call never undoes a newer one', async () => {
+  const rejects: Array<(error: Error) => void> = []
+  let calls = 0
+  const bridge = {
+    audioControl: (_open: boolean) =>
+      calls++ === 0 ? new Promise<boolean>((_resolve, reject) => rejects.push(reject)) : Promise.resolve(true),
+    onEvenHubEvent: (fn: Listener) => {
+      listener = fn
+      return () => {}
+    },
+  }
+  let listener: Listener = () => {}
+  let uploads = 0
+  const fetchFn = (async () => {
+    uploads++
+    return new Response('{}')
+  }) as unknown as typeof fetch
+  const voice = createLensVoice({ bridge, backend: 'http://x', fetchFn })
+  const tick = () => new Promise(resolve => setImmediate(resolve))
+  voice.sync(stateOf([card(1)]), 0) // open A (hangs)
+  voice.sync(stateOf([]), 0) // close B
+  voice.sync(stateOf([card(1)]), 0) // open C
+  await tick()
+  rejects[0]?.(new Error('late'))
+  await tick()
+  listener({ audioEvent: { audioPcm: frame(6800, 32_000) } })
+  await tick()
+  assert.equal(uploads, 1)
+})

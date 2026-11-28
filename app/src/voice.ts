@@ -131,6 +131,7 @@ export function createLensVoice(input: { bridge: VoiceBridge; backend: string; f
   const capture = createClipCapture()
   let open = false
   let closed = false
+  let micCalls = 0
   let target: Target | null = null
   /** The card drawn at the first loud frame; a swipe during the clip does not change it. */
   let clipTarget: Target | null = null
@@ -147,8 +148,10 @@ export function createLensVoice(input: { bridge: VoiceBridge; backend: string; f
   function setMic(wanted: boolean): void {
     open = wanted
     if (!wanted) capture.reset()
+    const call = ++micCalls
+    // Only the latest call may undo: a late failure of an old call must not change a newer state.
     const undo = () => {
-      if (open === wanted) open = !wanted
+      if (call === micCalls && open === wanted) open = !wanted
     }
     bridge.audioControl(wanted, wanted ? AudioInputSource.Glasses : undefined).then(ok => ok || undo(), undo)
   }
