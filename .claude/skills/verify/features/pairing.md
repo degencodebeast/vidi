@@ -23,6 +23,8 @@ The lens shows `Not paired.` The phone page shows `Pairing code from the bot (se
 
 ## Gotchas
 
+- Proved live through `?code=` only (SKILL.md, Drive). Whether the operator can type into the form inside the simulator window is not proved.
+
 - `GET /api/lens` without a token always answers `paired: false`, even after pairing. Read the lens frame, not a bare curl.
 - A stored token that the backend does not know (a new data folder) reads as unpaired, and the page offers code entry again.
 - The simulator keeps local storage between launches. A token from an older data folder is unknown to a fresh backend, so pairing runs again.

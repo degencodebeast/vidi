@@ -22,5 +22,7 @@ The test teammate types the command in the test group. The approver looks at the
 
 ## Gotchas
 
+- Open fault seen in the first live run: the lens `From:` line shows the requester's Telegram user id, not the display name (§10 asks for the display name). The card in the group shows the name. Until it is fixed, a lens image of a card shows the test account's user id.
+
 - A restart skips group messages more than 60 s older than the start, so a request sent while the backend was down is not read.
 - If the lens shows `Cannot reach the backend.`, check `VITE_AOH_BACKEND_URL` and that the backend answers on `127.0.0.1:8787`.

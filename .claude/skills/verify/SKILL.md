@@ -71,7 +71,7 @@ Lens input goes through the simulator: `node .claude/skills/verify/helpers/sim.m
 3. The phone page shows `Paired. Check the glasses display. Test data only.` and the lens leaves `Not paired.` (the empty queue reads `0 pending.`). `backend.log` has `"kind":"pair_code"` and no code.
 4. A wrong code shows `That code did not work. Send /pair to the bot for a new code.`; a second device shows `A device is already paired. Pairing is locked.`.
 
-The page also takes `?code=<6 digits>` in its address once (`http://127.0.0.1:5180/?code=...` as the simulator URL); the code leaves the address bar at once.
+The page also takes `?code=<6 digits>` in its address once (`http://127.0.0.1:5180/?code=...` as the simulator URL); the code leaves the address bar at once. The first proved run used this path: the operator wrote the code to a private file, and the agent restarted only the simulator with the code read into a shell variable inside the command and the simulator output sent to `/dev/null`, so the code reached no output, log or commit. Typing into the form inside the simulator window is not proved yet.
 
 ### Recipe: /request to the card on the lens (first scene)
 
