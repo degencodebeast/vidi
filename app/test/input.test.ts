@@ -333,3 +333,8 @@ test('S4-07 after a stuck menu, a long press then Back makes tap work again', ()
   assert.equal(menuBlocks({ kind: 'tap' }, closed), false)
   assert.deepEqual(actionFor({ kind: 'tap' }, T12), { kind: 'decide', action: 'approve', target: T12 })
 })
+
+test('long-press menu label matches the fit check', () => {
+  // "Hold payment" replaces "Hold" only after a simulator screenshot shows it fits on one line.
+  assert.deepEqual(MENU_ITEMS.map(item => item.itemName), ['Hold', 'Ask why?', 'Back'])
+})

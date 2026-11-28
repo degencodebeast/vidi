@@ -47,7 +47,7 @@ test('spec Lens app: the body takes the touch events, no other container does', 
 
 test('L0 idle: banner, "0 pending." and the Last line on the status line', () => {
   const s = screenFor(stateOf(body([], { last_decision: { request_id: 12, state: 'approved', decided_at_display: '14:32' } })), 0)
-  assert.equal(s.banner.text, 'APPROVE OR HOLD        test data')
+  assert.equal(s.banner.text, 'GLANCEGATE             test data')
   assert.equal(s.body.text, '0 pending.')
   assert.equal(s.status.text, 'Last: #12 approved 14:32.')
   assert.equal(s.help.text, '')

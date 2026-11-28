@@ -1,4 +1,6 @@
-# Approve-or-hold
+# GlanceGate
+
+A spend gate you clear in one glance.
 
 Team spend requests arrive in a Telegram group. One approver clears them on the Even Realities G2 glasses. An approval is bound to the exact amount, currency, payee and reason; any change after approval voids it.
 
