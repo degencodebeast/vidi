@@ -11,3 +11,4 @@ evidence/raw/
 .claude/settings.local.json
 .omc/
 **/.omc/
+SIM.lock
