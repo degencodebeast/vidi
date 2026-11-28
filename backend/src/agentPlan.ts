@@ -56,8 +56,8 @@ const PLAN_TOOL = {
 
 /** The default task. Test data only: nothing is paid. */
 export const DEFAULT_TASK =
-  'Task: renew the Q4 hosting for the test domain. Test data only, nothing is paid. Budget at most USD 1.00. ' +
-  'Plan the one payment and submit it with the submit_spend_request tool.'
+  'Task: pay Northwind Hosting 12 USDC for the December server renewal. Test data on a test network only. ' +
+  'Use currency USDC. Submit the one payment with the submit_spend_request tool.'
 
 /** The longest task accepted, so the input-token ceiling above holds. */
 export const MAX_TASK_LENGTH = 500

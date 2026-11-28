@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { Currency } from './contract.ts'
+import { parseAmount } from './money.ts'
 import type { DecisionStore } from './store.ts'
 import { canonicalPayee, termsHash } from './terms.ts'
 
@@ -90,4 +91,35 @@ export function seedKnownPayee(store: DecisionStore, input: SeedKnownPayeeInput)
   const consumed = store.consume({ ...common, requestId, grantId, termsHash: hash, receiptRef: SEED_REQUESTER, source: 'consume' })
   if (consumed.state !== 'consumed') throw new Error(`seed consume ended in ${consumed.state}`)
   return { requestId, created: true, requestKey, labelled: SEED_TEST_LABEL }
+}
+
+export type SeedArgs = { dbPath: string | undefined; chatIdText: string | undefined; payee: string; amountMinor: number }
+
+/**
+ * Reads `[db-path] [group-chat-id] [--payee NAME] [--amount USDC]` in any order. Without the flags the
+ * defaults are the old ones. Returns null for an unknown flag, a missing value or a bad amount.
+ */
+export function parseSeedArgs(argv: readonly string[]): SeedArgs | null {
+  const positional: string[] = []
+  let payee = 'Test Vendor A'
+  let amountMinor = 2_400_000_000
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i] as string
+    if (arg !== '--payee' && arg !== '--amount') {
+      if (arg.startsWith('--')) return null
+      positional.push(arg)
+      continue
+    }
+    const value = argv[i + 1]?.trim()
+    if (!value) return null
+    i += 1
+    if (arg === '--payee') {
+      payee = value
+    } else {
+      const parsed = parseAmount({ text: value, currency: 'USDC' })
+      if (!parsed.ok) return null
+      amountMinor = parsed.minor
+    }
+  }
+  return { dbPath: positional[0]?.trim() || undefined, chatIdText: positional[1]?.trim() || undefined, payee, amountMinor }
 }

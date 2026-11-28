@@ -29,6 +29,10 @@ Each claim, what runs, and the files that show it. `JUDGE.md` has the full path 
 5. From the requester account, post in the test group: `/request 7,800 USDC to Test Vendor A: Q4 hosting`
 6. The card has two buttons: Hold and Ask why?. Ask why? posts a reply request in the card thread; the requester answers by replying to it.
 
+## Demo data
+
+The demo names (Northwind Hosting, Quillstack Design, Parkline Domains) are invented, and the amounts are small because real testnet USDC moves. The demo cap is set by `AOH_CAP_USDC` (50 in the video). It can only lower the 10,000 USDC cap, never raise it. Seed the history with `node scripts/seed-known-payee.ts <db> <chat> --payee "Northwind Hosting" --amount 24`.
+
 ## Known limits
 
 - The lens follows the backend with a long poll (`fetch`), not a window timer. SDK 0.0.16 replaces window timers with shadow timers, which the host must tick, and the simulator does not tick them. Shadow timers exist so timers keep running while the Even app is in the background. How a phone treats a held 20-second `fetch` with the Even app in the background is not tested.
