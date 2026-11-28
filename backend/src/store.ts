@@ -83,6 +83,7 @@ type RequestRow = {
   approve_attempt_id: string | null
   why_asked: number
   teammate_reply: string | null
+  why_round: number
   held_by: string | null
   held_at: string | null
   last_decision_state: string | null
@@ -320,6 +321,11 @@ export type RequestSnapshot = {
   requestMessageId: number | null
   requestKey: string | null
   whyAsked: boolean
+  /**
+   * Counts the Whys opened on this request: it goes up each time `why_asked` goes from false to
+   * true, so a "Why?" post names the Why it belongs to (§10). 0 for a Why opened before this count.
+   */
+  whyRound: number
   teammateReply: string | null
   /** The approver's Telegram display name and the moment of the hold that put the card here (§10). */
   heldBy: string | null
@@ -483,6 +489,7 @@ export class DecisionStore {
     )
     if (!columns.has('why_asked')) this.#db.exec('ALTER TABLE requests ADD COLUMN why_asked INTEGER NOT NULL DEFAULT 0')
     if (!columns.has('teammate_reply')) this.#db.exec('ALTER TABLE requests ADD COLUMN teammate_reply TEXT')
+    if (!columns.has('why_round')) this.#db.exec('ALTER TABLE requests ADD COLUMN why_round INTEGER NOT NULL DEFAULT 0')
     if (!columns.has('last_decision_state')) this.#db.exec('ALTER TABLE requests ADD COLUMN last_decision_state TEXT')
     if (!columns.has('last_decision_at')) this.#db.exec('ALTER TABLE requests ADD COLUMN last_decision_at TEXT')
     // The card and the lens show the Telegram display name (§10), so keep it with the request.
@@ -546,6 +553,20 @@ export class DecisionStore {
       CREATE INDEX IF NOT EXISTS card_messages_request ON card_messages (request_id);
       INSERT OR IGNORE INTO card_messages (chat_id, message_id, request_id)
         SELECT chat_id, card_message_id, id FROM requests WHERE card_message_id IS NOT NULL ORDER BY id;
+    `)
+    // Every sent "Why?" message (§10 teammate_reply), with the Why round it belongs to and the
+    // Telegram date of the send (Unix seconds; null when the answer had none). Only Telegram
+    // dates are compared with a reply's date, never the server clock.
+    this.#db.exec(`
+      CREATE TABLE IF NOT EXISTS why_messages (
+        chat_id INTEGER NOT NULL,
+        message_id INTEGER NOT NULL,
+        request_id INTEGER NOT NULL REFERENCES requests(id),
+        why_round INTEGER NOT NULL,
+        sent_date INTEGER,
+        PRIMARY KEY (chat_id, message_id)
+      );
+      CREATE INDEX IF NOT EXISTS why_messages_request ON why_messages (request_id, why_round);
     `)
   }
 
@@ -648,7 +669,12 @@ export class DecisionStore {
     } else if (after.state !== 'held') {
       this.#db.prepare('UPDATE requests SET held_by = NULL, held_at = NULL WHERE id = ?').run(requestId)
     }
-    if (!after.whyAsked) this.#db.prepare('UPDATE requests SET teammate_reply = NULL WHERE id = ?').run(requestId)
+    if (!after.whyAsked) {
+      this.#db.prepare('UPDATE requests SET teammate_reply = NULL WHERE id = ?').run(requestId)
+    } else if (!before.whyAsked) {
+      // A new Why round; a second Why in the same round keeps it, as it keeps the first reply.
+      this.#db.prepare('UPDATE requests SET why_round = why_round + 1 WHERE id = ?').run(requestId)
+    }
 
     // §8 `last_decision`: the newest approval, hold or spend. A hold from pending has no grant
     // row, so the store keeps the time and state here, in the same transaction as the decision.
@@ -1266,6 +1292,55 @@ export class DecisionStore {
     })
   }
 
+  /** Links one sent "Why?" message to its request and Why round. Housekeeping only, like `setCardMessageId`. */
+  setWhyMessageId({
+    requestId,
+    messageId,
+    round,
+    sentDate,
+  }: {
+    requestId: number
+    messageId: number
+    round: number
+    /** Telegram's `date` for the send, Unix seconds; null when the answer had none. */
+    sentDate: number | null
+  }): void {
+    this.#transaction(new Date(), () => {
+      const row = this.#db.prepare('SELECT chat_id FROM requests WHERE id = ?').get(requestId) as { chat_id: number } | undefined
+      if (row === undefined) return
+      this.#db
+        .prepare('INSERT OR IGNORE INTO why_messages (chat_id, message_id, request_id, why_round, sent_date) VALUES (?, ?, ?, ?, ?)')
+        .run(row.chat_id, messageId, requestId, round, sentDate)
+    })
+  }
+
+  /** The Telegram date of the first sent "Why?" post of this Why round; null when none is recorded. */
+  firstWhyPostDate({ requestId, round }: { requestId: number; round: number }): number | null {
+    const row = this.#db
+      .prepare('SELECT MIN(sent_date) AS sent_date FROM why_messages WHERE request_id = ? AND why_round = ?')
+      .get(requestId, round) as { sent_date: number | null } | undefined
+    return row?.sent_date === null || row?.sent_date === undefined ? null : Number(row.sent_date)
+  }
+
+  /**
+   * The requests in a chat with an open Why from this requester (§10): a reply from them to an
+   * unrecorded "Why?" copy gets the unmatched answer, never a match.
+   */
+  openWhyRequestIds({ chatId, requester }: { chatId: number; requester: string }): number[] {
+    const rows = this.#db
+      .prepare('SELECT id FROM requests WHERE chat_id = ? AND requester = ? AND why_asked = 1 ORDER BY id')
+      .all(chatId, requester) as { id: number }[]
+    return rows.map((row) => Number(row.id))
+  }
+
+  /** The request and Why round of a sent "Why?" message, so a reply to it can answer that Why (§10). */
+  whyMessage({ chatId, messageId }: { chatId: number; messageId: number }): { requestId: number; round: number } | null {
+    const row = this.#db
+      .prepare('SELECT request_id, why_round FROM why_messages WHERE chat_id = ? AND message_id = ?')
+      .get(chatId, messageId) as { request_id: number; why_round: number } | undefined
+    return row === undefined ? null : { requestId: Number(row.request_id), round: Number(row.why_round) }
+  }
+
   setTeammateReply({ requestId, reply }: { requestId: number; reply: string | null }): void {
     this.#transaction(new Date(), () => {
       const row = this.#db
@@ -1303,6 +1378,7 @@ export class DecisionStore {
       requestMessageId: row.request_message_id,
       requestKey: row.request_key,
       whyAsked: Number(row.why_asked) === 1,
+      whyRound: Number(row.why_round ?? 0),
       teammateReply: row.teammate_reply,
       heldBy: row.held_by,
       heldAt: row.held_at,

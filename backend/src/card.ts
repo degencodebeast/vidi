@@ -4,8 +4,9 @@ import { formatAmount, type Currency } from './money.ts'
 import type { OutboxEnqueue, OutboxSentListener } from './outbox.ts'
 import { shownPlain } from './plainText.ts'
 import type { DecisionResult, DecisionStore, RequestSnapshot } from './store.ts'
-import type { InlineKeyboardButton, TgCallbackQuery, TgMessage, TgUser } from './telegram.ts'
+import { isFromBot, type InlineKeyboardButton, type TgCallbackQuery, type TgMessage, type TgUser } from './telegram.ts'
 import { canonicalPayee, canonicalReason, termsId } from './terms.ts'
+import { whyPostText, type WhyAskedFrom } from './why.ts'
 
 /**
  * The bot's own request card (§11, design pack "The Telegram request card"). One card per request,
@@ -285,13 +286,21 @@ export type CardService = {
   refresh(requestId: number, enqueue: Enqueue): void
   /** A thread reply under the request's card; it waits for the card when the card is not sent yet. */
   reply(input: { requestId: number; text: string }, enqueue: Enqueue): void
+  /**
+   * The one "Why?" post in the card's thread (§4 S4-30). Its message id is kept once sent, so the
+   * requester's reply to it answers the why (§10 `teammate_reply`). `cardMessageId` names the card
+   * copy to reply to; by default the latest sent copy, or the card once it is sent.
+   */
+  postWhy(input: { requestId: number; from: WhyAskedFrom; cardMessageId?: number }, enqueue: Enqueue): void
+  /** The request of a replied bot card, by any of its sent copies (§7 S7-05); null for any other message. */
+  repliedCardRequestId(chatId: number, replyTo: TgMessage): number | null
   handleHoldCommand(message: TgMessage, enqueue: Enqueue): CardOutcome
   handleCallback(query: TgCallbackQuery, enqueue: Enqueue, now: Date): CardOutcome
   /**
    * A decision from the paired lens (§8), queued in the lens decision's own transaction: a hold
    * gets the same HELD thread reply and card edit as a Telegram hold (S4-13, S4-20), an approve
-   * edits the card to its approved state. A refusal or a why queues nothing here: the lens shows
-   * the refusal itself, and the "Why?" thread post belongs to the why flow.
+   * edits the card to its approved state, and a why posts "Why? (asked from the glasses)" through
+   * `postWhy` (S4-30). A refusal queues nothing here: the lens shows the refusal itself.
    */
   afterLensDecision(input: { action: 'approve' | 'hold' | 'why' | 'cancel'; result: DecisionResult }, enqueue: Enqueue): void
   /** The outbox listener: keeps a sent card's message id and catches the card up if it changed. */
@@ -353,14 +362,37 @@ export function createCardService({
       cardMessageId,
       text,
       requestId,
-    }: { chatId: number; cardMessageId: number | null; text: string; requestId?: number },
+      whyTag,
+    }: {
+      chatId: number
+      cardMessageId: number | null
+      text: string
+      requestId?: number
+      whyTag?: { whyRequestId: number; whyRound: number }
+    },
   ): void {
+    const tag = whyTag ?? {}
     if (cardMessageId !== null) {
-      enqueue({ kind: 'telegram_send', chatId, text, replyToMessageId: cardMessageId })
+      enqueue({ kind: 'telegram_send', chatId, text, replyToMessageId: cardMessageId, ...tag })
       return
     }
     const waitsForCard = requestId !== undefined && store.get(requestId) !== null
-    enqueue({ kind: 'telegram_send', chatId, text, ...(waitsForCard ? { afterCardOf: requestId } : {}) })
+    enqueue({ kind: 'telegram_send', chatId, text, ...(waitsForCard ? { afterCardOf: requestId } : {}), ...tag })
+  }
+
+  function postWhy(
+    { requestId, from, cardMessageId }: { requestId: number; from: WhyAskedFrom; cardMessageId?: number },
+    enqueue: Enqueue,
+  ): void {
+    const request = store.get(requestId)
+    if (request === null) return
+    replyInThread(enqueue, {
+      chatId: request.chatId,
+      cardMessageId: cardMessageId ?? request.cardMessageId,
+      text: whyPostText(from),
+      requestId,
+      whyTag: { whyRequestId: requestId, whyRound: request.whyRound },
+    })
   }
 
   function finishHold(
@@ -426,7 +458,7 @@ export function createCardService({
       if (result.code === 'STALE_TERMS') refresh(requestId, enqueue)
       return { kind: 'refused', action: 'why', requestId, code: result.code }
     }
-    replyInThread(enqueue, { chatId, cardMessageId, text: 'Why? (asked from the card)' })
+    postWhy({ requestId, from: 'card', ...(cardMessageId === null ? {} : { cardMessageId }) }, enqueue)
     return { kind: 'applied', action: 'why', requestId }
   }
 
@@ -487,8 +519,7 @@ export function createCardService({
   function repliedCardRequestId(chatId: number, replyTo: TgMessage): number | null {
     const known = store.requestIdByCardMessage({ chatId, cardMessageId: replyTo.message_id })
     if (known !== null) return known
-    const from = replyTo.from
-    if (from?.is_bot !== true || from.username?.toLowerCase() !== botUsername.toLowerCase()) return null
+    if (!isFromBot(replyTo, botUsername)) return null
     for (const button of replyTo.reply_markup?.inline_keyboard?.flat() ?? []) {
       const callback = parseCallbackData(button.callback_data)
       if (callback !== null && store.get(callback.requestId)?.chatId === chatId) return callback.requestId
@@ -581,6 +612,11 @@ export function createCardService({
     if (result.code !== null || !result.applied) return
     const request = store.get(result.requestId)
     if (request === null) return
+    if (action === 'why') {
+      // S4-30: the same "Why?" post as the card button, in the card's thread.
+      postWhy({ requestId: request.id, from: 'glasses' }, enqueue)
+      return
+    }
     if (action === 'hold' && result.state === 'held') {
       // The lens sends no reason, so the reply uses the same default as a bare Telegram Hold.
       replyInThread(enqueue, {
@@ -595,5 +631,5 @@ export function createCardService({
     if (action === 'approve' && result.state === 'approved') editCard(request, enqueue)
   }
 
-  return { postCard, refresh, reply, handleHoldCommand, handleCallback, afterLensDecision, cardSent }
+  return { postCard, refresh, reply, postWhy, repliedCardRequestId, handleHoldCommand, handleCallback, afterLensDecision, cardSent }
 }
