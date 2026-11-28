@@ -11,8 +11,8 @@ import { isFromBot, type TgMessage } from './telegram.ts'
 export type WhyAskedFrom = 'card' | 'glasses'
 
 const WHY_TEXTS: Record<WhyAskedFrom, string> = {
-  card: 'Why? (asked from the card)',
-  glasses: 'Why? (asked from the glasses)',
+  card: 'Why is this needed? Reply to this message.',
+  glasses: 'Why is this needed? Reply to this message. (asked from the glasses)',
 }
 
 /** §10: the one answer to a requester's reply that the bot could not match to the open Why. */
