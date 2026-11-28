@@ -4,7 +4,10 @@ import {
   CreateStartUpPageContainer,
   TextContainerUpgrade,
   OsEventTypeList,
+  MenuContainerProperty,
+  MenuItemProperty,
 } from '@evenrealities/even_hub_sdk'
+import { MENU_ITEMS, actionFor, drawnTarget, gestureOf, menuBlocks, menuChoiceTarget, menuTargetAfter, sendDecision, type Target } from './input.ts'
 import { lensViewFrom, type LensState } from './lensCopy.ts'
 import { CONTAINERS, clampIndex, paneChanges, screenFor, type PaneKey, type Screen } from './screens.ts'
 import { PAIR_MESSAGES, authedFetch, codeFromSearch, loadToken, pairingPageNeeded, submitCode } from './pairing.ts'
@@ -29,6 +32,8 @@ let shown: Screen = {
 await bridge.createStartUpPageContainer(
   new CreateStartUpPageContainer({
     containerTotalNum: 4,
+    // Long press opens this firmware menu (TC46); a choice arrives as `menuItemClickEvent`.
+    menuObject: new MenuContainerProperty({ menuItems: MENU_ITEMS.map(item => new MenuItemProperty({ itemID: item.itemID, itemName: item.itemName })) }),
     textObject: (Object.keys(CONTAINERS) as PaneKey[]).map(
       key =>
         new TextContainerProperty({
@@ -52,6 +57,11 @@ await bridge.createStartUpPageContainer(
 let state: LensState | null = null
 /** Which card of the queue the lens shows. Kept here: a swipe moves it with no backend call. */
 let index = 0
+/** The card on the glasses right now. Set in `render` with the screen, so a gesture never reads a list that a refresh changed. */
+let drawn: Target | null = null
+/** The card the person was looking at when a long press opened the menu; the menu choice acts on it. */
+let menuTarget: Target | null | undefined
+// `undefined`: no long press seen. `null`: the long press saw no card, so a menu choice sends nothing.
 
 /** Draws the current screen. Only the containers whose text or brightness changed are written (no flicker, no wasted Bluetooth writes). */
 function render(): void {
@@ -63,6 +73,7 @@ function render(): void {
     )
   }
   shown = next
+  drawn = drawnTarget(state, index)
 }
 
 function show(next: LensState): void {
@@ -167,29 +178,43 @@ function mountPairingPage(lensPaired: boolean | null): void {
 }
 mountPairingPage(null)
 
-// CLICK_EVENT is 0 and may arrive as `undefined`; resolve the default inside the envelope check
-// so events without that envelope never read as a tap (kept from the template).
-function eventTypeOf(envelope?: { eventType?: OsEventTypeList }): OsEventTypeList | null {
-  if (!envelope) return null
-  return envelope.eventType ?? OsEventTypeList.CLICK_EVENT
+/** One decision call for the card drawn at the gesture. The answer is not read: `last_event` arrives through the long poll. */
+function decide(action: 'approve' | 'hold' | 'why', target: Target): void {
+  void sendDecision({ backend: BACKEND, fetchFn: lensFetch, action, target })
 }
 
 const unsubscribe = bridge.onEvenHubEvent(event => {
-  const sysType = eventTypeOf(event.sysEvent)
-  const textType = eventTypeOf(event.textEvent)
-  if (sysType === OsEventTypeList.DOUBLE_CLICK_EVENT || textType === OsEventTypeList.DOUBLE_CLICK_EVENT) {
-    bridge.shutDownPageContainer(1)
-    return
-  }
-  // Swipes move through the queue on the lens, with no backend call.
-  const swipe = textType === OsEventTypeList.SCROLL_BOTTOM_EVENT || sysType === OsEventTypeList.SCROLL_BOTTOM_EVENT ? 1 : textType === OsEventTypeList.SCROLL_TOP_EVENT || sysType === OsEventTypeList.SCROLL_TOP_EVENT ? -1 : 0
-  if (swipe !== 0 && state?.kind === 'view') {
-    index = clampIndex(index + swipe, state.view.cards.length)
-    render()
-    return
-  }
+  const sysType = event.sysEvent?.eventType ?? (event.sysEvent ? OsEventTypeList.CLICK_EVENT : null)
   if (sysType === OsEventTypeList.SYSTEM_EXIT_EVENT || sysType === OsEventTypeList.ABNORMAL_EXIT_EVENT) {
     running = false
     unsubscribe()
+    return
+  }
+  const gesture = gestureOf(event)
+  if (gesture === null) return
+  // While the menu is open, tap and swipe do nothing; a menu choice acts on the card the long press saw.
+  if (menuBlocks(gesture, menuTarget)) return
+  const target = gesture.kind === 'menu' ? menuChoiceTarget(menuTarget, drawn) : drawn
+  const action = actionFor(gesture, target)
+  menuTarget = menuTargetAfter(menuTarget, gesture, drawn)
+  switch (action.kind) {
+    case 'decide':
+      // TC44: the approve window is cut, so a tap commits at once. No cancel, no window.
+      decide(action.action, action.target)
+      break
+    case 'move':
+      // Swipes move through the queue on the lens, with no backend call.
+      if (state?.kind === 'view') {
+        index = clampIndex(index + action.step, state.view.cards.length)
+        render()
+      }
+      break
+    case 'open_menu':
+      break
+    case 'exit':
+      void bridge.shutDownPageContainer(1)
+      break
+    case 'none':
+      break
   }
 })

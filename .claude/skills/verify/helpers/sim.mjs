@@ -332,19 +332,65 @@ const STUB_BODIES = {
 }
 export const STUB_NAMES = Object.keys(STUB_BODIES)
 
+/**
+ * The stand-in body after a lens decision (made-up data only): approve gives the L3 result, hold gives L4,
+ * why marks the card as asked (L7). The decided card leaves the queue for approve and hold.
+ */
+export function afterDecision(payload, id, action, n) {
+  const card = payload.cards.find(c => c.id === id)
+  if (!card) return payload
+  const rest = payload.cards.filter(c => c.id !== id)
+  const at = '14:34', version = `stub-decided-${n}`
+  if (action === 'why') return { ...payload, version, cards: payload.cards.map(c => (c.id === id ? { ...c, why_asked: true } : c)) }
+  const state = action === 'approve' ? 'approved' : 'held'
+  const event = action === 'approve'
+    ? { kind: 'approved', request_id: id, amount_display: card.amount_display, payee: card.payee, decided_at_display: at, queue_count: rest.length }
+    : { kind: 'held', request_id: id, amount_display: card.amount_display, payee: card.payee, decided_at_display: at }
+  return { ...payload, version, cards: rest, queue_count: rest.length, last_event: event, last_decision: { request_id: id, state, decided_at_display: at } }
+}
+
+/**
+ * Serves `GET /api/lens` and `POST /api/requests/:id/decision {action, terms_hash}` with made-up data.
+ * A decision with a terms_hash that matches a card moves the body to the matching result (no auth, no real backend).
+ * `state.decisions` records each call, so a run can show what the lens sent.
+ */
 export function startStubBackend(port, name = 'three') {
-  const payload = STUB_BODIES[name]
+  let payload = STUB_BODIES[name]
   if (!payload) throw new Error(`unknown stand-in body "${name}"; use one of ${STUB_NAMES.join(', ')}`)
-  const state = { lensFetched: false }
+  const state = { lensFetched: false, decisions: [] }
+  const waiters = new Set()
+  let n = 0
   const server = createServer((req, res) => {
     const u = new URL(req.url, 'http://x')
     res.setHeader('access-control-allow-origin', '*')
     res.setHeader('access-control-allow-headers', 'content-type, x-device-token')
     if (req.method === 'OPTIONS') { res.writeHead(204).end(); return }
+    const decision = /^\/api\/requests\/(\d+)\/decision$/.exec(u.pathname)
+    if (req.method === 'POST' && decision) {
+      let raw = ''
+      req.on('data', c => { raw += c })
+      req.on('end', () => {
+        let body = null
+        try { body = JSON.parse(raw) } catch { /* answered below */ }
+        const id = Number(decision[1]), card = payload.cards.find(c => c.id === id)
+        if (!body || !['approve', 'hold', 'why'].includes(body.action) || !card) { res.writeHead(400, { 'content-type': 'application/json' }).end('{"state":"bad_request"}'); return }
+        if (body.terms_hash !== card.terms_hash) { res.writeHead(409, { 'content-type': 'application/json' }).end('{"state":"refused","code":"STALE_TERMS"}'); return }
+        state.decisions.push({ request_id: id, action: body.action })
+        payload = afterDecision(payload, id, body.action, ++n)
+        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ state: body.action === 'approve' ? 'approved' : body.action === 'hold' ? 'held' : 'pending', request_id: id }))
+        for (const w of [...waiters]) w()
+      })
+      return
+    }
     if (u.pathname !== '/api/lens') { res.writeHead(404).end(); return }
     state.lensFetched = true
-    const body = JSON.stringify(payload), send = () => { if (!res.writableEnded) res.writeHead(200, { 'content-type': 'application/json' }).end(body) }
-    if (u.searchParams.get('after') === payload.version) { const t = setTimeout(send, 20_000); res.on('close', () => clearTimeout(t)) } else send()
+    const send = () => { if (!res.writableEnded) res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(payload)) }
+    if (u.searchParams.get('after') === payload.version) {
+      const t = setTimeout(send, 20_000)
+      const wake = () => { clearTimeout(t); waiters.delete(wake); send() }
+      waiters.add(wake)
+      res.on('close', () => { clearTimeout(t); waiters.delete(wake) })
+    } else send()
   })
   const sockets = new Set()
   server.on('connection', s => { sockets.add(s); s.on('close', () => sockets.delete(s)) })

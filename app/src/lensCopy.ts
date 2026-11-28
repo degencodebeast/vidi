@@ -2,6 +2,8 @@
 export type LensCard = {
   kind: 'human' | 'agent'
   id: number
+  /** The full terms hash of the card as drawn; every decision call carries it (contract section 4). */
+  terms_hash: string
   amount_display: string
   payee: string
   reason: string
@@ -46,11 +48,15 @@ function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null
 }
 
+const FULL_HASH = /^[0-9a-f]{64}$/
+
 function isCard(v: unknown): v is LensCard {
   return (
     isObject(v) &&
     (v.kind === 'human' || v.kind === 'agent') &&
     typeof v.id === 'number' &&
+    typeof v.terms_hash === 'string' &&
+    FULL_HASH.test(v.terms_hash) &&
     typeof v.amount_display === 'string' &&
     typeof v.payee === 'string' &&
     typeof v.reason === 'string' &&

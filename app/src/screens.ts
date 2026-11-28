@@ -1,6 +1,6 @@
 import {
   APPROVE_FAILED_TEXT, CARD_HELP, L0_BANNER, L10_TEXT, L11_TEXT, L5_BANNER, RESULT_HELP,
-  bannerText, cardBodyText, eventCopy, heardText, lastLineText, voidedBodyText, whyBannerText, whyBodyText, type LensState, type LensView,
+  bannerText, cardBodyText, eventCopy, heardText, lastLineText, voidedBodyText, whyBannerText, whyBodyText, type LensCard, type LensState, type LensView,
 } from './lensCopy.ts'
 
 /** The four fixed containers, made once at start-up. Positions are the spec's; only `body` takes touch events. */
@@ -38,16 +38,30 @@ export function screenFor(state: LensState, index: number): Screen {
   return heard === '' ? screen : { ...screen, status: { text: heard, color: 2 } }
 }
 
-function viewScreen({ cards, queue_count, last_decision, last_event }: LensView, index: number): Screen {
-  if (last_event !== null) {
-    if (last_event.kind === 'approve_failed') {
-      return { banner: NONE, body: { text: APPROVE_FAILED_TEXT, color: 4 }, status: NONE, help: { text: RESULT_HELP, color: 1 } }
-    }
-    const copy = eventCopy(last_event)
-    if (copy !== null) {
-      return { banner: { text: copy.banner, color: copy.bannerColor }, body: { text: copy.body, color: copy.bodyColor }, status: NONE, help: NONE }
-    }
+/** The result screen for `last_event` (L3, L4, L4a, approve_failed), or `null` when the event draws none. */
+function resultScreen({ last_event }: LensView): Screen | null {
+  if (last_event === null) return null
+  if (last_event.kind === 'approve_failed') {
+    return { banner: NONE, body: { text: APPROVE_FAILED_TEXT, color: 4 }, status: NONE, help: { text: RESULT_HELP, color: 1 } }
   }
+  const copy = eventCopy(last_event)
+  if (copy === null) return null
+  return { banner: { text: copy.banner, color: copy.bannerColor }, body: { text: copy.body, color: copy.bodyColor }, status: NONE, help: NONE }
+}
+
+/**
+ * The card this state draws at `index` (L1, L1a, L5, L7), or `null` when no card is drawn: L0, L10, L11
+ * or a result screen. Lens gestures act on this card and no other, from the render, never on a later list.
+ */
+export function shownCard(state: LensState, index: number): LensCard | null {
+  if (state.kind !== 'view' || resultScreen(state.view) !== null) return null
+  return state.view.cards[clampIndex(index, state.view.cards.length)] ?? null
+}
+
+function viewScreen(view: LensView, index: number): Screen {
+  const { cards, queue_count, last_decision } = view
+  const result = resultScreen(view)
+  if (result !== null) return result
   const at = clampIndex(index, cards.length)
   const card = cards[at]
   if (card === undefined) {
