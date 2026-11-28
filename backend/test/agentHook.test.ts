@@ -25,6 +25,7 @@ const NOW_S = String(Math.floor(NOW.getTime() / 1000))
 type Answer = { status: number; body: Record<string, unknown> }
 type Fixture = {
   store: DecisionStore
+  server: import('node:http').Server
   base: string
   sent: { chatId: number; text: string }[]
   refusals: () => Record<string, unknown>[]
@@ -101,7 +102,7 @@ async function withHook(
     }
     return text.trim() === '' ? [] : text.trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>)
   }
-  await run({ store, base, sent, refusals, post })
+  await run({ store, server, base, sent, refusals, post })
 }
 
 const valid = (over: Record<string, unknown> = {}) => ({
@@ -473,4 +474,51 @@ test('hook a rolled-back create keeps no key, and the retry creates exactly one 
       },
     }),
   )
+})
+
+test('hook 1 MB body gets 422 and the server reads at most 4 KB plus one chunk', async (t) => {
+  await withHook(t, async ({ server, base, store, refusals }) => {
+    const MB = 1024 * 1024
+    // A socket read is at most 64 KB. The first read carries the headers and the body start; Node
+    // makes one more read before the pause takes hold. So 1 MB costs at most two reads.
+    const limit = 2 * 64 * 1024
+    const sockets: import('node:net').Socket[] = []
+    server.on('connection', (socket) => sockets.push(socket))
+    const headers = { 'x-aoh-timestamp': NOW_S, 'x-aoh-signature': `sha256=${'0'.repeat(64)}` }
+    const bodies: [string, () => RequestInit][] = [
+      // Content-Length says 1 MB: refused before any body byte is read.
+      ['with Content-Length', () => ({ method: 'POST', headers, body: Buffer.alloc(MB, 0x61) })],
+      // No Content-Length (chunked): refused at the first byte past 4 KB.
+      [
+        'chunked',
+        () => {
+          let sent = 0
+          const body = new ReadableStream<Uint8Array>({
+            pull(controller) {
+              if (sent >= MB) return controller.close()
+              sent += 16 * 1024
+              controller.enqueue(new Uint8Array(16 * 1024).fill(0x61))
+            },
+          })
+          return { method: 'POST', headers, body, duplex: 'half' } as RequestInit
+        },
+      ],
+    ]
+    for (const [name, init] of bodies) {
+      sockets.length = 0
+      const answer = await fetch(`${base}${HOOK_PATH}`, init())
+      assert.equal(answer.status, 422, name)
+      assert.deepEqual(await answer.json(), { state: 'refused', code: 'BAD_FORMAT' })
+      const socket = sockets[0]
+      assert.ok(socket !== undefined)
+      // The server ends the socket a second after its answer; then count what it read.
+      if (!socket.destroyed) await once(socket, 'close')
+      assert.ok(socket.bytesRead <= limit, `${name}: the server read ${socket.bytesRead} bytes of a 1 MB body`)
+    }
+    assert.equal(requestCount(store), 0)
+    assert.deepEqual(refusals().map((line) => [line.code, line.http_status]), [
+      ['BAD_FORMAT', 422],
+      ['BAD_FORMAT', 422],
+    ])
+  })
 })

@@ -125,10 +125,10 @@ export function parseHookBody(raw: string): HookBody {
 }
 
 /**
- * Reads at most MAX_HOOK_BODY bytes. At the first byte past the limit it stops collecting and
- * resolves `null` at once, before any HMAC work, so the refusal goes out while the rest is still
- * arriving. The rest is read and dropped, never kept or hashed, and the handler closes the socket
- * a second after its answer. Closing at once loses the answer on a client that is still sending.
+ * Reads at most MAX_HOOK_BODY bytes. At the first byte past the limit it stops reading: the
+ * request is paused, nothing more is kept or hashed, and it resolves `null` at once so the refusal
+ * goes out. The handler closes the socket a second after its answer. A `Connection: close` answer,
+ * or a close at once, loses the answer on a client that is still sending.
  */
 function readBounded(req: IncomingMessage): Promise<Buffer | null> {
   return new Promise((resolve, reject) => {
@@ -140,15 +140,23 @@ function readBounded(req: IncomingMessage): Promise<Buffer | null> {
         kept.push(chunk)
         return
       }
+      // The listener stays, so Node never drains the rest; the pause stops the socket read.
       req.off('data', onData)
+      req.on('data', () => undefined)
+      req.pause()
       kept.length = 0
-      req.resume()
       resolve(null)
     }
     req.on('data', onData)
     req.on('end', () => resolve(Buffer.concat(kept)))
     req.on('error', reject)
   })
+}
+
+/** A Content-Length over the limit: refused before any body byte is read. */
+function declaredTooLarge(req: IncomingMessage): boolean {
+  const value = header(req, 'content-length')
+  return value !== undefined && /^\d+$/.test(value) && Number(value) > MAX_HOOK_BODY
 }
 
 function header(req: IncomingMessage, name: string): string | undefined {
@@ -230,11 +238,20 @@ export function handleHookRequest(context: HookContext, req: IncomingMessage, re
     json(res, 503, { state: 'unavailable' })
     return true
   }
-  readBounded(req)
+  const tooLarge = declaredTooLarge(req)
+  // A paused body with a data listener stops the socket read. With no listener, Node reads and
+  // drops the rest of the body after the answer, which a 1 MB Content-Length would then cost.
+  if (tooLarge) {
+    req.on('data', () => undefined)
+    req.pause()
+  }
+  const reading = tooLarge ? Promise.resolve(null) : readBounded(req)
+  reading
     .then((raw) => {
       const now = context.now()
-      // A body over the limit is BAD_FORMAT at the first byte past it, before any signature check:
-      // one refusal row, no request, and the socket closes a second after the answer.
+      // A body over the limit is BAD_FORMAT before any signature check: at once when Content-Length
+      // says so, else at the first byte past it. One refusal row, no request, and the socket closes
+      // a second after the answer.
       if (raw === null) {
         store.create({
           chatId: hook.chatId(),
