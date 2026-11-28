@@ -1,4 +1,7 @@
-import { CARD_HELP, L0_BANNER, L10_TEXT, L11_TEXT, bannerText, cardBodyText, lastLineText, type LensState } from './lensCopy.ts'
+import {
+  APPROVE_FAILED_TEXT, CARD_HELP, L0_BANNER, L10_TEXT, L11_TEXT, L5_BANNER, RESULT_HELP,
+  bannerText, cardBodyText, eventCopy, heardText, lastLineText, voidedBodyText, whyBannerText, whyBodyText, type LensState, type LensView,
+} from './lensCopy.ts'
 
 /** The four fixed containers, made once at start-up. Positions are the spec's; only `body` takes touch events. */
 export const CONTAINERS = {
@@ -21,12 +24,32 @@ export function clampIndex(index: number, cardCount: number): number {
   return Math.max(0, Math.min(index, cardCount - 1))
 }
 
-/** Screen choice for the screens this build draws: L11 > L10 > card view (L1, L1a) > L0. */
+/**
+ * Screen choice, first match wins (contract section 8): L11 > L10 > a result screen from `last_event`
+ * (L3, L4, L4a, approve_failed) > the card view (L5 if `voided`, else L7 if `why_asked`, else L1 or L1a) > L0.
+ * `window` is always null in this build, so no confirming screen exists. `heard` takes the status line of
+ * whichever of these is drawn.
+ */
 export function screenFor(state: LensState, index: number): Screen {
   if (state.kind === 'down') return { banner: NONE, body: { text: L11_TEXT, color: 4 }, status: NONE, help: NONE }
   if (state.kind === 'unpaired') return { banner: NONE, body: { text: L10_TEXT, color: 4 }, status: NONE, help: NONE }
-  const { cards, queue_count, last_decision } = state.view
-  const card = cards[clampIndex(index, cards.length)]
+  const screen = viewScreen(state.view, index)
+  const heard = heardText(state.view.heard)
+  return heard === '' ? screen : { ...screen, status: { text: heard, color: 2 } }
+}
+
+function viewScreen({ cards, queue_count, last_decision, last_event }: LensView, index: number): Screen {
+  if (last_event !== null) {
+    if (last_event.kind === 'approve_failed') {
+      return { banner: NONE, body: { text: APPROVE_FAILED_TEXT, color: 4 }, status: NONE, help: { text: RESULT_HELP, color: 1 } }
+    }
+    const copy = eventCopy(last_event)
+    if (copy !== null) {
+      return { banner: { text: copy.banner, color: copy.bannerColor }, body: { text: copy.body, color: copy.bodyColor }, status: NONE, help: NONE }
+    }
+  }
+  const at = clampIndex(index, cards.length)
+  const card = cards[at]
   if (card === undefined) {
     return {
       banner: { text: L0_BANNER, color: 3 },
@@ -35,8 +58,15 @@ export function screenFor(state: LensState, index: number): Screen {
       help: NONE,
     }
   }
+  if (card.voided !== undefined) {
+    // L5 reads across a room: only the banner is at full brightness.
+    return { banner: { text: L5_BANNER, color: 4 }, body: { text: voidedBodyText(card, card.voided), color: 3 }, status: NONE, help: { text: RESULT_HELP, color: 1 } }
+  }
+  if (card.why_asked) {
+    return { banner: { text: whyBannerText(card), color: 3 }, body: { text: whyBodyText(card), color: 4 }, status: NONE, help: { text: RESULT_HELP, color: 1 } }
+  }
   return {
-    banner: { text: bannerText(card, clampIndex(index, cards.length), queue_count), color: card.kind === 'human' && card.payee_status === 'new' ? 4 : 3 },
+    banner: { text: bannerText(card, at, queue_count), color: card.kind === 'human' && card.payee_status === 'new' ? 4 : 3 },
     body: { text: cardBodyText(card), color: 4 },
     status: NONE,
     help: { text: CARD_HELP, color: 1 },
