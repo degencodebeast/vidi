@@ -3,7 +3,7 @@ import { clock } from './copy.ts'
 import { formatAmount, type Currency } from './money.ts'
 import type { OutboxEnqueue, OutboxSentListener } from './outbox.ts'
 import { shownPlain } from './plainText.ts'
-import type { DecisionResult, DecisionStore, RequestSnapshot } from './store.ts'
+import type { DecisionResult, DecisionStore, RequestSnapshot, SpendRefusalCode } from './store.ts'
 import { isFromBot, type InlineKeyboardButton, type TgCallbackQuery, type TgMessage, type TgUser } from './telegram.ts'
 import { canonicalPayee, canonicalReason, termsId } from './terms.ts'
 import { whyPostText, type WhyAskedFrom } from './why.ts'
@@ -326,11 +326,24 @@ export type CardService = {
   afterLensDecision(input: { action: 'approve' | 'hold' | 'why' | 'cancel'; result: DecisionResult }, enqueue: Enqueue): void
   /**
    * A committed consume, queued in the consume's own transaction: the SPENT audit line (§11, S4-14)
-   * and the card edit to its spent state (§5a S5a-01). A refused consume queues nothing.
+   * and the card edit to its spent state (§5a S5a-01). A refused consume queues nothing here; its
+   * one thread line comes from `afterSpendRefusal`.
    */
   afterConsume(result: DecisionResult, enqueue: Enqueue): void
+  /**
+   * The first refused spend of one grant and code (§12 TC77), queued in the refusal's own
+   * transaction: one fixed line in the card's thread. No amount and no spender text is printed.
+   */
+  afterSpendRefusal(refusal: { requestId: number; code: SpendRefusalCode }, enqueue: Enqueue): void
   /** The outbox listener: keeps a sent card's message id and catches the card up if it changed. */
   cardSent: OutboxSentListener
+}
+
+/** §12 TC77: the one card-thread line for each refused spend, built by the backend. */
+export const spendRefusalText: Record<SpendRefusalCode, string> = {
+  ALREADY_CONSUMED: 'Spend refused: this approval was already used.',
+  VOIDED_AFTER_EDIT: 'Spend refused: the approval is void after an edit.',
+  HELD_AFTER_APPROVAL: 'Spend refused: the request is on hold.',
 }
 
 /** The name on a consume's audit line: the spender is the stand-in runner, not a Telegram account. */
@@ -728,5 +741,21 @@ export function createCardService({
     editCard(request, enqueue)
   }
 
-  return { postCard, refresh, reply, postWhy, repliedCardRequestId, handleHoldCommand, handleCallback, afterLensDecision, afterConsume, cardSent }
+  function afterSpendRefusal({ requestId, code }: { requestId: number; code: SpendRefusalCode }, enqueue: Enqueue): void {
+    reply({ requestId, text: spendRefusalText[code] }, enqueue)
+  }
+
+  return {
+    postCard,
+    refresh,
+    reply,
+    postWhy,
+    repliedCardRequestId,
+    handleHoldCommand,
+    handleCallback,
+    afterLensDecision,
+    afterConsume,
+    afterSpendRefusal,
+    cardSent,
+  }
 }

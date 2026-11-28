@@ -26,9 +26,14 @@ export type LensHeard = { text: string; delay_ms: number; action: 'approve' | 'h
 /** L6: a refusal with the codes the lens draws. `fields` holds only text; a missing field draws a shorter line. */
 export type LensRefused = { kind: 'refused'; request_id?: number; code: string; fields: Record<string, string> }
 
-/** The result screens this build draws. A `refused` code the lens does not draw is read as no event. */
+/** L6 SPEND BLOCKED: the spender's consume or grant poll was refused for this request. */
+export type SpendRefusedCode = 'ALREADY_CONSUMED' | 'VOIDED_AFTER_EDIT' | 'HELD_AFTER_APPROVAL'
+export type LensSpendRefused = { kind: 'spend_refused'; request_id: number; code: SpendRefusedCode }
+
+/** The result screens this build draws. A `refused` or `spend_refused` code the lens does not draw is read as no event. */
 export type LensEvent =
   | LensRefused
+  | LensSpendRefused
   | { kind: 'pair_locked'; at_display: string }
   | { kind: 'approve_failed'; request_id: number }
   | { kind: 'approved'; request_id: number; amount_display: string; payee: string; decided_at_display: string; queue_count: number }
@@ -99,7 +104,16 @@ function eventFrom(v: unknown): LensEvent | null | 'bad' {
   }
   if (v.kind === 'refused') return refusedFrom(v)
   if (v.kind === 'pair_locked') return isText(v.at_display) ? { kind: v.kind, at_display: v.at_display } : 'bad'
+  if (v.kind === 'spend_refused') return spendRefusedFrom(v)
   return null
+}
+
+const SPEND_CODES: readonly string[] = ['ALREADY_CONSUMED', 'VOIDED_AFTER_EDIT', 'HELD_AFTER_APPROVAL'] satisfies SpendRefusedCode[]
+
+function spendRefusedFrom(v: Record<string, unknown>): LensSpendRefused | null | 'bad' {
+  const { code, request_id } = v
+  if (!isText(code) || typeof request_id !== 'number') return 'bad'
+  return SPEND_CODES.includes(code) ? { kind: 'spend_refused', request_id, code: code as SpendRefusedCode } : null
 }
 
 /** The refusal codes the lens draws (L6). Any other code is read as no event. */
@@ -230,6 +244,7 @@ function refusedCopy(event: LensRefused): { banner: string; body: string } {
 export function eventCopy(event: LensEvent): { banner: string; body: string; bannerColor: number; bodyColor: number } | null {
   if (event.kind === 'approve_failed') return null
   if (event.kind === 'refused') return { ...refusedCopy(event), bannerColor: 4, bodyColor: 3 }
+  if (event.kind === 'spend_refused') return { banner: SPEND_BLOCKED_BANNER, body: spendBlockedText(event), bannerColor: 4, bodyColor: 3 }
   // L9: the copy shows no time, so `at_display` is carried but not drawn.
   if (event.kind === 'pair_locked') return { banner: L9_BANNER, body: L9_BODY, bannerColor: 4, bodyColor: 3 }
   const terms = `${event.amount_display} to ${event.payee}`
@@ -242,6 +257,20 @@ export function eventCopy(event: LensEvent): { banner: string; body: string; ban
     body: `#${event.request_id} ${terms}\nThe approval is withdrawn.\nThe spender gets no grant.`,
     bannerColor: 4,
     bodyColor: 3,
+  }
+}
+
+export const SPEND_BLOCKED_BANNER = 'SPEND BLOCKED.'
+
+/** L6 SPEND BLOCKED body: names the request, one line per code. */
+function spendBlockedText({ request_id, code }: LensSpendRefused): string {
+  switch (code) {
+    case 'ALREADY_CONSUMED':
+      return `#${request_id} approval was already used.`
+    case 'VOIDED_AFTER_EDIT':
+      return `#${request_id} approval is void after an edit.`
+    case 'HELD_AFTER_APPROVAL':
+      return `#${request_id} is on hold.`
   }
 }
 
