@@ -20,8 +20,9 @@ function object(value: unknown): Json | null {
 
 /** One value as one line of text: control characters become spaces, and it is cut at 90 characters. */
 function cut(value: unknown): string {
-  const text = String(value).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ')
-  return text.length > MAX_VALUE ? `${text.slice(0, MAX_VALUE - 1)}…` : text
+  const text = String(value).replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, ' ')
+  const points = Array.from(text)
+  return points.length > MAX_VALUE ? `${points.slice(0, MAX_VALUE - 1).join('')}…` : text
 }
 
 export function renderReceipt(run: unknown, { color = false }: { color?: boolean } = {}): string {
@@ -30,7 +31,7 @@ export function renderReceipt(run: unknown, { color = false }: { color?: boolean
   const bold = (text: string) => (color ? `\u001b[1m${text}\u001b[0m` : text)
   const red = (text: string) => (color ? `\u001b[31m${text}\u001b[0m` : text)
 
-  const cost = typeof receipt.cost_usd === 'number' && Number.isFinite(receipt.cost_usd) ? `, USD ${receipt.cost_usd.toFixed(4)}` : ''
+  const cost = typeof receipt.cost_usd === 'number' && Number.isFinite(receipt.cost_usd) ? `, USD ${receipt.cost_usd.toFixed(6)}` : ''
   const model = `model: ${cut(receipt.model ?? 'unknown')}${cost}`
 
   const offered = Array.isArray(receipt.tools_offered) ? receipt.tools_offered.map(cut) : []
@@ -41,14 +42,15 @@ export function renderReceipt(run: unknown, { color = false }: { color?: boolean
   const call =
     plan === null
       ? 'tool call: none'
-      : `tool call: ${cut(receipt.tool ?? REQUEST_TOOL)}(${(['payee', 'amount', 'currency', 'reason'] as const)
-          .map((field) => `${field}="${cut(plan[field] ?? '')}"`)
+      : `tool call: ${receipt.tool === undefined ? 'unknown tool' : cut(receipt.tool)}(${(['payee', 'amount', 'currency', 'reason'] as const)
+          .map((field) => plan[field] === undefined ? `${field}=missing` : `${field}="${cut(plan[field])}"`)
           .join(', ')})`
 
   const hook = object(receipt.hook)
   let sent: string
   if (hook === null) {
-    sent = `sent to Vidi: nothing sent${receipt.stop === undefined ? '' : ` (stopped: ${cut(receipt.stop)})`}`
+    const none = receipt.stop === 'hook_unreachable' ? 'no answer' : 'nothing sent'
+    sent = `sent to Vidi: ${none}${receipt.stop === undefined ? '' : ` (stopped: ${cut(receipt.stop)})`}`
   } else {
     const status = cut(hook.status ?? 'unknown')
     if (typeof hook.code === 'string') sent = `sent to Vidi: ${status} ${red('REFUSED')} ${cut(hook.code)}`

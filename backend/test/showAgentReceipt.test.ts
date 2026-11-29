@@ -36,7 +36,7 @@ test('viewer prints the five lines for a requested run', () => {
     renderReceipt(REQUESTED),
     [
       'AGENT: Claude agent (test data)',
-      'model: claude-haiku-5-5, USD 0.0008',
+      'model: claude-haiku-5-5, USD 0.000812',
       'tools it has: submit_spend_request (no approve tool)',
       'tool call: submit_spend_request(payee="Northwind Hosting", amount="12", currency="USDC", reason="Renew hosting (test data)")',
       'sent to Vidi: 201, request #12, waiting for the glasses',
@@ -55,7 +55,7 @@ test('viewer prints a stop with no plan and invents nothing', () => {
     renderReceipt(NO_PLAN),
     [
       'AGENT: Claude agent (test data)',
-      'model: claude-haiku-5-5, USD 0.0004',
+      'model: claude-haiku-5-5, USD 0.000400',
       'tools it has: submit_spend_request (no approve tool)',
       'tool call: none',
       'sent to Vidi: nothing sent (stopped: no_tool_block)',
@@ -118,4 +118,40 @@ test('viewer says so for input that is not a receipt', () => {
   assert.match(run.stderr, /no receipt/)
   const noReceipt = spawnSync('node', [VIEWER], { input: '{"kind":"requested"}', encoding: 'utf8' })
   assert.equal(noReceipt.status, 1)
+})
+
+test('cost prints with 6 decimals', () => {
+  const at = (cost_usd: number) => renderReceipt({ ...base, receipt: { ...base.receipt, cost_usd } }).split('\n')[1]
+  assert.equal(at(0.00006), 'model: claude-haiku-5-5, USD 0.000060')
+  assert.equal(at(0.00004), 'model: claude-haiku-5-5, USD 0.000040')
+})
+
+test('a receipt with no tool or missing plan fields invents nothing', () => {
+  const { tool: _tool, ...noTool } = base.receipt
+  const out = renderReceipt({ ...base, receipt: { ...noTool, plan: { payee: 'Northwind Hosting' } } })
+  const call = out.split('\n')[3]
+  assert.ok(!call.includes('submit_spend_request'))
+  assert.equal(call, 'tool call: unknown tool(payee="Northwind Hosting", amount=missing, currency=missing, reason=missing)')
+})
+
+test('hook_unreachable says no answer, other stops say nothing sent', () => {
+  const stopped = (stop: string) => renderReceipt({ kind: 'no_request', receipt: { model: 'm', tools_offered: [], stop } }).split('\n')[4]
+  assert.equal(stopped('hook_unreachable'), 'sent to Vidi: no answer (stopped: hook_unreachable)')
+  assert.equal(stopped('no_tool_block'), 'sent to Vidi: nothing sent (stopped: no_tool_block)')
+})
+
+test('bidi control characters become spaces', () => {
+  const evil = '\u202aa\u202eb\u2066c\u2069d\u200ee\u200ff'
+  const out = renderReceipt({ ...base, receipt: { ...base.receipt, plan: { ...base.receipt.plan, payee: evil } } })
+  assert.ok(out.includes('payee=" a b c d e f"'))
+  assert.ok(!/[\u202a-\u202e\u2066-\u2069\u200e\u200f]/.test(out))
+})
+
+test('a cut never splits an emoji', () => {
+  const reason = `${'x'.repeat(88)}😀😀😀`
+  const out = renderReceipt({ ...base, receipt: { ...base.receipt, plan: { ...base.receipt.plan, reason } } })
+  assert.ok(out.includes(`reason="${'x'.repeat(88)}😀…"`))
+  assert.ok(!/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(out))
+  const edge = renderReceipt({ ...base, receipt: { ...base.receipt, plan: { ...base.receipt.plan, reason: `${'x'.repeat(89)}😀` } } })
+  assert.ok(edge.includes(`reason="${'x'.repeat(89)}😀"`))
 })
