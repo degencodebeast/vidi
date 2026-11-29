@@ -178,7 +178,18 @@ const ADDRESS = /^0x[0-9a-fA-F]{40}$/
 const TX_HASH = /^0x[0-9a-fA-F]{64}$/
 // The address topics are 32-byte words: 12 zero bytes (24 hex digits), then the 20-byte address.
 const ADDRESS_TOPIC = /^0x0{24}[0-9a-fA-F]{40}$/
-const PLAIN_ID = /^[A-Za-z0-9_.:-]{1,80}$/
+// The shapes a receipt field may print in. Anything else prints "(not shown)".
+const FIELD_SHAPES: Record<string, RegExp> = {
+  request_id: /^[0-9]{1,12}$/,
+  grant_id: /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/,
+  decision: /^(approve|approved|hold|held)$/,
+  terms_hash: /^(0x)?[0-9a-fA-F]{64}$/,
+  nonce: /^([0-9]{1,30}|0x[0-9a-fA-F]{1,64})$/,
+}
+const printable = (key: string, value: unknown): string =>
+  (typeof value === 'string' || typeof value === 'number') && FIELD_SHAPES[key]?.test(String(value)) === true ? String(value) : '(not shown)'
+/** A value from the chain, printed only in the expected shape. */
+const shown = (value: unknown, shape: RegExp): string => (typeof value === 'string' && shape.test(value) ? value : '(not shown)')
 const MALFORMED = 'malformed answer from the RPC'
 
 const lower = (value: unknown): string => String(value).toLowerCase()
@@ -186,8 +197,8 @@ const addressOfTopic = (topic: unknown): string => `0x${String(topic).slice(-40)
 
 function isHttpUrl(value: string): boolean {
   try {
-    const protocol = new URL(value).protocol
-    return protocol === 'http:' || protocol === 'https:'
+    const url = new URL(value)
+    return (url.protocol === 'http:' || url.protocol === 'https:') && url.username === '' && url.password === ''
   } catch {
     return false
   }
@@ -238,7 +249,7 @@ export async function checkPayment(options: PaymentOptions): Promise<Row[]> {
   const wantAmount = BigInt(options.amountMinor ?? (typeof receipt.amount_minor === 'number' ? receipt.amount_minor : AMOUNT_DEFAULT_MINOR))
   const found = (['request_id', 'decision', 'terms_hash', 'grant_id', 'nonce'] as const)
     .filter((key) => receipt[key] !== undefined)
-    .map((key) => `${key}=${PLAIN_ID.test(String(receipt[key])) ? String(receipt[key]) : '(not shown)'}`)
+    .map((key) => `${key}=${printable(key, receipt[key])}`)
   rows.push(row('PASS', 'the receipt holds a tx hash', [...found, `tx_hash=${receipt.tx_hash}`].join(' ')))
   const wantHash = lower(receipt.tx_hash)
   const wantPayee = options.payee ?? (typeof receipt.payee === 'string' ? receipt.payee : undefined)
@@ -269,8 +280,8 @@ export async function checkPayment(options: PaymentOptions): Promise<Row[]> {
   if (!Array.isArray(body.logs) || typeof body.status !== 'string') return stop('WAIT', MALFORMED)
 
   const hashesMatch = lower(body.transactionHash) === wantHash && lower(txBody.hash) === wantHash
-  rows.push(row(hashesMatch ? 'PASS' : 'FAIL', 'the transaction on chain has the receipt hash', `chain ${String(txBody.hash)} and ${String(body.transactionHash)}, receipt ${receipt.tx_hash}`))
-  rows.push(row(lower(body.status) === '0x1' ? 'PASS' : 'FAIL', 'the transaction succeeded', `status ${String(body.status)}`))
+  rows.push(row(hashesMatch ? 'PASS' : 'FAIL', 'the transaction on chain has the receipt hash', `chain ${shown(txBody.hash, TX_HASH)} and ${shown(body.transactionHash, TX_HASH)}, receipt ${receipt.tx_hash}`))
+  rows.push(row(lower(body.status) === '0x1' ? 'PASS' : 'FAIL', 'the transaction succeeded', `status ${shown(body.status, /^0x[0-9a-fA-F]{1,2}$/)}`))
 
   const logs = Array.isArray(body.logs) ? body.logs.filter(isObject) : []
   const transfers = logs.filter((log) => lower(log.address) === token && Array.isArray(log.topics) && lower(log.topics[0]) === TRANSFER_TOPIC)
@@ -347,6 +358,21 @@ function runReplay(): Promise<{ rows: Row[]; notChecked: number }> {
   })
 }
 
+/** The header lines about settings. Default URLs and the default receipt print as they are; anything custom is hidden. */
+export function headerLines(env: Record<string, string | undefined>): string[] {
+  const lines: string[] = []
+  const made = settingsFromEnv(env)
+  if (made.ok) {
+    const rpc = env.JUDGE_RPC_URL === undefined ? ARC_RPC_DEFAULT : '(a custom URL)'
+    const fallback = env.JUDGE_FALLBACK_RPC_URL === undefined ? ' (no fallback RPC: the repo names only one Arc Testnet RPC)' : ' (fallback (a custom URL))'
+    lines.push(`judge: RPC ${rpc}${fallback}`)
+    lines.push(`judge: hosted ${env.JUDGE_HOST === undefined ? HOSTED_DEFAULT : '(a custom URL)'}`)
+  }
+  const receiptPath = env.JUDGE_RECEIPT ?? RECEIPT_DEFAULT
+  lines.push(`judge: payment receipt ${receiptPath === RECEIPT_DEFAULT ? `${RECEIPT_DEFAULT} (the 2026-11-28 evidence transfer, request 14, not the take receipt)` : '(a custom path)'}`)
+  return lines
+}
+
 export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number> {
   const host = (env.JUDGE_HOST ?? HOSTED_DEFAULT).replace(/\/+$/, '')
   const rpcUrls = [env.JUDGE_RPC_URL ?? ARC_RPC_DEFAULT, ...(env.JUDGE_FALLBACK_RPC_URL === undefined ? [] : [env.JUDGE_FALLBACK_RPC_URL])]
@@ -355,12 +381,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
 
   process.stdout.write(`judge: commit ${commit()}, node ${process.version}\n`)
   const made = settingsFromEnv(env)
-  if (made.ok) {
-    process.stdout.write(`judge: RPC ${rpcUrls[0]}${rpcUrls.length > 1 ? ` (fallback ${rpcUrls[1]})` : ' (no fallback RPC: the repo names only one Arc Testnet RPC)'}\n`)
-    process.stdout.write(`judge: hosted ${host}\n`)
-  }
-  const shownReceipt = receiptPath.startsWith('/') ? '(a custom path)' : receiptPath
-  process.stdout.write(`judge: payment receipt ${shownReceipt}${receiptPath === RECEIPT_DEFAULT ? ' (the 2026-11-28 evidence transfer, request 14, not the take receipt)' : ''}\n`)
+  for (const line of headerLines(env)) process.stdout.write(`${line}\n`)
 
   process.stdout.write('\n== replay (no network) ==\n')
   const replay = await runReplay()

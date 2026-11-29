@@ -6,7 +6,7 @@ import type { AddressInfo } from 'node:net'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { checkClosedRoute, checkHealth, checkPayment, settingsFromEnv, summarize, type Row } from '../../scripts/judge-check.ts'
+import { checkClosedRoute, checkHealth, checkPayment, headerLines, settingsFromEnv, summarize, type Row } from '../../scripts/judge-check.ts'
 
 const TX = `0x${'ab'.repeat(32)}`
 const TX_OTHER = `0x${'cd'.repeat(32)}`
@@ -406,6 +406,94 @@ test('L-A: the hash row prints the chain hash from the transaction body, not the
     const hashRow = rows.find((row) => /receipt hash/.test(row.name))
     assert.equal(hashRow?.state, 'FAIL')
     assert.match(hashRow?.detail ?? '', new RegExp(TX_OTHER))
+  } finally {
+    await rpc.close()
+  }
+})
+
+const KEY = 'sk-apikey-789'
+
+test('R4-1: a URL with a user name or password is a bad setting', () => {
+  for (const name of ['JUDGE_HOST', 'JUDGE_RPC_URL', 'JUDGE_FALLBACK_RPC_URL']) {
+    for (const value of [`https://user:${KEY}@example.com/x`, `https://${KEY}@example.com`]) {
+      const made = settingsFromEnv({ [name]: value })
+      assert.equal(made.ok, false, `${name}=${value}`)
+      if (!made.ok) assert.doesNotMatch(made.row.detail, new RegExp(KEY))
+    }
+  }
+})
+
+test('R4-1: the header prints the default URLs and hides every custom URL or path', () => {
+  const plain = headerLines({}).join('\n')
+  assert.match(plain, /https:\/\/rpc\.testnet\.arc\.io/)
+  assert.match(plain, /glancegate\.169\.58\.102\.224\.sslip\.io/)
+  assert.match(plain, /evidence\/arc\/transfer-ledger\.jsonl/)
+  const custom = headerLines({
+    JUDGE_HOST: `https://host.example/${KEY}`,
+    JUDGE_RPC_URL: `https://rpc.example/v2/${KEY}`,
+    JUDGE_FALLBACK_RPC_URL: `https://fallback.example/${KEY}`,
+    JUDGE_RECEIPT: `../../Users/someone-private/${KEY}/receipt.json`,
+  }).join('\n')
+  assert.doesNotMatch(custom, new RegExp(`${KEY}|example|someone-private|Users`))
+  assert.match(custom, /\(a custom URL\)/)
+  assert.match(custom, /\(a custom path\)/)
+  const relative = headerLines({ JUDGE_RECEIPT: 'evidence/take/receipt-12.json' }).join('\n')
+  assert.doesNotMatch(relative, /receipt-12/)
+})
+
+test('R4-2: a bad setting hides URLs in the header too', () => {
+  const text = headerLines({ JUDGE_RPC_URL: `ftp://${KEY}` }).join('\n')
+  assert.doesNotMatch(text, new RegExp(KEY))
+})
+
+test('R4-3: receipt fields print only in known shapes, never an array, object or secret-looking value', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'judge-test-'))
+  const path = join(dir, 'r.json')
+  writeFileSync(path, JSON.stringify({
+    tx_hash: TX,
+    request_id: `${KEY}`,
+    grant_id: 'sk-live-not-a-uuid',
+    decision: 'sk-live-abcdef0123456789',
+    terms_hash: { secret: KEY },
+    nonce: ['sk-ARR'],
+  }))
+  const rpc = await listen(chain())
+  try {
+    const rows = await checkPayment({ receiptPath: path, rpcUrls: [rpc.url], ...PAYMENT })
+    const text = rows.map((row) => `${row.name} ${row.detail}`).join('\n')
+    assert.doesNotMatch(text, /sk-|secret|apikey/)
+    assert.match(rows[0]?.detail ?? '', /decision=\(not shown\)/)
+  } finally {
+    await rpc.close()
+  }
+})
+
+test('R4-3: receipt fields in the known shapes are printed', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'judge-test-'))
+  const path = join(dir, 'r.json')
+  writeFileSync(path, JSON.stringify({
+    tx_hash: TX,
+    request_id: 12,
+    grant_id: '96d45af3-4d2f-4d57-9616-73c000d058bc',
+    decision: 'approved',
+    terms_hash: 'ab'.repeat(32),
+    nonce: '0x1f',
+  }))
+  const rpc = await listen(chain())
+  try {
+    const rows = await checkPayment({ receiptPath: path, rpcUrls: [rpc.url], ...PAYMENT })
+    const detail = rows[0]?.detail ?? ''
+    for (const part of ['request_id=12', 'grant_id=96d45af3-4d2f-4d57-9616-73c000d058bc', 'decision=approved', `terms_hash=${'ab'.repeat(32)}`, 'nonce=0x1f']) assert.ok(detail.includes(part), part)
+  } finally {
+    await rpc.close()
+  }
+})
+
+test('R4-3: chain values that are not the expected shape are not printed', async () => {
+  const rpc = await listen(chain({ receiptHash: `0xsk-live-secret`, status: 'sk-live-status' }))
+  try {
+    const rows = await checkPayment({ receiptPath: ledger(), rpcUrls: [rpc.url], ...PAYMENT })
+    assert.doesNotMatch(rows.map((row) => row.detail).join('\n'), /sk-live/)
   } finally {
     await rpc.close()
   }
