@@ -12,7 +12,7 @@ Tested in the simulator only. Not tested on G2 hardware.
 bash scripts/replay.sh
 ```
 
-The replay starts the real backend with a fake Telegram port and a stand-in spender. It runs with no keys. It prints one line per check: `PASS <row> <what was checked>` or `FAIL <row> <what failed>`. It exits non-zero on any FAIL.
+The replay starts the real backend with a fake Telegram inside the same program and a stand-in spender. It runs with no keys. It prints one line per check: `PASS <row> <what was checked>` or `FAIL <row> <what failed>`. It exits non-zero on any FAIL.
 
 A good run ends with these two lines:
 

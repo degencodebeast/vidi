@@ -6,7 +6,7 @@ Vidi turns spend requests from AI agents and teammates in Telegram into a gate o
 
 ## Check it in 5 minutes (no keys)
 
-You need Node 24 and this repository. No npm install is needed. You need no keys, no `.env` file and no network. The replay starts only a local backend on 127.0.0.1 with a fake Telegram server and a stand-in spender. It makes no call to Telegram or to Arc.
+You need Node 24 and this repository. No npm install is needed. You need no keys, no `.env` file and no network. The replay starts only a local backend on 127.0.0.1, with a fake Telegram inside the same program and a stand-in spender. It makes no call to Telegram or to Arc.
 
 The hosted demo has one approver: the glasses of the person who runs it. So a judge checks the flow with the replay and the video, not by pairing. See [JUDGE.md](JUDGE.md).
 
