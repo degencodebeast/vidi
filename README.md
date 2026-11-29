@@ -1,5 +1,7 @@
 # GlanceGate
 
+A spend gate you clear in one glance.
+
 GlanceGate turns spend requests from AI agents and teammates in Telegram into a gate on your paired glasses: one tap grants one spend, saying hold stops it, and any edit voids it.
 
 ## What is new
