@@ -30,27 +30,27 @@ function voiceWithLog() {
   return { voice, opens }
 }
 
-test('K49 menu item 4 is the mic switch: it acts with or without a card and is never a decision', () => {
+test('menu item 4 is the mic switch: it acts with or without a card and is never a decision', () => {
   assert.deepEqual(actionFor({ kind: 'menu', itemID: 4 }, T), { kind: 'toggle_mic' })
   assert.deepEqual(actionFor({ kind: 'menu', itemID: 4 }, null), { kind: 'toggle_mic' })
   assert.equal(menuTargetAfter(T, { kind: 'menu', itemID: 4 }, T), undefined)
 })
 
-test('K49 the menu keeps unique non-zero ids and names within 32 bytes; Back keeps id 3', () => {
+test('the menu keeps unique non-zero ids and names within 32 bytes; Back keeps id 3', () => {
   assert.equal(new Set(MENU_ITEMS.map(i => i.itemID)).size, MENU_ITEMS.length)
   assert.ok(MENU_ITEMS.every(i => i.itemID > 0 && new TextEncoder().encode(i.itemName).length <= 32))
   assert.equal(MENU_ITEMS.find(i => i.itemName === 'Back')?.itemID, 3)
   assert.equal(MENU_ITEMS.at(-1)?.itemName, 'Back')
 })
 
-test('K49 hold and ask why work the same with the mic on or off', () => {
+test('hold and ask why work the same with the mic on or off', () => {
   for (const itemID of [1, 2]) {
     const expected = { kind: 'decide', action: itemID === 1 ? 'hold' : 'why', target: T }
     assert.deepEqual(actionFor({ kind: 'menu', itemID }, T), expected)
   }
 })
 
-test('K49 muted: a card screen never opens the mic; muting a shown card closes it; unmuting reopens it', () => {
+test('muted: a card screen never opens the mic; muting a shown card closes it; unmuting reopens it', () => {
   const { voice, opens } = voiceWithLog()
   const state = stateOf()
   voice.sync(state, 0, true)
@@ -64,7 +64,7 @@ test('K49 muted: a card screen never opens the mic; muting a shown card closes i
   assert.deepEqual(opens[2], [true, AudioInputSource.Glasses])
 })
 
-test('K49 card help names mic off and the menu hold when muted; unchanged when the mic is on', () => {
+test('card help names mic off and the menu hold when muted; unchanged when the mic is on', () => {
   assert.equal(screenFor(stateOf(), 0).help.text, 'tap approve . swipe next . say "hold"')
   assert.equal(screenFor(stateOf(), 0, false).help.text, 'tap approve . swipe next . say "hold"')
   const off = screenFor(stateOf(), 0, true).help.text
@@ -72,7 +72,7 @@ test('K49 card help names mic off and the menu hold when muted; unchanged when t
   assert.ok(off.length <= 'tap approve . swipe next . say "hold"'.length)
 })
 
-test('K49 the result help (voided and why cards) stops saying "hold" by voice when muted', () => {
+test('the result help (voided and why cards) stops saying "hold" by voice when muted', () => {
   const voided = { voided: { amount_old_display: '7,800 USDC', amount_new_display: '9,000 USDC', delta_display: '+1,200' } }
   for (const over of [voided, { why_asked: true }]) {
     assert.equal(screenFor(stateOf({}, over), 0).help.text, 'tap approve . say "hold"')
