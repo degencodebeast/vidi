@@ -4,6 +4,32 @@ Nothing pays until you've seen it.
 
 Vidi turns spend requests from AI agents and teammates in Telegram into a gate on your paired glasses: one tap grants one spend, saying hold stops it, and any edit voids it.
 
+Built for Heads Up: Even Realities Hackathon. Site: https://vidi-wheat.vercel.app · Code: https://github.com/degencodebeast/vidi
+
+## Why glasses
+
+An AI agent or a teammate asks for money while you are away from your desk. You see the exact amount, payee and reason on your glasses. You approve with a tap on the temple, or say "hold" to stop it, while you keep walking. Your phone stays in your pocket, and after pairing your glasses are the only approver.
+
+## Shown live
+
+One live run on 2026-11-29, in the official Even Hub simulator against the hosted server and a real Telegram group (test data):
+
+- A tap approved request #12. The glasses and the Telegram card showed APPROVED in the same frame, under 0.1 s apart.
+- The spender sent 12 test USDC on Arc Testnet ([tx 0x7aff...2445](https://explorer.testnet.arc.io/tx/0x7aff77e1b3a3341c747fbd788af925f7660681e8d75fb90ec72b9f58300b2445)). A second spend with the same approval was refused.
+- A spoken "hold" stopped request #13 (new payee). The server heard it 2.5 s after the word ended.
+- Request #14 was edited from 9 to 11 USDC after the approval. Vidi voided the approval, and the spender got 409, nothing spent.
+
+The green text in the demo video is real Vidi output, captured from the simulator during this run. The street is stock footage, used to show what wearing it feels like.
+
+## What is new
+
+- You approve on the glasses you wear. One tap grants one spend.
+- The glasses show the same amount, payee and reason as the Telegram card.
+- The agent cannot approve itself. The Telegram card has no approve button: people in the thread can only hold or ask why.
+- Any edit voids the approval. Hold works until the spend happens.
+
+Tested in the simulator only (Even Hub simulator 0.9.5, SDK 0.0.16). Not tested on G2 hardware or with the Even app in the background. Test data only. The one optional transfer uses test USDC on Arc Testnet; no mainnet, no real money.
+
 ## Check it in 5 minutes (no keys)
 
 You need Node 24 and this repository. No npm install is needed. You need no keys, no `.env` file and no network. The replay starts only a local backend on 127.0.0.1, with a fake Telegram inside the same program and a stand-in spender. It makes no call to Telegram or to Arc.
@@ -22,15 +48,6 @@ The table was run on commit 7ed686e, the parent of the commit that set these cou
 | Read the [Proof](#proof) table below | One row per claim, with the command and the proof files for it. |
 
 Vidi was called GlanceGate during the build; some addresses keep that name.
-
-## What is new
-
-- You approve on the lens you wear. One tap grants one spend.
-- The lens shows the same amount, payee and reason as the Telegram card.
-- The agent cannot approve itself. The Telegram card has no approve button: people in the thread can only hold or ask why.
-- Any edit voids the approval. Hold works until the spend happens.
-
-Tested in the simulator only (Even Hub simulator 0.9.5, SDK 0.0.16). Not tested on G2 hardware or with the Even app in the background. Test data only. The one optional transfer uses test USDC on Arc Testnet; no mainnet, no real money.
 
 ## Folder map
 
@@ -142,5 +159,5 @@ The demo names (Northwind Hosting, Quillstack Design, Parkline Domains) are inve
 ## Prior work and outside material
 
 - Prior work: app/ started as a copy of Even Realities' minimal Even Hub template (the official starter), upgraded to SDK 0.0.16. The video tools come from outside this repo: video-studio, from my earlier NEAR hackathon project, and world-view-proto (take.mjs, render.mjs, server.mjs), which I built on Nov 24, during the contest.
-- All lens footage in the video is new, from this app.
-- Street footage in the video opening: Pexels video 3874684, used under the Pexels License (https://www.pexels.com/license/). The clip is not in this repository.
+- All glasses footage in the video is new, from this app.
+- Street footage in the demo video: "SINGAPORE - Chinatown at Night - 4K 60fps (UHD)" by POPtravel, Wikimedia Commons, CC BY 3.0 (https://creativecommons.org/licenses/by/3.0/). The clip is not in this repository. The green glasses text laid over it is real Vidi output from the simulator.
