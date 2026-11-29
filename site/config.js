@@ -2,6 +2,6 @@
 window.VIDI_CONFIG = {
   VIDEO_URL: "VIDEO_URL",
   REPO_URL: "REPO_URL",
-  TX_HASH: "TX_HASH",
-  TX_URL: "TX_URL"
+  TX_HASH: "0x7aff77e1b3a3341c747fbd788af925f7660681e8d75fb90ec72b9f58300b2445",
+  TX_URL: "https://explorer.testnet.arc.io/tx/0x7aff77e1b3a3341c747fbd788af925f7660681e8d75fb90ec72b9f58300b2445"
 };
