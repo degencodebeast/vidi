@@ -38,7 +38,7 @@ I tested Vidi only in the official Even Hub simulator 0.9.5 with SDK 0.0.16. I d
 
 ## Check it in 5 minutes
 
-You need Node 24 and this repository. You need no `npm install`, no keys and no `.env` file. The hosted demo pairs with one pair of glasses, so you check the flow with these commands and the video. [JUDGE.md](JUDGE.md) has the full path.
+You need Node 24 and this repository. `judge.sh` and `replay.sh` need no `npm install`, no keys and no `.env` file. The test suites need `npm install` here and in `app/` first. The hosted demo pairs with one pair of glasses, so you check the flow with these commands and the video. [JUDGE.md](JUDGE.md) has the full path.
 
 ```bash
 # 43 rule checks, two read-only checks of the hosted server,
@@ -50,7 +50,7 @@ JUDGE_RECEIPT=evidence/take/receipt-12.json bash scripts/judge.sh
 bash scripts/replay.sh
 # Prints one PASS line per check, 43 in all, then: PASS (1 not checked by replay)
 
-# The test suites
+# The test suites, after npm install here and in app/
 node --test 'backend/test/**/*.test.ts'   # tests 798, pass 798, fail 0
 node --test 'app/test/**/*.test.ts'       # tests 154, pass 154, fail 0
 ```
@@ -102,7 +102,7 @@ Telegram has no approve button because your glasses are the only approver.
 
 Each claim, the command that checks it, and the files that show it. `evidence/README.md` says what each file shows. Test data only.
 
-| Claim | How to check | Proof file |
+| Claim | What runs | Proof file |
 | --- | --- | --- |
 | Only the paired glasses can approve | `bash scripts/replay.sh`, rows S4-03 and §9-NOT_PAIRED | `evidence/lens-tap/l1-before-tap.png`, `evidence/lens-tap/l3-after-tap.png` |
 | Only a tap on the glasses creates an approval | `node --test backend/test/grantOrigin.test.ts`, test "no route except the lens approve creates a grant" | `backend/test/grantOrigin.test.ts` |

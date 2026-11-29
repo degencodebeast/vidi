@@ -113,10 +113,10 @@ test('Q6: JUDGE.md gives the one-command replay and the test commands, with what
 test('Q7: the README proof table names the five claims and every proof file exists', () => {
   const table = proofTable()
   for (const claim of [
-    /only the paired lens can approve/i,
-    /any change voids/i,
+    /only the paired glasses can approve/i,
+    /any change cancels/i,
     /hold works until the spend/i,
-    /one spend per grant/i,
+    /each approval spends once/i,
     /refusal count/i,
   ]) {
     assert.match(table, claim)
