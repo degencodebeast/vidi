@@ -4,14 +4,16 @@ Nothing pays until you've seen it.
 
 Vidi sends payment requests from AI agents and teammates in Telegram to your paired Even Realities G2 glasses. One tap approves one payment, saying "hold" stops it, and any edit cancels the approval. The Claude agent has only one tool, `submit_spend_request`, and no approve tool. The Telegram card has no approve button. After pairing, your glasses are the only approver.
 
-Built for Heads Up: Even Realities Hackathon. Tracks: Messaging & News (main, the Telegram bot and group) and AI Assistants & Work (the Claude agent requests).
+Built for Heads Up: Even Realities Hackathon. The main track is Messaging & News, for the Telegram bot and group. The second track is AI Assistants & Work, for the Claude agent requests.
 
-[Watch the demo](https://vimeo.com/1251073740) · [Site](https://vidi-wheat.vercel.app) · [Check it in 5 minutes](#check-it-in-5-minutes) · [How it works](#how-it-works) · [What is real and what is simplified](#what-is-real-and-what-is-simplified) · [Prior work](#prior-work-and-outside-material)
+[![Demo video: the glasses view over a street walk, request #12 on screen. Click to play on Vimeo.](evidence/take/demo-thumb.png)](https://vimeo.com/1251073740)
+
+**[Watch the 2-minute demo](https://vimeo.com/1251073740)** · [Site](https://vidi-wheat.vercel.app) · [Check it in 5 minutes](#check-it-in-5-minutes) · [How it works](#how-it-works) · [What is real and what is simplified](#what-is-real-and-what-is-simplified) · [Prior work](#prior-work-and-outside-material)
 
 <p align="center">
-  <img src="evidence/take/lens-12-card.png" width="32%" alt="Glasses: request 12, 12 USDC to Northwind Hosting, known payee">
-  <img src="evidence/take/lens-12-approved.png" width="32%" alt="Glasses: APPROVED 15:01 after one tap">
-  <img src="evidence/take/lens-14-void.png" width="32%" alt="Glasses: APPROVAL VOID after the amount changed from 9 to 11 USDC">
+  <img src="evidence/take/lens-12-card.png" width="280" alt="Glasses: request 12, 12 USDC to Northwind Hosting, known payee">
+  <img src="evidence/take/lens-12-approved.png" width="280" alt="Glasses: APPROVED 15:01 after one tap">
+  <img src="evidence/take/lens-14-void.png" width="280" alt="Glasses: APPROVAL VOID after the amount changed from 9 to 11 USDC">
 </p>
 
 Glasses frames from the Nov 29 live run, test data. Left: request #12 arrives. Middle: one tap approves it. Right: the requester changed #14 from 9 to 11 USDC after the approval, so Vidi cancelled it.
@@ -24,27 +26,27 @@ Teams now let AI agents ask for money: a hosting bill, a domain renewal, a new d
 
 One live run on 2026-11-29, in the official Even Hub simulator, against the hosted server and a real Telegram group, with test data:
 
-- The Claude agent first asked for 80 test USDC, over the demo limit, and Vidi refused it (`422 REFUSED OVER_CAP`). Then it asked for 12.
+- The Claude agent first asked for 80 test USDC, over the demo limit, and Vidi refused it with `422 REFUSED OVER_CAP`. Then it asked for 12.
 - One tap approved request #12, 12 test USDC to Northwind Hosting. The glasses and the Telegram card showed APPROVED in the same frame, under 0.1 s apart.
-- The payment program sent 12 test USDC on Arc testnet ([tx 0x7aff...2445](https://explorer.testnet.arc.io/tx/0x7aff77e1b3a3341c747fbd788af925f7660681e8d75fb90ec72b9f58300b2445)). Vidi refused a second spend with the same approval.
+- The payment program sent 12 test USDC on Arc testnet, [tx 0x7aff...2445](https://explorer.testnet.arc.io/tx/0x7aff77e1b3a3341c747fbd788af925f7660681e8d75fb90ec72b9f58300b2445). Vidi refused a second spend with the same approval.
 - A spoken "hold" stopped request #13, 15 USDC to Quillstack Design, a payee the team had never paid. The server heard it 2.5 s after the word ended.
 - The requester changed request #14 from 9 to 11 USDC after the approval. Vidi cancelled the approval, and the payment program got "409, nothing spent".
 
 The green text in the demo video is real Vidi output from the simulator in this run. The street behind it is stock footage.
 
-Tested in the official Even Hub simulator only (simulator 0.9.5, SDK 0.0.16). Not tested on G2 hardware or with the Even app in the background. Test data only. Payments use test USDC on Arc testnet; no mainnet, no real money.
+I tested Vidi only in the official Even Hub simulator 0.9.5 with SDK 0.0.16. I did not test it on G2 hardware or with the Even app in the background. Every run uses test data and test USDC on Arc testnet, with no mainnet and no real money.
 
 ## Check it in 5 minutes
 
 You need Node 24 and this repository. You need no `npm install`, no keys and no `.env` file. The hosted demo pairs with one pair of glasses, so you check the flow with these commands and the video. [JUDGE.md](JUDGE.md) has the full path.
 
 ```bash
-# Every rule check, two read-only checks of the hosted server,
+# 43 rule checks, two read-only checks of the hosted server,
 # and a read of the demo video's test payment on Arc testnet
 JUDGE_RECEIPT=evidence/take/receipt-12.json bash scripts/judge.sh
 # Prints: PASS 51, FAIL 0, WAIT 0, not checked 6
 
-# The rule checks only, with no network
+# The 43 rule checks only, with no network
 bash scripts/replay.sh
 # Prints one PASS line per check, 43 in all, then: PASS (1 not checked by replay)
 
@@ -55,7 +57,7 @@ node --test 'app/test/**/*.test.ts'       # tests 154, pass 154, fail 0
 
 `replay.sh` starts the real Vidi backend on 127.0.0.1 with a fake Telegram inside the same program and a stand-in payment program. It makes no call to Telegram or to Arc. `judge.sh` runs the replay, sends two read-only requests to the hosted server, and reads one Arc testnet transaction. It writes nothing and needs no key. A server or network that is down or slow gives WAIT, never FAIL. Last run: 2026-11-29, 4.0 s.
 
-The one "not checked" row in the replay is strict time order across Telegram lines; no test covers it. Vidi was called GlanceGate during the build, so some addresses keep that name.
+The 6 "not checked" rows in `judge.sh` are strict time order across Telegram lines, which no test covers; the recipient address for request #12, because the backend does not record it; and four refusal codes the replay does not trigger, which unit tests cover: `BAD_SIGNATURE` and `DUPLICATE_REQUEST_KEY` (`backend/test/agentHook.test.ts`), `NOTE_NOT_ALLOWED` and `TRANSFER_MISMATCH` (`backend/test/transferNote.test.ts`). Vidi was called GlanceGate during the build, so some addresses keep that name.
 
 ## How it works
 
@@ -64,9 +66,10 @@ flowchart LR
     REQ["AI agent or teammate<br/>Telegram or signed hook<br/>no approve tool"] --> VIDI["Vidi backend<br/>keeps the request and its exact terms"]
     VIDI --> TG["Telegram card<br/>Hold and Ask why only"]
     VIDI --> G2["Paired G2 glasses<br/>the only approver"]
-    G2 -->|"one tap"| VIDI
-    G2 -->|"say hold"| HELD["Held, nothing paid"]
-    REQ -->|"edit amount or payee"| VOID["Approval cancelled"]
+    G2 -->|"one tap or say hold"| VIDI
+    REQ -->|"edit amount or payee"| VIDI
+    VIDI -->|"on hold"| HELD["Held, nothing paid"]
+    VIDI -->|"terms edited"| VOID["Approval cancelled"]
     VIDI -->|"one-use approval"| PAY["Separate payment program<br/>spends once"]
     PAY --> ARC["Arc testnet<br/>test USDC"]
     ARC -->|"read-only check"| VIDI
@@ -75,9 +78,9 @@ flowchart LR
 - A teammate posts `/request` in the Telegram group, or the Claude agent calls `submit_spend_request`, which sends a signed request to the backend. Vidi posts a card in the group and shows the same card on the paired glasses.
 - The Telegram card has two buttons: Hold payment and Ask why?. Only a tap on the paired glasses approves.
 - An approval covers the exact amount, currency, payee and reason. If the requester edits any of them, Vidi cancels the approval and the card waits for a new decision.
-- A separate payment program waits for an approval (in the code, a "grant"), then uses it once (a "consume"). Vidi refuses a second spend, a spend after an edit and a spend after a hold. Each refusal posts one line in the card thread and shows "SPEND BLOCKED." on the glasses for a few seconds.
+- A separate payment program waits for an approval, called a "grant" in the code, then uses it once, called a "consume". Vidi refuses a second spend, a spend after an edit and a spend after a hold. Each refusal posts one line in the card thread and shows "SPEND BLOCKED." on the glasses for a few seconds.
 - With `--arc`, after a successful spend and only then, the payment program sends the approved amount as one test USDC transfer on Arc testnet: `node scripts/spender.ts consume <id> --arc --terms "<terms>"`.
-- The payment program reports the transaction hash to Vidi (`POST /api/requests/:id/transfer-note`, signed with its own secret `GG_SPENDER_SECRET`). Vidi reads the receipt once from Arc testnet (read only, no key, 10 s limit, no retry) and posts one line in the card thread with the explorer link:
+- The payment program reports the transaction hash to Vidi (`POST /api/requests/:id/transfer-note`, signed with its own secret `GG_SPENDER_SECRET`). Vidi reads the receipt once from Arc testnet, read only, with no key, a 10 s limit and no retry. Then it posts one line in the card thread with the explorer link:
   - "Checked on Arc testnet: 12 USDC sent to the payee address." The receipt shows success and exactly one USDC transfer, from `GG_ARC_SPENDER_ADDRESS` to `GG_ARC_PAYEE_ADDRESS`, for exactly the approved amount, in a block after this spend. The token must report 6 decimals.
   - "Transfer does not match this approval." The amount, an address, the token or the receipt status is wrong. `refusals.log` gets one `TRANSFER_MISMATCH` line.
   - "Not checked by Vidi." Vidi cannot tell: a network error, a timeout, no receipt yet, or a missing setting.
@@ -106,13 +109,13 @@ Each claim, the command that checks it, and the files that show it. `evidence/RE
 | Any change cancels the approval | `bash scripts/replay.sh`, rows S5-04 and S5a-03 | `evidence/grant-and-consume/spender-voided.txt`, `evidence/take/lens-14-void.png` |
 | Hold works until the spend happens | `bash scripts/replay.sh`, rows S5a-06 and S4-24 (`409 held_after_approval`) | `scripts/replay.ts` |
 | Each approval spends once | `bash scripts/replay.sh`, rows S5a-01 and S5a-02 | `evidence/grant-and-consume/spender-consume.txt`, `evidence/grant-and-consume/receipts.jsonl` |
-| Request #12 in the video was paid on Arc testnet | `JUDGE_RECEIPT=evidence/take/receipt-12.json bash scripts/judge.sh` | `evidence/take/receipt-12.json` (the request, the terms hash, the approval and the tx hash) |
+| The payment program paid request #12 from the video on Arc testnet | `JUDGE_RECEIPT=evidence/take/receipt-12.json bash scripts/judge.sh` | `evidence/take/receipt-12.json`, which holds the request, the terms hash, the approval and the tx hash |
 | An earlier test payment, from the Nov 28 build run | `bash scripts/judge.sh` with no setting; [tx 0x59b1...8a7b](https://explorer.testnet.arc.io/tx/0x59b17b188ea1169d63b4dc3b527f36e407f3ad58b6babb159be53b6eb6a38a7b) | `evidence/arc/transfer-ledger.jsonl` |
 | The glasses show the same terms as the Telegram card | `node --test app/test/screens.test.ts`, test "lens agent card shows the same amount currency payee and reason as the Telegram card" | `evidence/lens-queue/l1-agent-40-char-payee.png` |
 | Refused spends show on the glasses and in the thread | `node --test backend/test/spendRefusalThread.test.ts app/test/screens.test.ts` | `evidence/spend-blocked/already-used.png` |
 | The refusal count | `node scripts/refusal-count.ts <path to refusals.log>` | `scripts/refusal-count.ts` |
 
-For request #12, the recipient row in `judge.sh` stays "not checked": the backend does not record the payee address. Vidi's own check in the live run compared the transfer with its setting and posted "Checked on Arc testnet: 12 USDC sent to the payee address." in the card thread.
+For request #12, the recipient row in `judge.sh` stays "not checked", because the backend does not record the payee address. Vidi's own check in the live run compared the transfer with its setting and posted "Checked on Arc testnet: 12 USDC sent to the payee address." in the card thread.
 
 ## Folder map
 
@@ -152,13 +155,13 @@ The demo names (Northwind Hosting, Quillstack Design, Parkline Domains) are inve
 
 | Part | Status |
 | --- | --- |
-| Glasses as the only approver | Real. Telegram has no approve route, and the Claude agent has only `submit_spend_request`. Checked by `replay.sh` and the `grantOrigin` test. |
+| Glasses as the only approver | Real. Telegram has no approve route, and the Claude agent has only `submit_spend_request`. `replay.sh` and the `grantOrigin` test check this. |
 | One-use approvals, cancel on edit, hold until spent | Real. A second spend, a spend after an edit and a spend after a hold each get a 409 and spend nothing. |
 | Arc testnet payment and Vidi's check of it | Real, on Arc testnet with test USDC only. No mainnet, no real money. |
 | Voice hold | Real. whisper.cpp runs inside the hosted container; a local run uses Parakeet. No outside speech service gets the audio. Saying "approve" does nothing. |
-| G2 hardware | Not tested. Simulator only (Even Hub simulator 0.9.5, SDK 0.0.16), and not tested with the Even app in the background. |
-| Who owns the payee address | Simplified. The demo pays one test address from a setting (`GG_ARC_PAYEE_ADDRESS`). The payee name in the terms is not mapped to an address. |
-| The wallet obeys Vidi | Simplified. The stand-in payment program asks Vidi first by choice. A wallet that needs Vidi's signature (a two-signature Safe or a provider wallet policy) is future work. |
+| G2 hardware | Not tested. I tested Vidi only in Even Hub simulator 0.9.5 with SDK 0.0.16, and not with the Even app in the background. |
+| Who owns the payee address | Simplified. The demo pays one test address from a setting, `GG_ARC_PAYEE_ADDRESS`. Vidi does not map the payee name in the terms to an address. |
+| The wallet obeys Vidi | Simplified. The stand-in payment program asks Vidi first by choice. A wallet that needs Vidi's signature, such as a two-signature Safe or a provider wallet policy, is future work. |
 
 <details>
 <summary>All known limits</summary>
