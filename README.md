@@ -1,6 +1,6 @@
 # Vidi
 
-A spend gate you clear in one glance.
+Nothing pays until you've seen it.
 
 Vidi turns spend requests from AI agents and teammates in Telegram into a gate on your paired glasses: one tap grants one spend, saying hold stops it, and any edit voids it.
 
