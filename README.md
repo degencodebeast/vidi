@@ -10,13 +10,13 @@ You need Node 24 and this repository. No npm install is needed. You need no keys
 
 The hosted demo has one approver: the glasses of the person who runs it. So a judge checks the flow with the replay and the video, not by pairing. See [JUDGE.md](JUDGE.md).
 
-The table was run on commit fb3eae4, the parent of the commit that set these counts.
+The table was run on commit 1c92014, the parent of the commit that set these counts.
 
 | Do this | You see |
 | --- | --- |
 | `bash scripts/replay.sh` | One `PASS <row> ...` line per check, 43 in all. The last two lines are: `NOT CHECKED HERE: strict time order across a Telegram line (no test covers this; see README Known limits)` and `PASS (1 not checked by replay)`. The exit code is 0. |
 | `node --test 'backend/test/**/*.test.ts'` | `ℹ tests 797`, `ℹ pass 797`, `ℹ fail 0` |
-| `node --test 'app/test/**/*.test.ts'` | `ℹ tests 148`, `ℹ pass 148`, `ℹ fail 0` |
+| `node --test 'app/test/**/*.test.ts'` | `ℹ tests 154`, `ℹ pass 154`, `ℹ fail 0` |
 | Open the [Arc Testnet transaction](https://explorer.testnet.arc.io/tx/0x59b17b188ea1169d63b4dc3b527f36e407f3ad58b6babb159be53b6eb6a38a7b) (test USDC, sent 2026-11-28) | One test transfer after one approval. The send and the paid state are in `evidence/arc/transfer-ledger.jsonl`. No mainnet, no real money. |
 | Read the [Proof](#proof) table below | One row per claim, with the command and the proof files for it. |
 
@@ -52,6 +52,7 @@ Tested in the simulator only (Even Hub simulator 0.9.5, SDK 0.0.16). Not tested 
   - "Transfer does not match this approval." The amount, an address, the token or the receipt status is wrong. `refusals.log` gets one `TRANSFER_MISMATCH` line (source `note`).
   - "Not checked by Vidi." The backend cannot tell: an RPC error, a timeout, no receipt or block yet, or a missing setting.
 - The check covers the amount, the token, the sender address, the payee address and that the transfer came after this spend (the block time against the consume time). A transfer in an older block gives "Transfer does not match this approval." It does not cover who owns the payee address: that address is one setting, not the payee name in the terms. A check never changes a grant, a consume or a status code.
+- Every decision works without voice: tap approves, and the long-press menu has "Hold payment" and "Ask why?". Voice is a second way to hold, not the only one.
 
 ## Telegram, in one place
 
@@ -94,6 +95,16 @@ Each claim, what runs, and the files that show it. `JUDGE.md` has the full path 
 ## Demo data
 
 The demo names (Northwind Hosting, Quillstack Design, Parkline Domains) are invented, and the amounts are small because real testnet USDC moves. The demo cap is set by `AOH_CAP_USDC` (50 in the video). It can only lower the 10,000 USDC cap, never raise it. Seed the history with `node scripts/seed-known-payee.ts <db> <chat> --payee "Northwind Hosting" --amount 24`.
+
+## Microphone and privacy
+
+- The glasses open the mic only while a payment card shows (screens L1, L5, L7). On every other screen the mic is closed (`app/src/voice.ts`, `micWanted`).
+- Sound above a level starts one 2-second clip. The lens sends the clip to the Vidi backend (`POST /api/voice`).
+- Speech to text runs inside the same container: whisper.cpp with the base.en model on 127.0.0.1 (`backend/src/whisper.ts`, `deploy/start.sh`). No outside speech service gets the audio.
+- Vidi's code writes no audio to disk. The log keeps only the length of the heard text, the action and the delay (`voice.heard`), not the words.
+- Only the exact phrase "hold" or "hold payment" acts (`backend/src/speech.ts`, `matchCommand`). "approve" said aloud never approves: approve is a tap only.
+- The glasses never show other words they heard. They show "Heard something. Say hold or tap."
+- The wearer can turn the mic off from the long-press menu ("Mic on/off"). With the mic off, the card says so, and "Hold payment" in the same menu still holds. The mic is on again when the app starts.
 
 ## Known limits
 
