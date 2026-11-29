@@ -43,7 +43,7 @@ node --test 'backend/test/**/*.test.ts'
 node --test 'app/test/**/*.test.ts'
 ```
 
-Each prints one line per test, then a summary. A good run shows `ℹ fail 0`. The backend run shows 748 tests. The app run shows 145 tests.
+Each prints one line per test, then a summary. A good run shows `ℹ fail 0`. The backend run shows 762 tests. The app run shows 145 tests.
 
 Type checks (run `npm install` here and in `app/` first; no output means no errors):
 
