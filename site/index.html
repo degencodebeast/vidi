@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vidi</title>
+<meta name="description" content="Vidi turns spend requests from AI agents and teammates in Telegram into a gate on your paired glasses.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@500;700;800&family=Geist+Mono:wght@500;600&display=swap" rel="stylesheet">
+<style>
+:root{
+  --ground:#0c110e; --panel:#151c18; --paper:#eef4ef; --muted:#9aa89f;
+  --rule:#2a3630; --lens:#5cff9d; --hold:#ffb020; --refuse:#ff5a4d;
+  --sans:"Figtree",system-ui,sans-serif; --mono:"Geist Mono",ui-monospace,Menlo,monospace;
+}
+*{box-sizing:border-box}
+html{background:var(--ground)}
+body{margin:0;background:var(--ground);color:var(--paper);font:500 1.0625rem/1.6 var(--sans);-webkit-font-smoothing:antialiased}
+.wrap{max-width:68rem;margin:0 auto;padding:0 1rem}
+a{color:var(--lens)}
+a:focus-visible{outline:2px solid var(--lens);outline-offset:3px}
+
+header{padding:4.5rem 0 3rem;border-bottom:1px solid var(--rule)}
+h1{margin:0;font-weight:800;font-size:clamp(5rem,22vw,11rem);line-height:.85;letter-spacing:-.05em}
+.tag{margin:1.5rem 0 0;font-weight:700;font-size:clamp(1.5rem,4.5vw,2.5rem);line-height:1.15;letter-spacing:-.02em}
+.lead{margin:1.5rem 0 0;max-width:40rem;color:var(--muted);font-size:1.1875rem}
+
+section{padding:3rem 0;border-bottom:1px solid var(--rule)}
+h2{margin:0 0 1.25rem;font:600 .8125rem/1 var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--lens)}
+
+.video{aspect-ratio:16/9;display:grid;place-items:center;background:var(--panel);border:1px solid var(--rule);border-radius:6px;color:var(--muted);font:600 1rem var(--mono)}
+
+ol{list-style:none;margin:0;padding:0;display:grid;gap:0}
+ol li{display:grid;grid-template-columns:2.5rem 1fr;gap:.5rem;padding:1rem 0;border-top:1px solid var(--rule);font-weight:700;font-size:1.25rem;line-height:1.35}
+ol li:last-child{border-bottom:1px solid var(--rule)}
+ol li::before{counter-increment:s;content:counter(s);font:600 1rem/1.7 var(--mono);color:var(--lens)}
+ol{counter-reset:s}
+ol li:nth-child(3)::before{color:var(--hold)}
+
+.frames{display:grid;gap:2rem 1.5rem;grid-template-columns:1fr;margin:0;padding:0;list-style:none}
+figure{margin:0}
+figure img{display:block;width:100%;height:auto;background:#000;border:1px solid var(--rule);border-radius:4px}
+figcaption{display:flex;gap:.75rem;align-items:baseline;flex-wrap:wrap;margin-top:.75rem;color:var(--paper)}
+.label{font:600 .75rem/1 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--hold);border:1px solid var(--hold);border-radius:3px;padding:.3rem .45rem;white-space:nowrap}
+
+pre{margin:0 0 1rem;padding:1rem 1.25rem;background:var(--panel);border:1px solid var(--rule);border-left:3px solid var(--lens);border-radius:4px;font:600 1.0625rem var(--mono);color:var(--lens);overflow-x:auto}
+.note{margin:0;max-width:40rem;color:var(--muted)}
+
+.links{display:flex;gap:1.5rem;flex-wrap:wrap;font-weight:700}
+footer{padding:2rem 0 3rem;color:var(--muted);font:500 .9375rem/1.5 var(--mono)}
+
+@media (min-width:48rem){
+  .wrap{padding:0 2rem}
+  header{padding:6rem 0 4rem}
+  section{padding:4rem 0}
+  .frames{grid-template-columns:1fr 1fr}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <h1>Vidi</h1>
+  <p class="tag">Nothing pays until you've seen it.</p>
+  <p class="lead">Vidi turns spend requests from AI agents and teammates in Telegram into a gate on your paired glasses: one tap grants one spend, saying hold stops it, and any edit voids it.</p>
+</header>
+
+<section aria-labelledby="v">
+  <h2 id="v">Video</h2>
+  <!-- VIDEO -->
+  <div class="video">Video: coming soon</div>
+</section>
+
+<section aria-labelledby="how">
+  <h2 id="how">How it works</h2>
+  <ol>
+    <li>An AI agent or a teammate asks for money in Telegram.</li>
+    <li>The request shows on your glasses. One tap approves one payment.</li>
+    <li>Say "hold" to stop it. Any change to the amount or payee cancels the approval.</li>
+  </ol>
+</section>
+
+<section aria-labelledby="fr">
+  <h2 id="fr">On the glasses</h2>
+  <ul class="frames">
+    <li><figure>
+      <img src="img/request.png" width="1152" height="576" alt="Glasses display, green text on black: KNOWN PAYEE, last 24 USDC. 24% of cap. Request 12: 12 USDC to Northwind Hosting, December server renewal, from claude-agent." loading="lazy">
+      <figcaption><span class="label">Test data</span><span>A request for 12 USDC arrives on the display.</span></figcaption>
+    </figure></li>
+    <li><figure>
+      <img src="img/approved.png" width="1152" height="576" alt="Glasses display, green text on black: APPROVED 15:01. 12 USDC to Northwind Hosting. Posted in the thread. 0 pending." loading="lazy">
+      <figcaption><span class="label">Test data</span><span>One tap approves one payment.</span></figcaption>
+    </figure></li>
+    <li><figure>
+      <img src="img/blocked.png" width="1152" height="576" alt="Glasses display, green text on black: SPEND BLOCKED. Request 12 approval was already used." loading="lazy">
+      <figcaption><span class="label">Test data</span><span>A second spend on the same approval is blocked.</span></figcaption>
+    </figure></li>
+    <li><figure>
+      <img src="img/held.png" width="1152" height="576" alt="Glasses display, green text on black: HELD 15:06. 15 USDC to Quillstack Design. Heard: hold." loading="lazy">
+      <figcaption><span class="label">Test data</span><span>After the spoken word "hold", the payment is held.</span></figcaption>
+    </figure></li>
+    <li><figure>
+      <img src="img/void.png" width="1152" height="576" alt="Glasses display, green text on black: APPROVAL VOID. 9 to 11 USDC. Parkline Domains. Old approval is void. Decide again." loading="lazy">
+      <figcaption><span class="label">Test data</span><span>The amount changed from 9 to 11 USDC, so the old approval is void.</span></figcaption>
+    </figure></li>
+  </ul>
+</section>
+
+<section aria-labelledby="chk">
+  <h2 id="chk">Check it yourself</h2>
+  <pre><code>bash scripts/replay.sh</code></pre>
+  <p class="note">You need no keys, no <code>.env</code> file and no network.</p>
+</section>
+
+<section aria-labelledby="ln">
+  <h2 id="ln">Links</h2>
+  <div class="links">
+    <!-- REPO -->
+    <a href="#repo">Repository</a>
+  </div>
+</section>
+
+<footer>Test data. Arc testnet. Tested in the simulator. Built for the Even Realities hackathon.</footer>
+
+</div>
+</body>
+</html>
