@@ -4,6 +4,14 @@ Vidi turns spend requests from AI agents and teammates in Telegram into a gate o
 
 Tested in the simulator only. Not tested on G2 hardware.
 
+## 0. One command
+
+```
+bash scripts/judge.sh
+```
+
+It runs the replay (no network), then reads the hosted server with GET only (`/api/health` answers 200, a private route answers 503), then reads one Arc Testnet transfer by JSON-RPC. The transfer it checks is the 2026-11-28 evidence transfer (request 14, 12 USDC, `evidence/arc/transfer-ledger.jsonl`). Set `JUDGE_RECEIPT` to check another receipt, and `JUDGE_PAYEE` to also check the recipient address. It ends with `PASS n, FAIL n, WAIT n, not checked n`. It exits 1 on any FAIL. WAIT means the server, DNS or RPC did not answer, or answered 429; WAIT is not a FAIL. The replay part needs no network; the live part needs it. It names the four refusal codes the replay does not check.
+
 ## 1. Run the replay
 
 ```

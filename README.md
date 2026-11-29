@@ -58,6 +58,7 @@ Each claim, what runs, and the files that show it. `JUDGE.md` has the full path 
 | Any change voids the approval | `bash scripts/replay.sh`, rows S5-04 and S5a-03 | `evidence/grant-and-consume/spender-voided.txt`, `evidence/grant-and-consume/lens-voided.png` |
 | Hold works until the spend happens | `bash scripts/replay.sh`, rows S5a-06 and S4-24 (`409 held_after_approval`) | `scripts/replay.ts` (no screen file) |
 | One spend per grant | `bash scripts/replay.sh`, rows S5a-01 and S5a-02 | `evidence/grant-and-consume/spender-consume.txt`, `evidence/grant-and-consume/receipts.jsonl` |
+| The replay and the real payment, in one command | `bash scripts/judge.sh`: the replay, two read-only checks of the hosted server, and a read of one Arc Testnet transfer. It sends no write to the hosted server and needs no key. It checks the 2026-11-28 evidence transfer (request 14, 12 USDC), not a later one. A server or RPC that is down or slow gives WAIT, never FAIL. | `evidence/arc/transfer-ledger.jsonl` |
 | The refusal count | `node scripts/refusal-count.ts <path to refusals.log>` | `scripts/refusal-count.ts` (no stored count) |
 | The lens shows the same terms as the card | `node --test app/test/screens.test.ts`, test "lens agent card shows the same amount currency payee and reason as the Telegram card" | `evidence/lens-queue/l1-agent-40-char-payee.png` |
 | Only a lens approve creates a grant | `node --test backend/test/grantOrigin.test.ts`, test "no route except the lens approve creates a grant" | `backend/test/grantOrigin.test.ts` |
