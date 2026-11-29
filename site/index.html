@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vidi</title>
+<meta name="description" content="AI agents and teammates ask for money in Telegram. The request appears on your Even Realities G2. One tap approves one spend.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Marcellus&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{
+  --vidi-ground:#0A0B09; --vidi-text:#ECE8DC; --vidi-muted:#8C8A80; --vidi-lens:#36E03A;
+  --vidi-stop:#E2592E; --vidi-stop-on-paper:#A9381A; --vidi-ink-muted:#55534B; --vidi-line:#2C2E29;
+  --vidi-font-display:"Marcellus",serif; --vidi-font-mono:"IBM Plex Mono",monospace;
+  --vidi-track-mark:0.18em; --vidi-track-label:0.14em;
+}
+*{box-sizing:border-box;border-radius:0}
+html{scroll-behavior:smooth}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+body{margin:0;background:var(--vidi-ground);color:var(--vidi-text);-webkit-font-smoothing:antialiased;text-align:left}
+a{color:var(--vidi-text);text-decoration:underline;text-underline-offset:3px;text-decoration-thickness:1px}
+a:hover{color:var(--vidi-lens)}
+a:focus-visible{outline:1px solid var(--vidi-lens);outline-offset:2px}
+h1,h2,p{margin:0}
+.page{max-width:1280px;margin:0 auto;padding:0 clamp(16px,5vw,64px) 40px;font-family:var(--vidi-font-mono);font-size:clamp(15px,1.25vw,16px);line-height:1.5}
+.label{font-size:clamp(11px,1vw,12px);letter-spacing:var(--vidi-track-label);text-transform:uppercase;color:var(--vidi-muted)}
+.display{font-family:var(--vidi-font-display);font-weight:400;color:var(--vidi-text)}
+.h2{font-size:clamp(24px,2.5vw,32px);line-height:1.2}
+header{box-sizing:content-box;display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;min-height:72px;border-bottom:1px solid var(--vidi-line)}
+.mark{font-family:var(--vidi-font-display);font-size:clamp(22px,2.2vw,28px);line-height:1;letter-spacing:var(--vidi-track-mark)}
+.top{display:flex;flex-wrap:wrap;gap:clamp(32px,4vw,40px) 24px;padding-top:clamp(40px,5vw,64px)}
+.top-text{flex:5 1 360px;min-width:0;display:flex;flex-direction:column;justify-content:space-between;gap:24px}
+h1{font-size:clamp(40px,5.6vw,72px);line-height:1.05;text-wrap:pretty}
+.top-text p{color:var(--vidi-muted);max-width:420px;text-wrap:pretty}
+.video{flex:7 1 480px;min-width:0;border:1px solid var(--vidi-line);background:#000}
+.stage{aspect-ratio:16/9;display:flex;align-items:center;justify-content:center;padding:16px}
+.stage img{display:block;width:min(576px,100%);height:auto;aspect-ratio:2/1;image-rendering:pixelated;border:1px solid var(--vidi-line)}
+.play{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;padding:12px 16px;border-top:1px solid var(--vidi-line);background:var(--vidi-ground);font-size:clamp(11px,1vw,12px);letter-spacing:var(--vidi-track-label);text-transform:uppercase;text-decoration:none}
+.play span+span{color:var(--vidi-muted)}
+nav{display:flex;flex-wrap:wrap;gap:8px 32px;margin-top:clamp(32px,4vw,40px);padding:14px 0;border-top:1px solid var(--vidi-text);border-bottom:1px solid var(--vidi-line)}
+.steps{margin-top:clamp(64px,7vw,96px);border-top:1px solid var(--vidi-text)}
+.step{display:grid;grid-template-columns:clamp(48px,6vw,80px) minmax(0,1fr);gap:16px;padding:20px 0;border-bottom:1px solid var(--vidi-line);align-items:baseline}
+.num{font-family:var(--vidi-font-display);font-size:clamp(20px,2vw,24px);color:var(--vidi-muted)}
+.step .display{font-size:clamp(24px,2.5vw,32px);line-height:1.2;text-wrap:pretty}
+#check-it-in-5-minutes{margin-top:clamp(64px,7vw,96px);display:grid;grid-template-columns:minmax(0,1fr);gap:24px}
+.cmd-wrap{max-width:640px;display:flex;flex-direction:column;gap:12px}
+.cmd{border:1px solid var(--vidi-line);padding:16px;font-size:clamp(14px,1.25vw,16px);line-height:1.35;overflow-x:auto}
+.cmd div{white-space:pre}
+.cmd .dim{color:var(--vidi-muted)}
+.cmd .rule{border-top:1px dashed var(--vidi-line);margin:12px 0}
+.cmd .pass{color:var(--vidi-lens)}
+.cmd-wrap p{color:var(--vidi-muted);text-wrap:pretty}
+#proof{margin-top:clamp(64px,7vw,96px);display:flex;flex-direction:column;gap:24px}
+.receipt-wrap{width:100%;max-width:440px}
+.receipt{background:var(--vidi-text);color:var(--vidi-ground);padding:clamp(20px,2.2vw,28px) clamp(20px,2.2vw,28px) 36px;font-size:15px;line-height:1.35}
+.receipt .row{display:flex;justify-content:space-between;font-size:12px;letter-spacing:var(--vidi-track-label);text-transform:uppercase}
+.receipt .dash{border-top:1px dashed var(--vidi-ground);margin:12px 0}
+.receipt .amt{font-size:clamp(20px,2vw,24px);font-weight:500;line-height:1.2}
+.receipt .lines{display:flex;flex-direction:column;gap:4px}
+.receipt .stop{color:var(--vidi-stop-on-paper)}
+.receipt .solid{border-top:1px solid var(--vidi-ground);margin:24px 0 8px}
+.receipt .tx{display:grid;grid-template-columns:auto minmax(0,1fr);gap:12px;align-items:baseline}
+.receipt .tx span{font-size:12px;letter-spacing:var(--vidi-track-label);text-transform:uppercase;color:var(--vidi-ink-muted)}
+.receipt .tx a{color:var(--vidi-ground);overflow-wrap:anywhere}
+.receipt .small{font-size:12px;color:var(--vidi-ink-muted);margin-top:4px}
+.teeth{display:flex;overflow:hidden;height:10px;margin-top:-10px;position:relative}
+.teeth i{flex:0 0 20px;height:20px;background:var(--vidi-ground);transform:translateY(5px) rotate(45deg) scale(0.71)}
+footer{font-size:12px;margin-top:clamp(64px,7vw,96px);display:flex;justify-content:space-between;gap:8px 24px;flex-wrap:wrap;padding-top:16px;border-top:1px solid var(--vidi-text)}
+</style>
+</head>
+<body>
+<div class="page">
+
+<header>
+  <div class="mark">VIDI</div>
+  <div class="label">Arc testnet.</div>
+</header>
+
+<section class="top">
+  <div class="top-text">
+    <h1 class="display">Nothing pays until you've seen it.</h1>
+    <p>AI agents and teammates ask for money in Telegram. The request appears on your Even Realities G2. One tap approves one spend.</p>
+  </div>
+  <div class="video">
+    <div class="stage">
+      <img src="img/lens-card-12.png" width="1152" height="576" alt="G2 lens frame: request #12, 12 USDC to Northwind Hosting">
+    </div>
+    <a class="play" href="VIDEO_URL" data-href="VIDEO_URL"><span>▶&#xFE0E; Play demo</span><span>Glasses capture, request #12</span></a>
+  </div>
+</section>
+
+<nav>
+  <a href="VIDEO_URL" data-href="VIDEO_URL">Watch the demo</a>
+  <a href="REPO_URL" data-href="REPO_URL">Code</a>
+  <a href="REPO_URL#check-it-in-5-minutes" data-href="REPO_URL" data-suffix="#check-it-in-5-minutes">Check it in 5 minutes</a>
+  <a href="#proof">Proof</a>
+</nav>
+
+<section class="steps">
+  <div class="step"><div class="num">I</div><div class="display">The agent asks in Telegram.</div></div>
+  <div class="step"><div class="num">II</div><div class="display">You see the exact terms on your glasses.</div></div>
+  <div class="step"><div class="num">III</div><div class="display">Tap to approve. Say 'hold' to stop.</div></div>
+</section>
+
+<section id="check-it-in-5-minutes">
+  <h2 class="display h2">Check it yourself. No keys.</h2>
+  <div class="cmd-wrap">
+    <div class="cmd">
+      <div><span class="dim">$ </span>JUDGE_RECEIPT=evidence/take/receipt-12.json bash scripts/judge.sh</div>
+      <div class="rule"></div>
+      <div class="pass">PASS 51, FAIL 0, WAIT 0, not checked 6</div>
+    </div>
+    <p>It runs the rule checks and reads the test payment on Arc testnet. Read only.</p>
+  </div>
+</section>
+
+<section id="proof">
+  <h2 class="display h2">Proof</h2>
+  <div class="receipt-wrap">
+    <div class="receipt">
+      <div class="row"><span>Request</span><span>#12</span></div>
+      <div class="dash"></div>
+      <div class="amt">12 USDC to Northwind Hosting</div>
+      <div class="dash"></div>
+      <div class="lines">
+        <span>Approved on the glasses</span>
+        <span>Paid once. <span class="stop">Vidi refused a second spend.</span></span>
+      </div>
+      <div class="solid"></div>
+      <div class="tx"><span>TX</span><a href="TX_URL" data-href="TX_URL" data-text="TX_HASH">TX_HASH</a></div>
+      <div class="small">Arc testnet explorer</div>
+    </div>
+    <div class="teeth" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+  </div>
+</section>
+
+<footer class="label">
+  <span>Test data. Arc testnet.</span>
+  <span>Built for the Even Realities G2 hackathon.</span>
+</footer>
+
+</div>
+<script src="config.js"></script>
+<script>
+(function(){var c=window.VIDI_CONFIG;if(!c)return;
+document.querySelectorAll("[data-href]").forEach(function(a){var v=c[a.dataset.href];if(v)a.href=v+(a.dataset.suffix||"")});
+document.querySelectorAll("[data-text]").forEach(function(a){var v=c[a.dataset.text];if(v)a.textContent=v});})();
+</script>
+</body>
+</html>
