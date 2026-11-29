@@ -143,7 +143,8 @@ test('F12: evidence files are named in evidence/README.md, and JSON files carry 
   const readme = read('evidence/README.md')
   for (const file of files) {
     assert.ok(readme.includes(`\`${file.slice('evidence/'.length)}\``), `${file} has no row in evidence/README.md`)
-    if (file.endsWith('.json')) assert.match(file, /^evidence\/(grant|consume)-\d{3}-[a-z_]+\.json$/, file)
+    // A saved route answer is named by route; a judge receipt (`JUDGE_RECEIPT`) is the one other JSON kind.
+    if (file.endsWith('.json')) assert.match(file, /^evidence\/((grant|consume)-\d{3}-[a-z_]+|take\/receipt-\d+)\.json$/, file)
   }
   for (const named of readme.matchAll(/\|\s*`([^`\s]+\.[a-z]+)`\s*\|/g)) {
     assert.ok(existsSync(join(ROOT, 'evidence', named[1] as string)), `evidence/README.md names a missing file ${named[1]}`)
