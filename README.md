@@ -106,6 +106,7 @@ The demo names (Northwind Hosting, Quillstack Design, Parkline Domains) are inve
 - A Telegram message to the approver when a second device tries to pair. Today the alert shows on the lens only.
 - A key on the lens that cannot be copied out (WebCrypto `crypto.subtle`), if the Even WebView supports it. Not tested.
 - A Telegram Mini App for requesters: a request form, history and receipts.
+- Make Vidi a second signer on the team wallet. Today the stand-in wallet asks Vidi first by choice. With a Safe that needs two signatures, or a wallet policy at a provider such as Privy or Turnkey, the wallet could not pay without the approval from the glasses.
 - Voice approve and a short cancel window after an approve are planned. They are not in this build: an approve on the lens commits at once.
 
 ## Prior work and outside material
