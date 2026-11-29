@@ -48,6 +48,15 @@ async function get(url: string, timeoutMs: number): Promise<Fetched> {
   }
 }
 
+function isJson(text: string): boolean {
+  try {
+    JSON.parse(text)
+    return true
+  } catch {
+    return false
+  }
+}
+
 export async function checkHealth(host: string, timeoutMs = TIMEOUT_DEFAULT_MS): Promise<Row> {
   const name = 'hosted /api/health answers 200'
   const answer = await get(`${host}/api/health`, timeoutMs)
@@ -62,7 +71,9 @@ export async function checkClosedRoute(host: string, timeoutMs = TIMEOUT_DEFAULT
   const answer = await get(`${host}${CLOSED_ROUTE}`, timeoutMs)
   if (answer.kind === 'wait') return row('WAIT', name, answer.why)
   if (answer.status === 503) return row('PASS', name, 'GET answered 503 from the proxy')
-  if (answer.status === 404) return row('PASS', name, 'GET answered 404 from the proxy (blocked)')
+  if (answer.status === 404 && !isJson(answer.text)) return row('PASS', name, 'GET answered 404 with a body that is not JSON (the proxy, blocked)')
+  if (answer.status === 404) return row('FAIL', name, 'GET answered 404 with a JSON body: the backend answered, so the proxy passed the path')
+  if (answer.status >= 500) return row('WAIT', name, `GET answered ${answer.status}`)
   return row('FAIL', name, `GET answered ${answer.status}; a closed route must answer 503`)
 }
 
@@ -106,7 +117,7 @@ function readReceipt(path: string): TakeReceipt {
   return parsed as TakeReceipt
 }
 
-type Rpc = { kind: 'ok'; result: unknown } | { kind: 'wait'; why: string }
+type Rpc = { kind: 'ok'; result: unknown } | { kind: 'wait'; why: string } | { kind: 'null'; url: string }
 
 async function rpcOnce(url: string, method: string, params: unknown[], timeoutMs: number): Promise<Rpc> {
   try {
@@ -121,31 +132,65 @@ async function rpcOnce(url: string, method: string, params: unknown[], timeoutMs
     const body = (await res.json()) as unknown
     if (!isObject(body)) return { kind: 'wait', why: 'the RPC answer was not JSON-RPC' }
     if (body.error !== undefined) return { kind: 'wait', why: 'the RPC answered an error' }
-    if (body.result === null || body.result === undefined) return { kind: 'wait', why: `the RPC has no result for ${method} yet` }
+    if (body.result === null) return { kind: 'null', url }
+    if (body.result === undefined) return { kind: 'wait', why: 'the RPC answer has no result' }
     return { kind: 'ok', result: body.result }
   } catch {
     return { kind: 'wait', why: 'the RPC did not answer (network, DNS or timeout)' }
   }
 }
 
-/** Try each RPC URL in order; the first good answer wins. */
+/** Try each RPC URL in order; the first good answer wins. A null answer is kept if no URL does better. */
 async function rpc(urls: string[], method: string, params: unknown[], timeoutMs: number): Promise<Rpc> {
   let last: Rpc = { kind: 'wait', why: 'no RPC URL' }
   for (const url of urls) {
-    last = await rpcOnce(url, method, params, timeoutMs)
-    if (last.kind === 'ok') return last
+    const answer = await rpcOnce(url, method, params, timeoutMs)
+    if (answer.kind === 'ok') return answer
+    if (last.kind !== 'null') last = answer
   }
   return last
 }
 
+/** Why a read gave no usable value: WAIT text for a null answer or a failure. */
+const noResult = (answer: Rpc): string => (answer.kind === 'wait' ? answer.why : 'the RPC has no result yet')
+
+const HEX_WORD = /^0x[0-9a-fA-F]{64}$/
+const ADDRESS = /^0x[0-9a-fA-F]{40}$/
+const TX_HASH = /^0x[0-9a-fA-F]{64}$/
+// The address topics are 32-byte words: 12 zero bytes (24 hex digits), then the 20-byte address.
+const ADDRESS_TOPIC = /^0x0{24}[0-9a-fA-F]{40}$/
+const MALFORMED = 'malformed answer from the RPC'
+
 const lower = (value: unknown): string => String(value).toLowerCase()
 const addressOfTopic = (topic: unknown): string => `0x${String(topic).slice(-40)}`.toLowerCase()
 
+export type JudgeSettings = { payee?: string; amountMinor?: number }
+
+/** Check the JUDGE_* settings the payment check reads. A bad value is a FAIL row, never a throw. */
+export function settingsFromEnv(env: Record<string, string | undefined>): { ok: true; settings: JudgeSettings } | { ok: false; row: Row } {
+  const bad = (name: string): { ok: false; row: Row } => ({ ok: false, row: row('FAIL', 'the settings are valid', `bad setting ${name}`) })
+  const settings: JudgeSettings = {}
+  if (env.JUDGE_PAYEE !== undefined) {
+    if (!ADDRESS.test(env.JUDGE_PAYEE)) return bad('JUDGE_PAYEE')
+    settings.payee = env.JUDGE_PAYEE
+  }
+  if (env.JUDGE_AMOUNT_MINOR !== undefined) {
+    if (!/^[0-9]{1,15}$/.test(env.JUDGE_AMOUNT_MINOR)) return bad('JUDGE_AMOUNT_MINOR')
+    settings.amountMinor = Number(env.JUDGE_AMOUNT_MINOR)
+  }
+  return { ok: true, settings }
+}
+
+// A local copy of the checks in backend/src/arcCheck.ts (judgeReceipt); the backend's version is the one to reuse later.
 export async function checkPayment(options: PaymentOptions): Promise<Row[]> {
   const timeoutMs = options.timeoutMs ?? TIMEOUT_DEFAULT_MS
   const token = lower(options.token ?? ARC_USDC_DEFAULT)
-  const wantMinor = BigInt(options.amountMinor ?? AMOUNT_DEFAULT_MINOR)
   const rows: Row[] = []
+
+  if (options.payee !== undefined && !ADDRESS.test(options.payee)) return [row('FAIL', 'the settings are valid', 'bad setting JUDGE_PAYEE')]
+  if (options.amountMinor !== undefined && !(Number.isSafeInteger(options.amountMinor) && options.amountMinor >= 0)) {
+    return [row('FAIL', 'the settings are valid', 'bad setting JUDGE_AMOUNT_MINOR')]
+  }
 
   let receipt: TakeReceipt
   try {
@@ -153,27 +198,39 @@ export async function checkPayment(options: PaymentOptions): Promise<Row[]> {
   } catch (error) {
     return [row('FAIL', 'the receipt file is readable', error instanceof Error ? error.message : 'unreadable')]
   }
+  if (!TX_HASH.test(receipt.tx_hash)) return [row('FAIL', 'the receipt holds a tx hash', 'the tx_hash is not 0x and 64 hex digits')]
+  if (receipt.amount_minor !== undefined && !(typeof receipt.amount_minor === 'number' && Number.isSafeInteger(receipt.amount_minor) && receipt.amount_minor >= 0)) {
+    return [row('FAIL', 'the receipt holds a valid amount', 'amount_minor in the receipt is not a whole number')]
+  }
+  const wantAmount = BigInt(options.amountMinor ?? (typeof receipt.amount_minor === 'number' ? receipt.amount_minor : AMOUNT_DEFAULT_MINOR))
   const found = (['request_id', 'decision', 'terms_hash', 'grant_id', 'nonce'] as const)
     .filter((key) => receipt[key] !== undefined)
     .map((key) => `${key}=${String(receipt[key])}`)
   rows.push(row('PASS', 'the receipt holds a tx hash', [...found, `tx_hash=${receipt.tx_hash}`].join(' ')))
   const wantHash = lower(receipt.tx_hash)
   const wantPayee = options.payee ?? (typeof receipt.payee === 'string' ? receipt.payee : undefined)
-  const wantAmount = typeof receipt.amount_minor === 'number' && options.amountMinor === undefined ? BigInt(receipt.amount_minor) : wantMinor
+  if (wantPayee !== undefined && !ADDRESS.test(wantPayee)) return [...rows, row('FAIL', 'the receipt holds a valid payee', 'payee in the receipt is not an address')]
 
-  const waiting = (why: string): Row[] => [...rows, row('WAIT', 'the Arc Testnet read', why)]
+  const stop = (state: 'WAIT' | 'FAIL', detail: string): Row[] => [...rows, row(state, 'the Arc Testnet read', detail)]
 
   const chainId = await rpc(options.rpcUrls, 'eth_chainId', [], timeoutMs)
-  if (chainId.kind === 'wait') return waiting(chainId.why)
+  if (chainId.kind !== 'ok') return stop('WAIT', noResult(chainId))
+  if (typeof chainId.result !== 'string' || !/^0x[0-9a-fA-F]{1,16}$/.test(chainId.result)) return stop('WAIT', MALFORMED)
   const chainOk = Number(chainId.result) === ARC_CHAIN_ID
   rows.push(row(chainOk ? 'PASS' : 'FAIL', 'the RPC is Arc Testnet', `chain id ${Number(chainId.result)}, expected ${ARC_CHAIN_ID}`))
 
   const tx = await rpc(options.rpcUrls, 'eth_getTransactionByHash', [receipt.tx_hash], timeoutMs)
-  if (tx.kind === 'wait') return waiting(tx.why)
+  if (tx.kind === 'null') {
+    // The RPC answers and has no such transaction. If it also reports a block number, it is live: the hash is not on chain.
+    const block = await rpcOnce(tx.url, 'eth_blockNumber', [], timeoutMs)
+    return block.kind === 'ok' ? stop('FAIL', `the transaction ${receipt.tx_hash} is not on chain`) : stop('WAIT', 'the RPC has no such transaction and gave no block number')
+  }
+  if (tx.kind === 'wait') return stop('WAIT', tx.why)
   const txBody = isObject(tx.result) ? tx.result : {}
   const txReceipt = await rpc(options.rpcUrls, 'eth_getTransactionReceipt', [receipt.tx_hash], timeoutMs)
-  if (txReceipt.kind === 'wait') return waiting(txReceipt.why)
-  const body = isObject(txReceipt.result) ? txReceipt.result : {}
+  if (txReceipt.kind !== 'ok') return stop('WAIT', noResult(txReceipt))
+  if (!isObject(txReceipt.result)) return stop('WAIT', MALFORMED)
+  const body = txReceipt.result
 
   const hashesMatch = lower(body.transactionHash) === wantHash && lower(txBody.hash) === wantHash
   rows.push(row(hashesMatch ? 'PASS' : 'FAIL', 'the transaction on chain has the receipt hash', `chain ${String(body.transactionHash)}, receipt ${receipt.tx_hash}`))
@@ -187,13 +244,17 @@ export async function checkPayment(options: PaymentOptions): Promise<Row[]> {
     return rows
   }
   const topics = transfer.topics as unknown[]
+  if (topics.length !== 3 || !topics.every((topic) => typeof topic === 'string') || !ADDRESS_TOPIC.test(String(topics[1])) || !ADDRESS_TOPIC.test(String(topics[2])) || typeof transfer.data !== 'string' || !HEX_WORD.test(transfer.data)) {
+    return stop('WAIT', MALFORMED)
+  }
   const from = addressOfTopic(topics[1])
   const to = addressOfTopic(topics[2])
-  const value = BigInt(String(transfer.data))
+  const value = BigInt(transfer.data)
 
   const decimals = await rpc(options.rpcUrls, 'eth_call', [{ to: token, data: DECIMALS_SELECTOR }, 'latest'], timeoutMs)
-  if (decimals.kind === 'wait') return waiting(decimals.why)
-  const scale = Number(BigInt(String(decimals.result)))
+  if (decimals.kind !== 'ok') return stop('WAIT', noResult(decimals))
+  if (typeof decimals.result !== 'string' || !HEX_WORD.test(decimals.result)) return stop('WAIT', MALFORMED)
+  const scale = Number(BigInt(decimals.result))
   rows.push(row(scale === USDC_DECIMALS ? 'PASS' : 'FAIL', 'the token is USDC (6 decimals)', `token ${token}, decimals ${scale}`))
 
   const human = Number(value) / 10 ** scale
@@ -269,12 +330,17 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
   for (const item of live) print(item)
 
   process.stdout.write('\n== payment tied to approval ==\n')
-  const payment = await checkPayment({
-    receiptPath,
-    rpcUrls,
-    ...(env.JUDGE_PAYEE === undefined ? {} : { payee: env.JUDGE_PAYEE }),
-    ...(env.JUDGE_AMOUNT_MINOR === undefined ? {} : { amountMinor: Number(env.JUDGE_AMOUNT_MINOR) }),
-  })
+  const made = settingsFromEnv(env)
+  let payment: Row[]
+  if (!made.ok) {
+    payment = [made.row]
+  } else {
+    try {
+      payment = await checkPayment({ receiptPath, rpcUrls, ...made.settings })
+    } catch (error) {
+      payment = [row('FAIL', 'the payment check ran', error instanceof Error ? `unexpected error: ${error.message}` : 'unexpected error')]
+    }
+  }
   for (const item of payment) print(item)
 
   process.stdout.write('\n== not checked by the replay ==\n')
