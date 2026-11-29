@@ -37,6 +37,17 @@ Tested in the simulator only (Even Hub simulator 0.9.5, SDK 0.0.16). Not tested 
   - "Not checked by Vidi." The backend cannot tell: an RPC error, a timeout, no receipt or block yet, or a missing setting.
 - The check covers the amount, the token, the sender address, the payee address and that the transfer came after this spend (the block time against the consume time). A transfer in an older block gives "Transfer does not match this approval." It does not cover who owns the payee address: that address is one setting, not the payee name in the terms. A check never changes a grant, a consume or a status code.
 
+## Telegram, in one place
+
+- One bot works in the team group. It reads `/request`, `/amend` and `/hold`, and it posts every card and line there.
+- Each card has two inline buttons: Hold payment and Ask why?.
+- Ask why? asks the requester for a reason in the group. Their reply shows on the lens under the card (`evidence/live/lens-why-reply-14.png`).
+- The card thread gets one line for each approve, hold, refused spend and transfer check.
+- An `/amend`, or an edit of the `/request` message by the requester, changes the terms. The old approval is then void: the card text and one thread line say so.
+- Pairing starts with `/pair` in a private chat with the bot. The bot answers with a six-digit code that lasts ten minutes.
+
+Approve is deliberately not in Telegram: the glasses are the only approver.
+
 ## Proof
 
 Each claim, what runs, and the files that show it. `JUDGE.md` has the full path to check them. `evidence/README.md` says what each file shows. Test data only.
@@ -93,6 +104,7 @@ The demo names (Northwind Hosting, Quillstack Design, Parkline Domains) are inve
 - A rate cap on refusal-log lines from the agent hook. The hook is not reachable from outside: locally the backend listens on 127.0.0.1, and when hosted the proxy does not pass the hook. So each refusal keeps its one line today.
 - A Telegram message to the approver when a second device tries to pair. Today the alert shows on the lens only.
 - A key on the lens that cannot be copied out (WebCrypto `crypto.subtle`), if the Even WebView supports it. Not tested.
+- A Telegram Mini App for requesters: a request form, history and receipts.
 - Voice approve and a short cancel window after an approve are planned. They are not in this build: an approve on the lens commits at once.
 
 ## Prior work and outside material
