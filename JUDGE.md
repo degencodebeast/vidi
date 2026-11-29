@@ -6,6 +6,24 @@ Vidi turns spend requests from AI agents and teammates in Telegram into a gate o
 
 Tested in the simulator only. Not tested on G2 hardware.
 
+## 0. One command
+
+```
+bash scripts/judge.sh
+```
+
+It runs the replay (no network), then reads the hosted server with GET only, then reads one Arc Testnet transfer by JSON-RPC. The health check passes on a 200 answer. The private-route check (`/hook/request`) passes on a 503 answer, or on a 404 answer whose body is not JSON. A JSON 404 or a 200 is a FAIL, because the backend itself answered. The transfer it checks is the 2026-11-28 evidence transfer (request 14, 12 USDC, `evidence/arc/transfer-ledger.jsonl`). Set `JUDGE_RECEIPT` to check another receipt, and `JUDGE_PAYEE` to also check the recipient address. A bad `JUDGE_*` setting (a URL that is not http or https, a payee that is not an address, an amount that is not a whole number) is a FAIL. It ends with `PASS n, FAIL n, WAIT n, not checked n`. It exits 1 on any FAIL. WAIT is not a FAIL. WAIT means one of these:
+
+- no answer (network or DNS), or a timeout;
+- HTTP 429, or any other HTTP status from the RPC that is not 200 to 299;
+- an HTTP 5xx answer from the hosted server (a closed route that answers 5xx other than 503 also gives WAIT);
+- an RPC body that is not JSON, or a JSON-RPC error;
+- a malformed answer from the RPC (a field with the wrong form, or a missing field);
+- a known transaction with no receipt yet;
+- a transaction the RPC does not know, when the RPC also cannot give a block number.
+
+A well-formed transaction hash that the RPC does not know, while it gives a block number, is a FAIL ("not on chain"). A hash that is not 0x and 64 hex digits is a FAIL. The replay part needs no network; the live part needs it. It names the four refusal codes the replay does not check.
+
 ## 1. Run the replay
 
 ```
