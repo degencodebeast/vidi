@@ -179,6 +179,9 @@ export function lastLineText(last: LensLastDecision | null): string {
 }
 
 export const RESULT_HELP = 'tap approve . say "hold"'
+/** The help lines while the wearer has turned the mic off from the menu (K49): the hold moves to the menu. */
+export const CARD_HELP_MIC_OFF = 'Mic off. Tap approve. Hold from menu.'
+export const RESULT_HELP_MIC_OFF = CARD_HELP_MIC_OFF
 /** approve_failed: names the request, so a failure on one request never reads as about another. */
 export const approveFailedText = (requestId: number): string => `#${requestId} not approved. Try again.`
 

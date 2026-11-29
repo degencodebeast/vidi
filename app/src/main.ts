@@ -60,6 +60,8 @@ const voice = createLensVoice({ bridge, backend: BACKEND, fetchFn: lensFetch })
 let index = 0
 /** The card on the glasses right now. Set in `render` with the screen, so a gesture never reads a list that a refresh changed. */
 let drawn: Target | null = null
+/** The wearer turned the mic off from the menu. Lives in memory only: the app starts with the mic on. */
+let micMuted = false
 /** The card the person was looking at when a long press opened the menu; the menu choice acts on it. */
 let menuTarget: Target | null | undefined
 // `undefined`: no long press seen. `null`: the long press saw no card, so a menu choice sends nothing.
@@ -68,7 +70,7 @@ let menuTarget: Target | null | undefined
 function render(): void {
   const state = lens.state()
   if (state === null) return
-  const { screen: next, target } = lens.screen(index)
+  const { screen: next, target } = lens.screen(index, micMuted)
   for (const { key, pane } of paneChanges(shown, next)) {
     bridge.textContainerUpgrade(
       new TextContainerUpgrade({ containerID: CONTAINERS[key].id, containerName: CONTAINERS[key].name, content: pane.text, textColor: pane.color }),
@@ -76,7 +78,7 @@ function render(): void {
   }
   shown = next
   drawn = target
-  voice.sync(state, index)
+  voice.sync(state, index, micMuted)
 }
 
 function moveBy(step: 1 | -1): void {
@@ -188,6 +190,10 @@ const unsubscribe = bridge.onEvenHubEvent(event => {
     case 'move':
       // Swipes move through the queue on the lens, with no backend call.
       moveBy(action.step)
+      break
+    case 'toggle_mic':
+      micMuted = !micMuted
+      render()
       break
     case 'open_menu':
       break

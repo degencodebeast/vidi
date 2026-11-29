@@ -28,6 +28,7 @@ export type LensAction =
   | { kind: 'move'; step: 1 | -1 }
   /** The firmware draws the menu; the lens only keeps the card the person was looking at. */
   | { kind: 'open_menu'; target: Target | null }
+  | { kind: 'toggle_mic' }
   | { kind: 'exit' }
   | { kind: 'none' }
 
@@ -35,8 +36,12 @@ export type LensAction =
 export const MENU_ITEMS = [
   { itemID: 1, itemName: 'Hold payment' },
   { itemID: 2, itemName: 'Ask why?' },
+  { itemID: 4, itemName: 'Mic on/off' },
   { itemID: 3, itemName: 'Back' },
 ] as const
+
+/** The menu item that turns the mic off and on. */
+export const MIC_ITEM_ID = 4
 
 const MENU_DECISION: Readonly<Record<number, DecisionAction>> = { 1: 'hold', 2: 'why' }
 
@@ -59,6 +64,8 @@ export function actionFor(gesture: Gesture, target: Target | null): LensAction {
       // The Even review rule: double press exits the root page and is never an action.
       return { kind: 'exit' }
     case 'menu': {
+      // The mic switch is a lens setting: it needs no card and sends nothing to the backend.
+      if (gesture.itemID === MIC_ITEM_ID) return { kind: 'toggle_mic' }
       const action = MENU_DECISION[gesture.itemID]
       return action === undefined || target === null ? { kind: 'none' } : { kind: 'decide', action, target }
     }

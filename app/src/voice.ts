@@ -120,7 +120,7 @@ export type VoiceBridge = {
 
 export type LensVoice = {
   /** Call after each state or swipe change: opens or closes the mic by the screen rule. */
-  sync(state: LensState, index: number): void
+  sync(state: LensState, index: number, micMuted?: boolean): void
   /** The app is exiting: closes the mic and keeps it closed. */
   close(): void
 }
@@ -158,10 +158,10 @@ export function createLensVoice(input: { bridge: VoiceBridge; backend: string; f
     bridge.audioControl(wanted, wanted ? AudioInputSource.Glasses : undefined).then(ok => ok || undo(), undo)
   }
   return {
-    sync(state, index) {
+    sync(state, index, micMuted = false) {
       target = drawnTarget(state, index)
       if (closed) return
-      const wanted = micWanted(state, index)
+      const wanted = micWanted(state, index) && !micMuted
       if (wanted !== open) setMic(wanted)
     },
     close() {

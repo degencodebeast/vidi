@@ -103,9 +103,9 @@ test('S4-05 the lens has no cancel path: a swipe only moves through the cards (w
   }
 })
 
-test('S4-07 the long-press menu reads exactly Hold, Ask why?, Back (TC46)', () => {
-  assert.deepEqual(MENU_ITEMS.map(item => item.itemName), ['Hold payment', 'Ask why?', 'Back'])
-  assert.equal(new Set(MENU_ITEMS.map(item => item.itemID)).size, 3)
+test('S4-07 the long-press menu reads Hold, Ask why?, Mic on/off, Back (TC46)', () => {
+  assert.deepEqual(MENU_ITEMS.map(item => item.itemName), ['Hold payment', 'Ask why?', 'Mic on/off', 'Back'])
+  assert.equal(new Set(MENU_ITEMS.map(item => item.itemID)).size, 4)
   assert.ok(MENU_ITEMS.every(item => item.itemID > 0))
   assert.ok(MENU_ITEMS.every(item => new TextEncoder().encode(item.itemName).length <= 32))
 })
@@ -153,7 +153,7 @@ test('S4-07 L5 and L7 are card views: their drawn card is the target', () => {
 
 test('S4-07 a menu choice with no card drawn, or Back, sends nothing', () => {
   assert.deepEqual(actionFor({ kind: 'menu', itemID: MENU_ITEMS[0].itemID }, null), { kind: 'none' })
-  assert.deepEqual(actionFor({ kind: 'menu', itemID: MENU_ITEMS[2].itemID }, T12), { kind: 'none' })
+  assert.deepEqual(actionFor({ kind: 'menu', itemID: MENU_ITEMS[3].itemID }, T12), { kind: 'none' })
   assert.deepEqual(actionFor({ kind: 'menu', itemID: 99 }, T12), { kind: 'none' })
 })
 
@@ -334,7 +334,7 @@ test('S4-07 after a stuck menu, a long press then Back makes tap work again', ()
   // Recovery: a new long press, then Back.
   const reopened = menuTargetAfter(stuck, { kind: 'long_press' }, T12)
   assert.equal(menuBlocks({ kind: 'tap' }, reopened), true)
-  const closed = menuTargetAfter(reopened, { kind: 'menu', itemID: MENU_ITEMS[2].itemID }, T12)
+  const closed = menuTargetAfter(reopened, { kind: 'menu', itemID: MENU_ITEMS[3].itemID }, T12)
   assert.equal(closed, undefined)
   assert.equal(menuBlocks({ kind: 'tap' }, closed), false)
   assert.deepEqual(actionFor({ kind: 'tap' }, T12), { kind: 'decide', action: 'approve', target: T12 })
@@ -342,5 +342,5 @@ test('S4-07 after a stuck menu, a long press then Back makes tap work again', ()
 
 test('long-press menu label matches the fit check', () => {
   // "Hold payment" fits beside "Ask why?" and "Back" on one line (simulator screenshot).
-  assert.deepEqual(MENU_ITEMS.map(item => item.itemName), ['Hold payment', 'Ask why?', 'Back'])
+  assert.deepEqual(MENU_ITEMS.map(item => item.itemName), ['Hold payment', 'Ask why?', 'Mic on/off', 'Back'])
 })
