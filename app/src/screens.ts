@@ -1,5 +1,5 @@
 import {
-  CARD_HELP, L0_BANNER, L10_TEXT, L8_HELP, L11_TEXT, L5_BANNER, RESULT_HELP,
+  CARD_HELP, L0_BANNER, L10_TEXT, L11_TEXT, L5_BANNER, RESULT_HELP,
   approveFailedText, bannerText, cardBodyText, eventCopy, heardText, lastLineText, voidedBodyText, whyBannerText, whyBodyText, type LensCard, type LensState, type LensView,
 } from './lensCopy.ts'
 
@@ -28,7 +28,7 @@ export function clampIndex(index: number, cardCount: number): number {
  * Screen choice, first match wins (contract section 8): L11 > L10 > a result screen from `last_event`
  * (L3, L4, L4a, L6, L6 spend blocked, L9, approve_failed) > the card view (L5 if `voided`, else L7 if `why_asked`, else L1) > L0.
  * `window` is always null in this build, so no confirming screen exists. `heard` takes the status line of
- * whichever of these is drawn; a heard `none` (L8) also takes the help line, except under a result screen.
+ * whichever of these is drawn; a heard `none` (L8) is not drawn under a result screen.
  */
 export function screenFor(state: LensState, index: number): Screen {
   if (state.kind === 'down') return { banner: NONE, body: { text: L11_TEXT, color: 4 }, status: NONE, help: NONE }
@@ -36,9 +36,9 @@ export function screenFor(state: LensState, index: number): Screen {
   const screen = viewScreen(state.view, index)
   const heard = heardText(state.view.heard)
   if (heard === '') return screen
-  // L8: a word that decided nothing. Under a result screen the result wins; on a card the help line says what to do.
+  // L8: a word that decided nothing. Under a result screen the result wins; the status line already says what to do, so the card help stays.
   if (state.view.heard?.action === 'none') {
-    return state.view.last_event !== null ? screen : { ...screen, status: { text: heard, color: 3 }, help: { text: L8_HELP, color: 2 } }
+    return state.view.last_event !== null ? screen : { ...screen, status: { text: heard, color: 3 } }
   }
   return { ...screen, status: { text: heard, color: 2 } }
 }

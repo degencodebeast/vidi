@@ -182,16 +182,11 @@ export const RESULT_HELP = 'tap approve . say "hold"'
 /** approve_failed: names the request, so a failure on one request never reads as about another. */
 export const approveFailedText = (requestId: number): string => `#${requestId} not approved. Try again.`
 
-/** L8: the help line under a heard word that decided nothing. */
-export const L8_HELP = 'Say it again, or tap.'
-
-/** L2: the last voice command and its measured delay, for the status line. L8 (`none`): the word as heard and a question mark; the line stays within 40 characters. */
+/** L2: the last voice command and its measured delay, for the status line. L8 (`none`): a fixed line; the words heard are never shown. */
 export function heardText(heard: LensHeard | null): string {
   if (heard === null) return ''
   if (heard.action !== 'none') return `Heard: ${heard.text} (${heard.delay_ms} ms)`
-  const said = oneLine(heard.text)
-  if (said === '') return 'Heard: nothing clear'
-  return `Heard: "${fit(said, 26)}" ?`
+  return 'Heard something. Say hold or tap.'
 }
 
 /** Every run of white space or control characters becomes one space, so a status pane never gets a second line. */
