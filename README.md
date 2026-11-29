@@ -1,8 +1,10 @@
-# GlanceGate
+# Vidi
 
 A spend gate you clear in one glance.
 
-GlanceGate turns spend requests from AI agents and teammates in Telegram into a gate on your paired glasses: one tap grants one spend, saying hold stops it, and any edit voids it.
+Vidi turns spend requests from AI agents and teammates in Telegram into a gate on your paired glasses: one tap grants one spend, saying hold stops it, and any edit voids it.
+
+Vidi was called GlanceGate during the build; some addresses keep that name.
 
 ## What is new
 
@@ -32,7 +34,7 @@ Tested in the simulator only (Even Hub simulator 0.9.5, SDK 0.0.16). Not tested 
 - When the send returns a tx hash, the spender reports it to the backend (`POST /api/requests/:id/transfer-note`, signed with its own secret `GG_SPENDER_SECRET`). The backend answers at once. Then it reads the transaction receipt once from Arc Testnet (read only, no key, 10 s limit, no retry) and posts one card-thread line with the explorer link:
   - "Checked on Arc testnet: 12 USDC sent to the payee address." The receipt shows success and exactly one USDC transfer, from `GG_ARC_SPENDER_ADDRESS` to `GG_ARC_PAYEE_ADDRESS`, for exactly the approved amount, in a block after this spend. The token must report 6 decimals.
   - "Transfer does not match this approval." The amount, an address, the token or the receipt status is wrong. `refusals.log` gets one `TRANSFER_MISMATCH` line (source `note`).
-  - "Not checked by GlanceGate." The backend cannot tell: an RPC error, a timeout, no receipt or block yet, or a missing setting.
+  - "Not checked by Vidi." The backend cannot tell: an RPC error, a timeout, no receipt or block yet, or a missing setting.
 - The check covers the amount, the token, the sender address, the payee address and that the transfer came after this spend (the block time against the consume time). A transfer in an older block gives "Transfer does not match this approval." It does not cover who owns the payee address: that address is one setting, not the payee name in the terms. A check never changes a grant, a consume or a status code.
 
 ## Proof
@@ -81,7 +83,7 @@ The demo names (Northwind Hosting, Quillstack Design, Parkline Domains) are inve
 - The Arc transfer is testnet only (Arc Testnet, chain id 5042002), on one network, with test USDC. The spender holds a test key in its environment. No mainnet, no real money.
 - The Arc demo pays one test address from a setting (`GG_ARC_PAYEE_ADDRESS`). The payee name in the approved terms is not mapped to an address. The backend's transfer check compares the transfer with that same setting, so a "Checked" line proves the amount reached that address after this spend, not that the payee name owns it.
 - A transfer made up to 2 minutes before the spend can still count as a match.
-- The transfer check reads the chain once per note. If the receipt is not there yet, the line stays "Not checked by GlanceGate." and the backend does not ask again.
+- The transfer check reads the chain once per note. If the receipt is not there yet, the line stays "Not checked by Vidi." and the backend does not ask again.
 - If the transfer send fails, the thread shows nothing; the approval is used and is not retried.
 - On a nearly full disk, the approval can be used with nothing sent.
 

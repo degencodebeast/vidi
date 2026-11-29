@@ -49,7 +49,7 @@ export type TransferNoteContext = {
 
 /** The TC72 line: the check is off or cannot tell. `hash` is a checked, lower-case tx hash. */
 export function transferNoteLine(hash: string): string {
-  return `Spender reports a transfer for this approval: tx ${hash.slice(0, 10)} ${TRANSFER_EXPLORER_TX}${hash}. Not checked by GlanceGate.`
+  return `Spender reports a transfer for this approval: tx ${hash.slice(0, 10)} ${TRANSFER_EXPLORER_TX}${hash}. Not checked by Vidi.`
 }
 
 /** §9 TC83: the line for each check result, built by the backend from fixed words. */

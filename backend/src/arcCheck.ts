@@ -71,7 +71,7 @@ function settingsOf(env: ArcCheckEnv): { ok: true; settings: Settings } | { ok: 
 
 /**
  * The check from the backend's settings, or undefined when a setting is missing or bad: then the
- * note keeps the TC72 "Not checked by GlanceGate" line. One warning names the setting only.
+ * note keeps the TC72 "Not checked by Vidi" line. One warning names the setting only.
  */
 export function arcCheckFromEnv(env: ArcCheckEnv, options: ArcCheckOptions = {}): TransferCheck | undefined {
   const parsed = settingsOf(env)

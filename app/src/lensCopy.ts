@@ -151,7 +151,7 @@ export function lensViewFrom(body: unknown): LensAnswer | null {
   return { kind: 'view', view: { queue_count: body.queue_count, cards, last_decision: last, heard, last_event: event, version: body.version } }
 }
 
-export const L0_BANNER = 'GLANCEGATE             test data'
+export const L0_BANNER = 'VIDI                   test data'
 export const L10_TEXT = 'Not paired.\nSend /pair to the bot, then\nenter the code on the phone page.'
 /** L11 says only what is always true: a read can fail after a decision got its answer. */
 export const L11_TEXT = 'Cannot reach the backend.'
