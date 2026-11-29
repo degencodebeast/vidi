@@ -297,14 +297,14 @@ const REPLY_LINE = 44
 const REPLY_TEXT_MAX = 120
 const graphemes = new Intl.Segmenter('en', { granularity: 'grapheme' })
 
-/** Breaks at the last space that fits in 44 characters (the space is dropped); a word longer than 44 is split at 44. The first `keep` characters (the `Reply: "` prefix) never break. */
-function wrapReply(chars: string[], keep: number): string[] {
+/** Breaks at the last space that fits in 44 characters (the space is dropped); a word longer than 44 is split at 44. The first `keep` characters (the `Reply: "` prefix) never break, and the last `tail` characters (the closing mark) never end up alone on a line. */
+function wrapReply(chars: string[], keep: number, tail: number): string[] {
   const rows: string[] = []
   let at = 0
   while (chars.length - at > REPLY_LINE) {
     const space = chars.lastIndexOf(' ', at + REPLY_LINE)
     const breaks = space > at && space >= keep
-    const end = breaks ? space : at + REPLY_LINE
+    const end = breaks ? space : Math.min(at + REPLY_LINE, chars.length - tail - 1)
     rows.push(chars.slice(at, end).join(''))
     at = breaks ? end + 1 : end
   }
@@ -316,14 +316,17 @@ function wrapReply(chars: string[], keep: number): string[] {
 function replyLines(reply: string): string[] {
   const parts = Array.from(graphemes.segment(oneLine(reply)), part => part.segment)
   const prefix = Array.from(graphemes.segment('Reply: "'), part => part.segment)
-  const whole = wrapReply([...prefix, ...parts, '"'], prefix.length)
+  const whole = wrapReply([...prefix, ...parts, '"'], prefix.length, 1)
   if (parts.length <= REPLY_TEXT_MAX && whole.length <= 3) return whole
-  const shown = parts.slice(0, REPLY_TEXT_MAX - 3)
+  const limit = REPLY_TEXT_MAX - 3
+  const shown = parts.slice(0, limit)
+  const space = shown.lastIndexOf(' ')
+  if (parts.length > limit && parts[limit] !== ' ' && space > 0) shown.length = space
   for (;;) {
-    const rows = wrapReply([...prefix, ...shown, '.', '.', '.', '"'], prefix.length)
+    const rows = wrapReply([...prefix, ...shown, '.', '.', '.', '"'], prefix.length, 4)
     if (rows.length <= 3) return rows
-    const space = shown.lastIndexOf(' ')
-    shown.length = space > 0 ? space : shown.length - 1
+    const back = shown.lastIndexOf(' ')
+    shown.length = back > 0 ? back : shown.length - 1
   }
 }
 

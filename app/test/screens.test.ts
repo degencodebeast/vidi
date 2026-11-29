@@ -319,3 +319,23 @@ test('reply wrap keeps accented letters and emoji whole', () => {
   assert.ok(!rows.join('').includes('\u{FFFD}'))
   assert.ok(rows[0]!.startsWith(`Reply: "caf\u{e9} \u{e9}t\u{e9} ${emoji}`))
 })
+
+test('reply closing mark never sits alone on a line', () => {
+  const w = (n: number): string => 'w'.repeat(n)
+  for (const reply of ['hi ' + w(44), w(36) + ' ' + w(44), w(44), w(100) + ' ' + w(44), w(44) + ' ' + w(44) + ' ' + w(44) + ' ' + w(44)]) {
+    const rows = replyRows(reply)
+    assert.ok(rows.length <= 3 && rows.every(row => countOf(row) <= 44 && !/^(\.{0,3}")$/.test(row)), JSON.stringify(rows))
+  }
+  assert.deepEqual(replyRows('hi ' + 'w'.repeat(44)), ['Reply: "hi', 'w'.repeat(43), 'w"'])
+})
+
+test('cut reply ends at a word, not inside one', () => {
+  const rows = replyRows('abcd '.repeat(40).trim())
+  assert.equal(rows.length, 3)
+  assert.ok(rows[2]!.endsWith(' abcd..."'), rows[2])
+  const rows2 = replyRows('abcdefghij '.repeat(12).trim() + 'x')
+  assert.ok(rows2.every(row => countOf(row) <= 44))
+  assert.ok(/ abcdefghij\.\.\."$/.test(rows2.join(' ')), JSON.stringify(rows2))
+  const rows3 = replyRows('w'.repeat(44) + ' ' + 'word '.repeat(40))
+  assert.ok(rows3.length <= 3 && rows3.every(row => !/^(\.{0,3}")$/.test(row)), JSON.stringify(rows3))
+})
