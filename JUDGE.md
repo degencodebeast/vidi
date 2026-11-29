@@ -12,7 +12,7 @@ Tested in the simulator only. Not tested on G2 hardware.
 bash scripts/judge.sh
 ```
 
-It runs the replay (no network), then reads the hosted server with GET only, then reads one Arc Testnet transfer by JSON-RPC. The health check passes on a 200 answer. The private-route check (`/hook/request`) passes on a 503 answer, or on a 404 answer whose body is not JSON. A JSON 404 or a 200 is a FAIL, because the backend itself answered. The transfer it checks is the 2026-11-28 evidence transfer (request 14, 12 USDC, `evidence/arc/transfer-ledger.jsonl`). Set `JUDGE_RECEIPT` to check another receipt, and `JUDGE_PAYEE` to also check the recipient address. A bad `JUDGE_*` setting (a URL that is not http or https, a payee that is not an address, an amount that is not a whole number) is a FAIL. It ends with `PASS n, FAIL n, WAIT n, not checked n`. It exits 1 on any FAIL. WAIT is not a FAIL. WAIT means one of these:
+It runs the replay (no network), then reads the hosted server with GET only, then reads one Arc Testnet transfer by JSON-RPC. The health check passes on a 200 answer. The private-route check (`/hook/request`) passes on a 503 answer, or on a 404 answer whose body is not JSON. A JSON 404 or a 200 is a FAIL, because the backend itself answered. The transfer it checks is the 2026-11-28 evidence transfer (request 14, 12 USDC, `evidence/arc/transfer-ledger.jsonl`). Set `JUDGE_RECEIPT` to check another receipt, and `JUDGE_PAYEE` to also check the recipient address. A bad `JUDGE_*` setting (a URL that is not http or https, a URL with a user name or password, a payee that is not an address, an amount that is not a whole number) is a FAIL. It ends with `PASS n, FAIL n, WAIT n, not checked n`. It exits 1 on any FAIL. WAIT is not a FAIL. WAIT means one of these:
 
 - no answer (network or DNS), or a timeout;
 - HTTP 429, or any other HTTP status from the RPC that is not 200 to 299;
@@ -63,7 +63,7 @@ node --test 'backend/test/**/*.test.ts'
 node --test 'app/test/**/*.test.ts'
 ```
 
-Each prints one line per test, then a summary. A good run shows `ℹ fail 0`. The backend run shows 768 tests. The app run shows 151 tests.
+Each prints one line per test, then a summary. A good run shows `ℹ fail 0`. The backend run shows 797 tests. The app run shows 151 tests.
 
 Type checks (run `npm install` here and in `app/` first; no output means no errors):
 
