@@ -1,5 +1,5 @@
 import {
-  CARD_HELP, L0_BANNER, L10_TEXT, L11_TEXT, L5_BANNER, RESULT_HELP,
+  CARD_HELP, CARD_HELP_MIC_OFF, RESULT_HELP_MIC_OFF, L0_BANNER, L10_TEXT, L11_TEXT, L5_BANNER, RESULT_HELP,
   approveFailedText, bannerText, cardBodyText, eventCopy, heardText, lastLineText, voidedBodyText, whyBannerText, whyBodyText, type LensCard, type LensState, type LensView,
 } from './lensCopy.ts'
 
@@ -30,10 +30,10 @@ export function clampIndex(index: number, cardCount: number): number {
  * `window` is always null in this build, so no confirming screen exists. `heard` takes the status line of
  * whichever of these is drawn; a heard `none` (L8) is not drawn under a result screen.
  */
-export function screenFor(state: LensState, index: number): Screen {
+export function screenFor(state: LensState, index: number, micMuted = false): Screen {
   if (state.kind === 'down') return { banner: NONE, body: { text: L11_TEXT, color: 4 }, status: NONE, help: NONE }
   if (state.kind === 'unpaired') return { banner: NONE, body: { text: L10_TEXT, color: 4 }, status: NONE, help: NONE }
-  const screen = viewScreen(state.view, index)
+  const screen = viewScreen(state.view, index, micMuted)
   const heard = heardText(state.view.heard)
   if (heard === '') return screen
   // L8: a word that decided nothing. Under a result screen the result wins; the status line already says what to do, so the card help stays.
@@ -63,8 +63,9 @@ export function shownCard(state: LensState, index: number): LensCard | null {
   return state.view.cards[clampIndex(index, state.view.cards.length)] ?? null
 }
 
-function viewScreen(view: LensView, index: number): Screen {
+function viewScreen(view: LensView, index: number, micMuted: boolean): Screen {
   const { cards, queue_count, last_decision } = view
+  const resultHelp = micMuted ? RESULT_HELP_MIC_OFF : RESULT_HELP
   const result = resultScreen(view)
   if (result !== null) return result
   const at = clampIndex(index, cards.length)
@@ -79,16 +80,16 @@ function viewScreen(view: LensView, index: number): Screen {
   }
   if (card.voided !== undefined) {
     // L5 reads across a room: only the banner is at full brightness.
-    return { banner: { text: L5_BANNER, color: 4 }, body: { text: voidedBodyText(card, card.voided), color: 3 }, status: NONE, help: { text: RESULT_HELP, color: 1 } }
+    return { banner: { text: L5_BANNER, color: 4 }, body: { text: voidedBodyText(card, card.voided), color: 3 }, status: NONE, help: { text: resultHelp, color: 1 } }
   }
   if (card.why_asked) {
-    return { banner: { text: whyBannerText(card), color: 3 }, body: { text: whyBodyText(card), color: 4 }, status: NONE, help: { text: RESULT_HELP, color: 1 } }
+    return { banner: { text: whyBannerText(card), color: 3 }, body: { text: whyBodyText(card), color: 4 }, status: NONE, help: { text: resultHelp, color: 1 } }
   }
   return {
     banner: { text: bannerText(card, at, queue_count), color: card.payee_status === 'new' ? 4 : 3 },
     body: { text: cardBodyText(card), color: 4 },
     status: NONE,
-    help: { text: CARD_HELP, color: 1 },
+    help: { text: micMuted ? CARD_HELP_MIC_OFF : CARD_HELP, color: 1 },
   }
 }
 

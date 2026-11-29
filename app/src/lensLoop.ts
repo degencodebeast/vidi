@@ -68,10 +68,10 @@ export class Lens {
   }
 
   /** The screen and the card a gesture acts on. While an approve is unknown no card is drawn, so a tap sends nothing. */
-  screen(index: number): { screen: Screen; target: Target | null } {
+  screen(index: number, micMuted = false): { screen: Screen; target: Target | null } {
     if (this.#unknown) return { screen: { banner: NONE, body: { text: UNKNOWN_APPROVE_TEXT, color: 4 }, status: NONE, help: NONE }, target: null }
     if (this.#state === null) return { screen: { banner: NONE, body: NONE, status: NONE, help: NONE }, target: null }
-    return { screen: screenFor(this.#state, index), target: drawnTarget(this.#state, index) }
+    return { screen: screenFor(this.#state, index, micMuted), target: drawnTarget(this.#state, index) }
   }
 
   stop(): void {
