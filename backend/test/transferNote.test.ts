@@ -156,7 +156,7 @@ test('transfer note posts one thread line built by the backend', async (t) => {
     assert.equal(answer.status, 201)
     assert.deepEqual(answer.body, { state: 'noted', request_id: id, grant_id: GRANT_A })
     assert.equal(f.sent.length, 1)
-    const line = `Spender reports a transfer for this approval: tx ${TX.slice(0, 10)} ${TRANSFER_EXPLORER_TX}${TX}. Not checked by GlanceGate.`
+    const line = `Spender reports a transfer for this approval: tx ${TX.slice(0, 10)} ${TRANSFER_EXPLORER_TX}${TX}. Not checked by Vidi.`
     assert.deepEqual(f.sent[0], { chatId: GROUP, text: line, replyTo: cardId })
     assert.equal(transferNoteLine(TX), line)
     assert.equal(TRANSFER_EXPLORER_TX, 'https://explorer.testnet.arc.io/tx/')

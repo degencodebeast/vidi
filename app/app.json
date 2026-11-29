@@ -1,7 +1,7 @@
 {
   "package_id": "com.glancegate.lens",
   "edition": "202601",
-  "name": "GlanceGate",
+  "name": "Vidi",
   "version": "0.1.0",
   "min_app_version": "2.2.9",
   "min_sdk_version": "0.0.16",
@@ -13,7 +13,7 @@
     },
     {
       "name": "network",
-      "desc": "Reads pending spend requests from the GlanceGate backend.",
+      "desc": "Reads pending spend requests from the Vidi backend.",
       "whitelist": ["http://localhost:8787", "https://glancegate.169.58.102.224.sslip.io"]
     }
   ],
