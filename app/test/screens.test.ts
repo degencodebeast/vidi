@@ -267,7 +267,7 @@ test('ask why reply shows up to three lines', () => {
   assert.equal(rows.length, 3)
   assert.ok(rows.every(row => [...row].length <= 44))
   assert.ok(rows[0]!.startsWith('Reply: "New agency, first job.'))
-  assert.equal(rows.join('').replace('Reply: "', '').replace(/"$/, ''), reply)
+  assert.equal(rows.join(' ').replace('Reply: "', '').replace(/"$/, ''), reply)
   assert.equal(s.help.text, 'tap approve . say "hold"')
   assert.equal(s.banner.text, '#12 Why? asked in the thread.')
 })
@@ -279,7 +279,63 @@ test('long reply ends with an ellipsis on line three', () => {
   assert.equal(rows.length, 3)
   assert.ok(rows[2]!.endsWith('..."'))
   assert.ok(rows.every(row => [...new Intl.Segmenter('en', { granularity: 'grapheme' }).segment(row)].length <= 44))
-  const kept = rows.join('').replace('Reply: "', '').replace(/\.\.\."$/, '')
+  const kept = rows.join(' ').replace('Reply: "', '').replace(/\.\.\."$/, '')
   assert.ok(kept.length > 100)
   assert.ok(!kept.includes('\u{FFFD}'))
+})
+
+const replyRows = (reply: string): string[] => lines(screenFor(stateOf(body([card({ why_asked: true, teammate_reply: reply })])), 0).body.text)
+const countOf = (row: string): number => [...new Intl.Segmenter('en', { granularity: 'grapheme' }).segment(row)].length
+
+test('reply wraps at spaces, never inside a word', () => {
+  const rows = replyRows('New design studio for the December launch. First invoice, quote agreed last week.')
+  assert.deepEqual(rows, ['Reply: "New design studio for the December', 'launch. First invoice, quote agreed last', 'week."'])
+})
+
+test('reply with one very long word splits that word at 44', () => {
+  const word = 'x'.repeat(60)
+  const rows = replyRows(word)
+  assert.ok(rows.length <= 3 && rows.every(row => countOf(row) <= 44))
+  assert.equal(rows.join('').replace('Reply: "', '').replace(/"$/, ''), word)
+  assert.equal(countOf(rows[0]!), 44)
+})
+
+test('200 character reply gives three lines cut at a space', () => {
+  const reply = 'alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa quebec romeo sierra tango uniform victor whiskey xray yankee zulu alpha bravo charlie delta echo foxtrot'
+  assert.ok(reply.length >= 200)
+  const rows = replyRows(reply)
+  assert.equal(rows.length, 3)
+  assert.ok(rows.every(row => countOf(row) <= 44))
+  assert.ok(rows[2]!.endsWith('..."') && rows[2]!.length > 4)
+  const kept = rows.join(' ').replace('Reply: "', '').replace(/\.\.\."$/, '')
+  assert.ok(reply.startsWith(kept))
+  assert.equal(reply[kept.length], ' ')
+})
+
+test('reply wrap keeps accented letters and emoji whole', () => {
+  const emoji = '\u{1F469}\u{200D}\u{1F4BB}'
+  const rows = replyRows(`caf\u{e9} \u{e9}t\u{e9} ${emoji} ${emoji.repeat(30)} fin`)
+  assert.ok(rows.length <= 3 && rows.every(row => countOf(row) <= 44))
+  assert.ok(!rows.join('').includes('\u{FFFD}'))
+  assert.ok(rows[0]!.startsWith(`Reply: "caf\u{e9} \u{e9}t\u{e9} ${emoji}`))
+})
+
+test('reply closing mark never sits alone on a line', () => {
+  const w = (n: number): string => 'w'.repeat(n)
+  for (const reply of ['hi ' + w(44), w(36) + ' ' + w(44), w(44), w(100) + ' ' + w(44), w(44) + ' ' + w(44) + ' ' + w(44) + ' ' + w(44)]) {
+    const rows = replyRows(reply)
+    assert.ok(rows.length <= 3 && rows.every(row => countOf(row) <= 44 && !/^(\.{0,3}")$/.test(row)), JSON.stringify(rows))
+  }
+  assert.deepEqual(replyRows('hi ' + 'w'.repeat(44)), ['Reply: "hi', 'w'.repeat(43), 'w"'])
+})
+
+test('cut reply ends at a word, not inside one', () => {
+  const rows = replyRows('abcd '.repeat(40).trim())
+  assert.equal(rows.length, 3)
+  assert.ok(rows[2]!.endsWith(' abcd..."'), rows[2])
+  const rows2 = replyRows('abcdefghij '.repeat(12).trim() + 'x')
+  assert.ok(rows2.every(row => countOf(row) <= 44))
+  assert.ok(/ abcdefghij\.\.\."$/.test(rows2.join(' ')), JSON.stringify(rows2))
+  const rows3 = replyRows('w'.repeat(44) + ' ' + 'word '.repeat(40))
+  assert.ok(rows3.length <= 3 && rows3.every(row => !/^(\.{0,3}")$/.test(row)), JSON.stringify(rows3))
 })
