@@ -122,6 +122,7 @@ For request #12, the recipient row in `judge.sh` stays "not checked", because th
 - `app/`: the glasses app for the Even Realities G2 (Even Hub).
 - `backend/`: Vidi itself. Telegram intake, the signed agent hook, decisions, the approve and spend routes, and the card thread.
 - `scripts/`: the stand-in payment program, the Claude agent script, the replay check, the refusal count, the Arc transfer and packing.
+- `site/`: the one-page website at https://vidi-wheat.vercel.app.
 - `deploy/`: the hosted backend. The container image, the proxy file and the run guide.
 - `evidence/`: screens and logs for each claim. `evidence/README.md` lists them.
 - `JUDGE.md`: a five-minute path to check each claim.
