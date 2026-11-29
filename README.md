@@ -10,13 +10,13 @@ You need Node 24 and this repository. No npm install is needed. You need no keys
 
 The hosted demo has one approver: the glasses of the person who runs it. So a judge checks the flow with the replay and the video, not by pairing. See [JUDGE.md](JUDGE.md).
 
-The table was run on commit 3bf8606, the parent of the commit that set these counts.
+The table was run on commit fb3eae4, the parent of the commit that set these counts.
 
 | Do this | You see |
 | --- | --- |
 | `bash scripts/replay.sh` | One `PASS <row> ...` line per check, 43 in all. The last two lines are: `NOT CHECKED HERE: strict time order across a Telegram line (no test covers this; see README Known limits)` and `PASS (1 not checked by replay)`. The exit code is 0. |
 | `node --test 'backend/test/**/*.test.ts'` | `ℹ tests 797`, `ℹ pass 797`, `ℹ fail 0` |
-| `node --test 'app/test/**/*.test.ts'` | `ℹ tests 151`, `ℹ pass 151`, `ℹ fail 0` |
+| `node --test 'app/test/**/*.test.ts'` | `ℹ tests 148`, `ℹ pass 148`, `ℹ fail 0` |
 | Open the [Arc Testnet transaction](https://explorer.testnet.arc.io/tx/0x59b17b188ea1169d63b4dc3b527f36e407f3ad58b6babb159be53b6eb6a38a7b) (test USDC, sent 2026-11-28) | One test transfer after one approval. The send and the paid state are in `evidence/arc/transfer-ledger.jsonl`. No mainnet, no real money. |
 | Read the [Proof](#proof) table below | One row per claim, with the command and the proof files for it. |
 
