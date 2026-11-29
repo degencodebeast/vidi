@@ -72,6 +72,7 @@ Each claim, what runs, and the files that show it. `JUDGE.md` has the full path 
 4. In `app/`: `npm run dev`, then `npm run simulate`.
 5. From the requester account, post in the test group: `/request 15 USDC to Quillstack Design: brand refresh for the December launch`. Only allowlisted requesters can post (set in `.env`). Others get "Refused: only allowlisted requesters can post requests."
 6. The card has two buttons: Hold and Ask why?. Ask why? posts a reply request in the card thread; the requester answers by replying to it.
+7. To see what the Claude agent did in plain lines: `node scripts/claude-agent.ts | node scripts/show-agent-receipt.ts` (test data; needs `ANTHROPIC_API_KEY`, `AOH_HOOK_SECRET` and `AOH_ACTIONS_LOG` set).
 
 ## Demo data
 

@@ -1,6 +1,6 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { chmodSync, existsSync, lstatSync, mkdtempSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -10,8 +10,10 @@ import {
   AGENT_MODEL,
   ANTHROPIC_MESSAGES_URL,
   ANTHROPIC_VERSION,
+  DEFAULT_TASK,
   PLAN_TOOL_NAME,
   checkPlan,
+  costUsd,
   loggedSpendUsd,
   messagesRequest,
   worstCaseRunUsd,
@@ -22,7 +24,7 @@ import { HOOK_PATH } from '../src/hook.ts'
 import { startHttp } from '../src/http.ts'
 import { plainOneLine, shownPlain } from '../src/plainText.ts'
 import { DecisionStore } from '../src/store.ts'
-import { checkKeyLine, createClaudeClient, runClaudeAgent, type ClaudeClient } from '../../scripts/claude-agent.ts'
+import { checkKeyLine, createClaudeClient, runClaudeAgent, runClaudeAgentWithReceipt, type ClaudeClient } from '../../scripts/claude-agent.ts'
 
 const GROUP = -100
 const SECRET = 'test-hook-secret-0123456789abcdef-never-in-a-log'
@@ -580,4 +582,59 @@ test('agent a lock dated in the future is taken over', async (t) => {
     )
     assert.ok(!existsSync(lock))
   })
+})
+
+test('agent receipt: a requested run carries model, tool, plan, cost, hook and tools offered', async (t) => {
+  await withBackend(t, async ({ env, fetchImpl }) => {
+    const client = fakeClaude(toolReply(PLAN))
+    const { result, receipt } = await runClaudeAgentWithReceipt({ env, clientFor: () => client, fetchImpl, now: () => NOW })
+    assert.equal(result.kind, 'requested')
+    assert.deepEqual(receipt, {
+      model: AGENT_MODEL,
+      tool: PLAN_TOOL_NAME,
+      tools_offered: [PLAN_TOOL_NAME],
+      plan: PLAN,
+      cost_usd: Number(costUsd({ inputTokens: 420, outputTokens: 60 }).toFixed(6)),
+      hook: { status: 201, request_id: 1 },
+    })
+  })
+})
+
+test('agent receipt: a refused hook answer keeps the code, and the receipt has no secret, header or chat id', async (t) => {
+  await withBackend(t, async ({ env, fetchImpl }) => {
+    const client = fakeClaude(toolReply({ ...PLAN, amount: '1.01' }))
+    const { receipt } = await runClaudeAgentWithReceipt({ env, clientFor: () => client, fetchImpl, now: () => NOW })
+    assert.deepEqual(receipt.hook, { status: 422, code: 'OVER_CAP' })
+    const text = JSON.stringify(receipt)
+    for (const bad of [KEY, SECRET, 'Bearer', 'x-api-key', String(GROUP), DEFAULT_TASK]) assert.ok(!text.includes(bad), bad)
+  })
+})
+
+test('agent receipt: a stop with no plan carries what exists and the stop reason', async (t) => {
+  await withBackend(t, async ({ env, fetchImpl }) => {
+    const client = fakeClaude(toolReply(null))
+    const { result, receipt } = await runClaudeAgentWithReceipt({ env, clientFor: () => client, fetchImpl, now: () => NOW })
+    assert.equal(result.kind, 'no_request')
+    assert.equal(receipt.stop, 'bad_schema')
+    assert.equal(receipt.plan, undefined)
+    assert.equal(receipt.hook, undefined)
+    assert.equal(receipt.model, AGENT_MODEL)
+    assert.equal(typeof receipt.cost_usd, 'number')
+  })
+})
+
+test('agent receipt: an early stop has a receipt with no cost', async (t) => {
+  await withBackend(t, async ({ env, fetchImpl }) => {
+    const { receipt } = await runClaudeAgentWithReceipt({ env: { ...env, ANTHROPIC_API_KEY: '' }, fetchImpl, now: () => NOW })
+    assert.equal(receipt.stop, 'no_key')
+    assert.equal(receipt.cost_usd, undefined)
+  })
+})
+
+test('agent receipt: --check-key prints neither the key nor the hook secret', () => {
+  const run = spawnSync('node', [new URL('../../scripts/claude-agent.ts', import.meta.url).pathname, '--check-key'], {
+    env: { ...process.env, ANTHROPIC_API_KEY: KEY, AOH_HOOK_SECRET: SECRET },
+    encoding: 'utf8',
+  })
+  assert.equal(run.stdout, 'ANTHROPIC_API_KEY: present\n')
 })

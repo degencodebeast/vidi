@@ -8,6 +8,10 @@ import {
   ANTHROPIC_VERSION,
   DEFAULT_TASK,
   MAX_TASK_LENGTH,
+  PLAN_TOOL_NAME,
+  AGENT_MODEL,
+  costUsd,
+  type AgentPlan,
   loggedSpendUsd,
   messagesRequest,
   paidCallLine,
@@ -16,6 +20,7 @@ import {
   usageOf,
   worstCaseRunUsd,
   type MessagesRequest,
+  type Usage,
 } from '../backend/src/agentPlan.ts'
 import { CLAUDE_AGENT_NAME } from '../backend/src/config.ts'
 import { log } from '../backend/src/log.ts'
@@ -73,6 +78,20 @@ export type AgentStop =
   | 'hook_unreachable'
 
 export type AgentResult = { kind: 'requested'; status: number; body: Record<string, unknown> } | { kind: 'no_request'; why: AgentStop }
+
+/**
+ * What the run did, for the viewer: only data the run already has. It never holds the task text,
+ * the key, the hook secret, a chat id or a header. On a stop it holds what exists plus `stop`.
+ */
+export type AgentReceipt = {
+  model: string
+  tool: string
+  tools_offered: string[]
+  plan?: AgentPlan
+  cost_usd?: number
+  hook?: { status: number; request_id?: number; code?: string }
+  stop?: AgentStop
+}
 
 type Env = Readonly<Record<string, string | undefined>>
 
@@ -207,12 +226,24 @@ async function withBudgetLock<T>(logPath: string, work: () => T): Promise<LockRe
   }
 }
 
+/** The cost the paid-call line logs: the real cost, or the worst case when the usage is unknown. */
+function loggedCost(usage: Usage | null): number {
+  return Number((usage === null ? worstCaseRunUsd() : costUsd(usage)).toFixed(6))
+}
+
 function isTimeout(error: unknown): boolean {
   return error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')
 }
 
 /** One run: at most one paid call, then at most one signed hook post. */
-export async function runClaudeAgent({
+export async function runClaudeAgent(options: RunOptions): Promise<AgentResult> {
+  return (await runClaudeAgentWithReceipt(options)).result
+}
+
+type RunOptions = Parameters<typeof runClaudeAgentWithReceipt>[0]
+
+/** The same run, with the receipt of what it did. */
+export async function runClaudeAgentWithReceipt({
   env,
   task = DEFAULT_TASK,
   clientFor = (apiKey) => createClaudeClient({ apiKey }),
@@ -227,16 +258,21 @@ export async function runClaudeAgent({
   fetchImpl?: typeof fetch
   now?: () => Date
   timeoutMs?: number
-}): Promise<AgentResult> {
+}): Promise<{ result: AgentResult; receipt: AgentReceipt }> {
+  const receipt: AgentReceipt = { model: AGENT_MODEL, tool: PLAN_TOOL_NAME, tools_offered: messagesRequest(task).tools.map((tool) => tool.name) }
+  const halt = (why: AgentStop, fields: Record<string, string | number> = {}) => {
+    receipt.stop = why
+    return { result: stop(why, fields), receipt }
+  }
   const apiKey = setting(env, 'ANTHROPIC_API_KEY')
-  if (apiKey === null) return stop('no_key')
+  if (apiKey === null) return halt('no_key')
   const hookSecret = setting(env, 'AOH_HOOK_SECRET')
-  if (hookSecret === null) return stop('no_hook_secret')
+  if (hookSecret === null) return halt('no_hook_secret')
   const actionsLog = setting(env, 'AOH_ACTIONS_LOG')
-  if (actionsLog === null) return stop('no_actions_log')
-  if (task.trim() === '' || task.length > MAX_TASK_LENGTH) return stop('bad_task')
+  if (actionsLog === null) return halt('no_actions_log')
+  if (task.trim() === '' || task.length > MAX_TASK_LENGTH) return halt('bad_task')
   const budget = budgetUsd(env)
-  if (budget === null) return stop('bad_budget')
+  if (budget === null) return halt('bad_budget')
   // The read, the budget check and the started line run under one lock, so runs that start at the
   // same moment are counted one after another. The lock is released once the started line is in,
   // before the paid call; from then on the started line counts the run at its worst case.
@@ -248,9 +284,9 @@ export async function runClaudeAgent({
     // A log that cannot take the started line means no call.
     return appendLine(actionsLog, startedCallLine({ at: now(), run })) ? 'started' : 'no_actions_log'
   })
-  if (gate.kind === 'locked') return stop('budget_locked')
-  if (gate.kind === 'unwritable') return stop('no_actions_log')
-  if (gate.value !== 'started') return stop(gate.value)
+  if (gate.kind === 'locked') return halt('budget_locked')
+  if (gate.kind === 'unwritable') return halt('no_actions_log')
+  if (gate.value !== 'started') return halt(gate.value)
 
   // The one paid call of this run. Every attempt gets a cost line: an error or a time-out may be billed.
   let answer: ClaudeAnswer
@@ -258,14 +294,18 @@ export async function runClaudeAgent({
     answer = await clientFor(apiKey)({ body: messagesRequest(task), timeoutMs })
   } catch (error) {
     appendLine(actionsLog, paidCallLine({ at: now(), run, usage: null }))
-    return stop(isTimeout(error) ? 'timeout' : 'call_failed')
+    receipt.cost_usd = loggedCost(null)
+    return halt(isTimeout(error) ? 'timeout' : 'call_failed')
   }
   // If this line fails to land, the started line above still counts the run at its worst case.
-  appendLine(actionsLog, paidCallLine({ at: now(), run, usage: answer.status === 200 ? usageOf(answer.body) : null }))
-  if (answer.status !== 200) return stop('http_status', { status: answer.status })
+  const usage = answer.status === 200 ? usageOf(answer.body) : null
+  appendLine(actionsLog, paidCallLine({ at: now(), run, usage }))
+  receipt.cost_usd = loggedCost(usage)
+  if (answer.status !== 200) return halt('http_status', { status: answer.status })
 
   const plan = planFromResponse(answer.body)
-  if (!plan.ok) return stop(plan.why)
+  if (!plan.ok) return halt(plan.why)
+  receipt.plan = plan.plan
 
   let posted
   try {
@@ -285,13 +325,16 @@ export async function runClaudeAgent({
       },
     })
   } catch {
-    return stop('hook_unreachable')
+    return halt('hook_unreachable')
   }
   const fields: Record<string, string | number> = { status: posted.status }
   if (typeof posted.body.code === 'string') fields.code = posted.body.code
   if (typeof posted.body.request_id === 'number') fields.request_id = posted.body.request_id
   log('info', 'agent.requested', fields)
-  return { kind: 'requested', status: posted.status, body: posted.body }
+  receipt.hook = { status: posted.status }
+  if (typeof posted.body.request_id === 'number') receipt.hook.request_id = posted.body.request_id
+  if (typeof posted.body.code === 'string') receipt.hook.code = posted.body.code
+  return { result: { kind: 'requested', status: posted.status, body: posted.body }, receipt }
 }
 
 async function main(argv: readonly string[]): Promise<void> {
@@ -301,8 +344,8 @@ async function main(argv: readonly string[]): Promise<void> {
   }
   const taskAt = argv.indexOf('--task')
   const task = taskAt === -1 ? DEFAULT_TASK : (argv[taskAt + 1] ?? '')
-  const result = await runClaudeAgent({ env: process.env, task })
-  process.stdout.write(`${JSON.stringify(result)}\n`)
+  const { result, receipt } = await runClaudeAgentWithReceipt({ env: process.env, task })
+  process.stdout.write(`${JSON.stringify({ ...result, receipt })}\n`)
   if (result.kind !== 'requested' || result.status !== 201) process.exitCode = 1
 }
 
