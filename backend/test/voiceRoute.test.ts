@@ -4,6 +4,7 @@ import { once } from 'node:events'
 import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { request, type ClientRequest, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
+import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { LensPayload, LensResponse, RefusalRecord } from '../src/contract.ts'
@@ -37,9 +38,10 @@ const TRANSCRIPTS = [
   { text: ' Approve now.', sentences: [{ text: 'Approve now.', confidence: 0.88 }] },
   { text: ' Hold payment.', sentences: [{ text: 'Hold payment.', confidence: 0.9 }] },
   { text: '  ', sentences: [] },
+  { text: ' Please send it now.', sentences: [{ text: 'Please send it now.', confidence: 0.87 }] },
 ] as const
-type Clip = 'hold' | 'approve' | 'approve now' | 'hold payment' | 'room noise'
-const CLIP_INDEX: Record<Clip, number> = { hold: 0, approve: 1, 'approve now': 2, 'hold payment': 3, 'room noise': 4 }
+type Clip = 'hold' | 'approve' | 'approve now' | 'hold payment' | 'room noise' | 'bystander'
+const CLIP_INDEX: Record<Clip, number> = { hold: 0, approve: 1, 'approve now': 2, 'hold payment': 3, 'room noise': 4, bystander: 5 }
 
 /** A 0.1 s s16le clip whose first byte names its transcript. */
 function clip(word: Clip, bytes = 3_200): Uint8Array {
@@ -99,6 +101,7 @@ type Fixture = {
   store: DecisionStore
   engines: Engines
   logPath: string
+  dbPath: string
   shift(ms: number): void
   now(): Date
   close(): Promise<void>
@@ -124,7 +127,8 @@ async function open({
   const logPath = join(dir, 'refusals.log')
   let offset = 0
   const now = (): Date => new Date(Date.now() + offset)
-  const store = new DecisionStore(join(dir, 'aoh.sqlite'), { refusalsPath: logPath, outbox: { clock: () => now().getTime() } })
+  const dbPath = join(dir, 'aoh.sqlite')
+  const store = new DecisionStore(dbPath, { refusalsPath: logPath, outbox: { clock: () => now().getTime() } })
   const telegram = fakeTelegram()
   const config = loadConfig({
     TELEGRAM_BOT_TOKEN: 'test-token',
@@ -159,6 +163,7 @@ async function open({
     store,
     engines,
     logPath,
+    dbPath,
     shift: (ms) => {
       offset += ms
     },
@@ -363,6 +368,7 @@ test('empty speech sets no heard slot', async () => {
       assert.equal(answer.body.decision, null)
     })
     assert.equal((await pairedLens(fixture)).heard, null)
+    assert.deepEqual(storedSignals(fixture), [])
     assert.equal(fixture.store.get(id)?.state, 'pending')
     assert.equal((await pairedLens(fixture)).version, before.version)
     assert.deepEqual(logs.map((line) => [line.level, line.chars, line.action]), [['info', 0, 'none']])
@@ -380,7 +386,7 @@ test('unmatched speech still shows heard', async () => {
       await voice(fixture, { requestId: id, pcm: clip('approve now') })
     })
     const heard = (await pairedLens(fixture)).heard
-    assert.equal(heard?.text, 'Approve now.')
+    assert.equal(heard?.text, '')
     assert.equal(heard?.action, 'none')
     assert.equal(fixture.store.get(id)?.state, 'pending')
     assert.deepEqual(logs.map((line) => [line.chars, line.action]), [[12, 'none']])
@@ -399,8 +405,45 @@ test('spoken hold still holds', async () => {
       assert.equal(answer.body.action, 'hold')
     })
     assert.equal(fixture.store.get(id)?.state, 'held')
-    assert.equal((await pairedLens(fixture)).heard?.action, 'hold')
+    const heard = (await pairedLens(fixture)).heard
+    assert.equal(heard?.action, 'hold')
+    assert.equal(heard?.text, 'Hold.')
+    const stored = storedSignals(fixture).find((row) => row.slot === 'heard')
+    assert.equal((JSON.parse(String(stored?.payload)) as { text: string }).text, 'Hold.')
     assert.deepEqual(logs.map((line) => [line.chars, line.action, line.delay_ms]), [[5, 'hold', 412]])
+  } finally {
+    await fixture.close()
+  }
+})
+
+/** Every stored lens slot row, read from the database file as another reader would. */
+function storedSignals(fixture: Fixture): Array<Record<string, unknown>> {
+  const db = new DatabaseSync(fixture.dbPath, { readOnly: true })
+  try {
+    return db.prepare('SELECT * FROM lens_signals').all() as Array<Record<string, unknown>>
+  } finally {
+    db.close()
+  }
+}
+
+// ---------------------------------------------------------------- words that are not a hold
+
+test('speech that is not a hold leaves none of its words in the database, the lens poll or the voice answer', async () => {
+  const fixture = await open()
+  try {
+    const id = createRequest(fixture)
+    const answer = await voice(fixture, { requestId: id, pcm: clip('bystander') })
+
+    assert.equal(answer.status, 200)
+    assert.deepEqual(answer.body, { text: '', confidence: 0.87, delay_ms: 412, action: 'none', decision: null })
+    const view = await pairedLens(fixture)
+    assert.deepEqual(view.heard === null ? null : { ...view.heard, expires_at: 'x' }, { text: '', delay_ms: 412, action: 'none', expires_at: 'x' })
+    const rows = storedSignals(fixture)
+    assert.equal(rows.length, 1)
+    for (const text of [JSON.stringify(answer.body), JSON.stringify(view), JSON.stringify(rows)]) {
+      assert.equal(/please|send it/i.test(text), false, text)
+    }
+    assert.equal(fixture.store.get(id)?.state, 'pending')
   } finally {
     await fixture.close()
   }
@@ -415,17 +458,20 @@ test('TC29 a voice approve sets heard with action none and decides nothing', asy
     const answer = await voice(fixture, { requestId: id, pcm: clip('approve') })
 
     assert.equal(answer.status, 200)
-    assert.deepEqual(answer.body, { text: 'Approve.', confidence: 0.91, delay_ms: 412, action: 'none', decision: null })
+    assert.deepEqual(answer.body, { text: '', confidence: 0.91, delay_ms: 412, action: 'none', decision: null })
     assert.equal(fixture.store.get(id)?.state, 'pending')
     assert.equal(fixture.store.grants(id).length, 0)
     const view = await pairedLens(fixture)
     assert.deepEqual(view.heard === null ? null : { ...view.heard, expires_at: 'x' }, {
-      text: 'Approve.',
+      text: '',
       delay_ms: 412,
       action: 'none',
       expires_at: 'x',
     })
     assert.equal(view.last_event, null)
+    const rows = storedSignals(fixture)
+    assert.deepEqual(rows.map((row) => row.slot), ['heard'])
+    assert.equal(JSON.stringify(rows).toLowerCase().includes('approve'), false)
     assert.deepEqual(await logLines(fixture), [])
   } finally {
     await fixture.close()
@@ -442,7 +488,7 @@ test('§8 voice words other than an exact command set heard none and decide noth
     assert.equal(answer.body.action, 'none')
     assert.equal(answer.body.decision, null)
     assert.equal(fixture.store.get(id)?.state, 'pending')
-    assert.equal((await pairedLens(fixture)).heard?.text, 'Approve now.')
+    assert.equal((await pairedLens(fixture)).heard?.text, '')
   } finally {
     await fixture.close()
   }
