@@ -129,7 +129,7 @@ test('cost prints with 6 decimals', () => {
 test('a receipt with no tool or missing plan fields invents nothing', () => {
   const { tool: _tool, ...noTool } = base.receipt
   const out = renderReceipt({ ...base, receipt: { ...noTool, plan: { payee: 'Northwind Hosting' } } })
-  const call = out.split('\n')[3]
+  const call = out.split('\n')[3] ?? ''
   assert.ok(!call.includes('submit_spend_request'))
   assert.equal(call, 'tool call: unknown tool(payee="Northwind Hosting", amount=missing, currency=missing, reason=missing)')
 })
