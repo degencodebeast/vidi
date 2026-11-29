@@ -100,8 +100,9 @@ The demo names (Northwind Hosting, Quillstack Design, Parkline Domains) are inve
 
 - The glasses open the mic only while a payment card shows (screens L1, L5, L7). On every other screen the mic is closed (`app/src/voice.ts`, `micWanted`).
 - Sound above a level starts one 2-second clip. The lens sends the clip to the Vidi backend (`POST /api/voice`).
-- Speech to text runs inside the same container: whisper.cpp with the base.en model on 127.0.0.1 (`backend/src/whisper.ts`, `deploy/start.sh`). No outside speech service gets the audio.
-- Vidi's code writes no audio to disk. The log keeps only the length of the heard text, the action and the delay (`voice.heard`), not the words.
+- On the hosted backend, speech to text runs inside the same container: whisper.cpp with the base.en model on 127.0.0.1 (`deploy/Dockerfile`, `deploy/start.sh`, `backend/src/whisper.ts`). A local run uses Parakeet (parakeet-mlx) on the same machine unless `AOH_SPEECH_ENGINE=whisper` is set. No outside speech service gets the audio.
+- On the hosted backend, Vidi's code writes no audio to disk. The local Parakeet engine writes each clip to a temporary folder and deletes it after the call (`backend/src/parakeet.ts`).
+- The log keeps only the length of the heard text, the action and the delay (`voice.heard`), not the words. The backend keeps the last heard text in its database for the lens, until the next heard text replaces it.
 - Only the exact phrase "hold" or "hold payment" acts (`backend/src/speech.ts`, `matchCommand`). "approve" said aloud never approves: approve is a tap only.
 - The glasses never show other words they heard. They show "Heard something. Say hold or tap."
 - The wearer can turn the mic off from the long-press menu ("Mic on/off"). With the mic off, the card says so, and "Hold payment" in the same menu still holds. The mic is on again when the app starts.
