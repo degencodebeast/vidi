@@ -104,15 +104,34 @@ const isObject = (value: unknown): value is Record<string, unknown> => typeof va
 
 /** A `.jsonl` path is the spender ledger (last `paid` line); anything else is one JSON receipt. */
 function readReceipt(path: string): TakeReceipt {
-  const text = readFileSync(path, 'utf8')
+  // Every message here is fixed: a parser or file error can quote the input or a path.
+  let text: string
+  try {
+    text = readFileSync(path, 'utf8')
+  } catch {
+    throw new Error('the receipt file cannot be read')
+  }
   if (path.endsWith('.jsonl')) {
-    const lines = text.split('\n').filter((line) => line.trim() !== '').map((line) => JSON.parse(line) as unknown)
+    const lines: unknown[] = []
+    for (const [index, line] of text.split('\n').entries()) {
+      if (line.trim() === '') continue
+      try {
+        lines.push(JSON.parse(line))
+      } catch {
+        throw new Error(`the ledger is not JSON at line ${index + 1}`)
+      }
+    }
     const paid = lines.filter(isObject).filter((line) => line.state === 'paid' && typeof line.tx_hash === 'string')
     const last = paid[paid.length - 1]
     if (last === undefined) throw new Error('the ledger has no paid line')
     return last as TakeReceipt
   }
-  const parsed = JSON.parse(text) as unknown
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    throw new Error('the receipt is not JSON')
+  }
   if (!isObject(parsed) || typeof parsed.tx_hash !== 'string') throw new Error('the receipt has no tx_hash')
   return parsed as TakeReceipt
 }
@@ -159,10 +178,20 @@ const ADDRESS = /^0x[0-9a-fA-F]{40}$/
 const TX_HASH = /^0x[0-9a-fA-F]{64}$/
 // The address topics are 32-byte words: 12 zero bytes (24 hex digits), then the 20-byte address.
 const ADDRESS_TOPIC = /^0x0{24}[0-9a-fA-F]{40}$/
+const PLAIN_ID = /^[A-Za-z0-9_.:-]{1,80}$/
 const MALFORMED = 'malformed answer from the RPC'
 
 const lower = (value: unknown): string => String(value).toLowerCase()
 const addressOfTopic = (topic: unknown): string => `0x${String(topic).slice(-40)}`.toLowerCase()
+
+function isHttpUrl(value: string): boolean {
+  try {
+    const protocol = new URL(value).protocol
+    return protocol === 'http:' || protocol === 'https:'
+  } catch {
+    return false
+  }
+}
 
 export type JudgeSettings = { payee?: string; amountMinor?: number }
 
@@ -170,6 +199,10 @@ export type JudgeSettings = { payee?: string; amountMinor?: number }
 export function settingsFromEnv(env: Record<string, string | undefined>): { ok: true; settings: JudgeSettings } | { ok: false; row: Row } {
   const bad = (name: string): { ok: false; row: Row } => ({ ok: false, row: row('FAIL', 'the settings are valid', `bad setting ${name}`) })
   const settings: JudgeSettings = {}
+  for (const name of ['JUDGE_HOST', 'JUDGE_RPC_URL', 'JUDGE_FALLBACK_RPC_URL'] as const) {
+    const value = env[name]
+    if (value !== undefined && !isHttpUrl(value)) return bad(name)
+  }
   if (env.JUDGE_PAYEE !== undefined) {
     if (!ADDRESS.test(env.JUDGE_PAYEE)) return bad('JUDGE_PAYEE')
     settings.payee = env.JUDGE_PAYEE
@@ -196,7 +229,7 @@ export async function checkPayment(options: PaymentOptions): Promise<Row[]> {
   try {
     receipt = readReceipt(options.receiptPath)
   } catch (error) {
-    return [row('FAIL', 'the receipt file is readable', error instanceof Error ? error.message : 'unreadable')]
+    return [row('FAIL', 'the receipt file is readable', error instanceof Error ? error.message : 'the receipt cannot be read')]
   }
   if (!TX_HASH.test(receipt.tx_hash)) return [row('FAIL', 'the receipt holds a tx hash', 'the tx_hash is not 0x and 64 hex digits')]
   if (receipt.amount_minor !== undefined && !(typeof receipt.amount_minor === 'number' && Number.isSafeInteger(receipt.amount_minor) && receipt.amount_minor >= 0)) {
@@ -205,7 +238,7 @@ export async function checkPayment(options: PaymentOptions): Promise<Row[]> {
   const wantAmount = BigInt(options.amountMinor ?? (typeof receipt.amount_minor === 'number' ? receipt.amount_minor : AMOUNT_DEFAULT_MINOR))
   const found = (['request_id', 'decision', 'terms_hash', 'grant_id', 'nonce'] as const)
     .filter((key) => receipt[key] !== undefined)
-    .map((key) => `${key}=${String(receipt[key])}`)
+    .map((key) => `${key}=${PLAIN_ID.test(String(receipt[key])) ? String(receipt[key]) : '(not shown)'}`)
   rows.push(row('PASS', 'the receipt holds a tx hash', [...found, `tx_hash=${receipt.tx_hash}`].join(' ')))
   const wantHash = lower(receipt.tx_hash)
   const wantPayee = options.payee ?? (typeof receipt.payee === 'string' ? receipt.payee : undefined)
@@ -223,17 +256,20 @@ export async function checkPayment(options: PaymentOptions): Promise<Row[]> {
   if (tx.kind === 'null') {
     // The RPC answers and has no such transaction. If it also reports a block number, it is live: the hash is not on chain.
     const block = await rpcOnce(tx.url, 'eth_blockNumber', [], timeoutMs)
+    if (block.kind === 'ok' && !(typeof block.result === 'string' && /^0x[0-9a-fA-F]+$/.test(block.result))) return stop('WAIT', MALFORMED)
     return block.kind === 'ok' ? stop('FAIL', `the transaction ${receipt.tx_hash} is not on chain`) : stop('WAIT', 'the RPC has no such transaction and gave no block number')
   }
   if (tx.kind === 'wait') return stop('WAIT', tx.why)
-  const txBody = isObject(tx.result) ? tx.result : {}
+  if (!isObject(tx.result)) return stop('WAIT', MALFORMED)
+  const txBody = tx.result
   const txReceipt = await rpc(options.rpcUrls, 'eth_getTransactionReceipt', [receipt.tx_hash], timeoutMs)
   if (txReceipt.kind !== 'ok') return stop('WAIT', noResult(txReceipt))
   if (!isObject(txReceipt.result)) return stop('WAIT', MALFORMED)
   const body = txReceipt.result
+  if (!Array.isArray(body.logs) || typeof body.status !== 'string') return stop('WAIT', MALFORMED)
 
   const hashesMatch = lower(body.transactionHash) === wantHash && lower(txBody.hash) === wantHash
-  rows.push(row(hashesMatch ? 'PASS' : 'FAIL', 'the transaction on chain has the receipt hash', `chain ${String(body.transactionHash)}, receipt ${receipt.tx_hash}`))
+  rows.push(row(hashesMatch ? 'PASS' : 'FAIL', 'the transaction on chain has the receipt hash', `chain ${String(txBody.hash)} and ${String(body.transactionHash)}, receipt ${receipt.tx_hash}`))
   rows.push(row(lower(body.status) === '0x1' ? 'PASS' : 'FAIL', 'the transaction succeeded', `status ${String(body.status)}`))
 
   const logs = Array.isArray(body.logs) ? body.logs.filter(isObject) : []
@@ -318,29 +354,33 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
   const started = Date.now()
 
   process.stdout.write(`judge: commit ${commit()}, node ${process.version}\n`)
-  process.stdout.write(`judge: RPC ${rpcUrls[0]}${rpcUrls.length > 1 ? ` (fallback ${rpcUrls[1]})` : ' (no fallback RPC: the repo names only one Arc Testnet RPC)'}\n`)
-  process.stdout.write(`judge: hosted ${host}\n`)
-  process.stdout.write(`judge: payment receipt ${receiptPath}${receiptPath === RECEIPT_DEFAULT ? ' (the 2026-11-28 evidence transfer, request 14, not the take receipt)' : ''}\n`)
+  const made = settingsFromEnv(env)
+  if (made.ok) {
+    process.stdout.write(`judge: RPC ${rpcUrls[0]}${rpcUrls.length > 1 ? ` (fallback ${rpcUrls[1]})` : ' (no fallback RPC: the repo names only one Arc Testnet RPC)'}\n`)
+    process.stdout.write(`judge: hosted ${host}\n`)
+  }
+  const shownReceipt = receiptPath.startsWith('/') ? '(a custom path)' : receiptPath
+  process.stdout.write(`judge: payment receipt ${shownReceipt}${receiptPath === RECEIPT_DEFAULT ? ' (the 2026-11-28 evidence transfer, request 14, not the take receipt)' : ''}\n`)
 
   process.stdout.write('\n== replay (no network) ==\n')
   const replay = await runReplay()
 
-  process.stdout.write('\n== live checks (GET and JSON-RPC reads only) ==\n')
-  const live = [await checkHealth(host), await checkClosedRoute(host)]
-  for (const item of live) print(item)
-
-  process.stdout.write('\n== payment tied to approval ==\n')
-  const made = settingsFromEnv(env)
+  let live: Row[] = []
   let payment: Row[]
   if (!made.ok) {
     payment = [made.row]
   } else {
+    process.stdout.write('\n== live checks (GET and JSON-RPC reads only) ==\n')
+    live = [await checkHealth(host), await checkClosedRoute(host)]
+    for (const item of live) print(item)
+    process.stdout.write('\n== payment tied to approval ==\n')
     try {
       payment = await checkPayment({ receiptPath, rpcUrls, ...made.settings })
-    } catch (error) {
-      payment = [row('FAIL', 'the payment check ran', error instanceof Error ? `unexpected error: ${error.message}` : 'unexpected error')]
+    } catch {
+      payment = [row('FAIL', 'the payment check ran', 'unexpected error')]
     }
   }
+  if (!made.ok) process.stdout.write('\n== settings ==\n')
   for (const item of payment) print(item)
 
   process.stdout.write('\n== not checked by the replay ==\n')

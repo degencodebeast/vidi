@@ -44,6 +44,9 @@ type ChainOptions = {
   noBlock?: boolean
   log?: Record<string, unknown>
   decimalsRaw?: string
+  dropFromReceipt?: string
+  txRaw?: unknown
+  blockRaw?: unknown
 }
 function chain(options: ChainOptions = {}) {
   return (_req: IncomingMessage, res: ServerResponse, body: string): void => {
@@ -55,18 +58,20 @@ function chain(options: ChainOptions = {}) {
     if (call.method === 'eth_chainId') return reply('0x4cef52')
     if (call.method === 'eth_blockNumber') {
       if (options.noBlock === true) { res.statusCode = 500; return void res.end('') }
-      return reply('0x10')
+      return reply(options.blockRaw ?? '0x10')
     }
     if (call.method === 'eth_call') return reply(options.decimalsRaw ?? word(options.decimals ?? 6n))
-    if (call.method === 'eth_getTransactionByHash') return reply(options.txNull === true ? null : { hash: TX, to: TOKEN, from: FROM })
+    if (call.method === 'eth_getTransactionByHash') return reply(options.txNull === true ? null : 'txRaw' in options ? options.txRaw : { hash: TX, to: TOKEN, from: FROM })
     if (call.method === 'eth_getTransactionReceipt') {
-      return reply({
+      const full: Record<string, unknown> = {
         transactionHash: options.receiptHash ?? TX,
         status: options.status ?? '0x1',
         from: FROM,
         to: TOKEN,
         logs: [{ address: TOKEN, topics: [TRANSFER_TOPIC, pad(FROM), pad(options.to ?? PAYEE)], data: word(options.value ?? 12_000_000n), ...options.log }],
-      })
+      }
+      if (options.dropFromReceipt !== undefined) delete full[options.dropFromReceipt]
+      return reply(full)
     }
     res.statusCode = 400
     res.end('{}')
@@ -321,5 +326,87 @@ test('a closed route that answers a 5xx other than 503 is WAIT, not FAIL', async
     assert.equal((await checkClosedRoute(bad.url, 2000)).state, 'WAIT')
   } finally {
     await bad.close()
+  }
+})
+
+const SECRET = 'sk-test-0123456789abcdef-never-printed'
+
+test('L-D: a receipt file that is not JSON prints a fixed message, never its contents or a path', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'judge-test-'))
+  const jsonl = join(dir, 'bad.jsonl')
+  writeFileSync(jsonl, `{"state":"sending"}\n${SECRET} not json\n`)
+  const json = join(dir, 'bad.json')
+  writeFileSync(json, `{ ${SECRET} `)
+  for (const path of [jsonl, json, join(dir, 'missing.json')]) {
+    const rows = await checkPayment({ receiptPath: path, rpcUrls: ['http://127.0.0.1:9'], ...PAYMENT })
+    assert.equal(rows[0]?.state, 'FAIL')
+    const text = rows.map((row) => `${row.name} ${row.detail}`).join('\n')
+    assert.doesNotMatch(text, new RegExp(`${SECRET}|judge-test-|/tmp|/var`))
+  }
+  const rows = await checkPayment({ receiptPath: jsonl, rpcUrls: ['http://127.0.0.1:9'], ...PAYMENT })
+  assert.match(rows[0]?.detail ?? '', /line 2/)
+})
+
+test('L-D: a receipt field that is not a plain id is not printed', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'judge-test-'))
+  const path = join(dir, 'r.json')
+  writeFileSync(path, JSON.stringify({ tx_hash: TX, grant_id: `${SECRET} with spaces` }))
+  const rpc = await listen(chain())
+  try {
+    const rows = await checkPayment({ receiptPath: path, rpcUrls: [rpc.url], ...PAYMENT })
+    assert.doesNotMatch(rows.map((row) => row.detail).join('\n'), new RegExp(SECRET))
+  } finally {
+    await rpc.close()
+  }
+})
+
+test('L-C: a bad JUDGE_HOST, JUDGE_RPC_URL or JUDGE_FALLBACK_RPC_URL is FAIL "bad setting <name>"', () => {
+  for (const name of ['JUDGE_HOST', 'JUDGE_RPC_URL', 'JUDGE_FALLBACK_RPC_URL']) {
+    for (const value of ['not a url', 'ftp://example.com', '', 'file:///etc/passwd']) {
+      const made = settingsFromEnv({ [name]: value })
+      assert.equal(made.ok, false, `${name}=${value}`)
+      if (!made.ok) assert.match(made.row.detail, new RegExp(`bad setting ${name}`))
+    }
+    assert.equal(settingsFromEnv({ [name]: 'https://example.com/x' }).ok, true)
+    assert.equal(settingsFromEnv({ [name]: 'http://127.0.0.1:8545' }).ok, true)
+  }
+})
+
+test('L-A: answers with a missing logs field, a missing status, a non-object transaction or a non-hex block number are WAIT "malformed answer"', async () => {
+  const cases: ChainOptions[] = [
+    { dropFromReceipt: 'logs' },
+    { dropFromReceipt: 'status' },
+    { txRaw: 'nope' },
+    { txRaw: 5 },
+    { txNull: true, blockRaw: 'soon' },
+    { txNull: true, blockRaw: {} },
+  ]
+  for (const [index, options] of cases.entries()) {
+    const rpc = await listen(chain(options))
+    try {
+      const rows = await checkPayment({ receiptPath: ledger(), rpcUrls: [rpc.url], ...PAYMENT })
+      assert.ok(rows.some((row) => row.state === 'WAIT' && /malformed answer/.test(row.detail)), `case ${index}`)
+      assert.ok(!rows.some((row) => row.state === 'FAIL'), `case ${index}`)
+    } finally {
+      await rpc.close()
+    }
+  }
+})
+
+test('L-A: the hash row prints the chain hash from the transaction body, not the receipt hash twice', async () => {
+  const rpc = await listen((_req, res, body) => {
+    const call = JSON.parse(body) as { id: number; method: string }
+    const reply = (result: unknown): void => { res.end(JSON.stringify({ jsonrpc: '2.0', id: call.id, result })) }
+    if (call.method === 'eth_chainId') return reply('0x4cef52')
+    if (call.method === 'eth_getTransactionByHash') return reply({ hash: TX_OTHER })
+    return chain()(_req, res, body)
+  })
+  try {
+    const rows = await checkPayment({ receiptPath: ledger(), rpcUrls: [rpc.url], ...PAYMENT })
+    const hashRow = rows.find((row) => /receipt hash/.test(row.name))
+    assert.equal(hashRow?.state, 'FAIL')
+    assert.match(hashRow?.detail ?? '', new RegExp(TX_OTHER))
+  } finally {
+    await rpc.close()
   }
 })
