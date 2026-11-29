@@ -237,27 +237,25 @@ test('L6 the real backend: a stale lens approve draws the terms-changed screen',
   assert.deepEqual([s.banner.text, s.body.text], ['REFUSED: the terms changed.', 'Showing the new terms.'])
 })
 
-test('L8 heard approve draws: the word, a question mark, and "Say it again, or tap." and the card stays', () => {
+test('L8 heard words that are not a command: a fixed line, the card help stays, the card stays', () => {
   const heard = { text: 'approve', delay_ms: 300, action: 'none', expires_at: 't' }
   const state = stateOf(body([card()], { heard }))
   const s = screenFor(state, 0)
-  assert.deepEqual([s.status.text, s.status.color, s.help.text, s.help.color], ['Heard: "approve" ?', 3, 'Say it again, or tap.', 2])
+  const plain = screenFor(stateOf(body([card()])), 0)
+  assert.deepEqual([s.status.text, s.status.color], ['Heard something. Say hold or tap.', 3])
+  assert.deepEqual(s.help, plain.help)
   assert.match(s.body.text, /2,150 USDC/)
   assert.notEqual(shownCard(state, 0), null)
 })
 
-test('L8 heard unclear words: the text as heard, with no delay', () => {
-  const s = screenFor(stateOf(body([card()], { heard: { text: 'a prove', delay_ms: 300, action: 'none', expires_at: 't' } })), 0)
-  assert.equal(s.status.text, 'Heard: "a prove" ?')
-  assert.doesNotMatch(everyText(s), /ms\)/)
-})
-
-test('L8 heard nothing clear, and a long phrase stays within 40 characters', () => {
+test('L8 never shows the words it heard, and an empty text gives the same line', () => {
   const none = (text: string) => screenFor(stateOf(body([card()], { heard: { text, delay_ms: 300, action: 'none', expires_at: 't' } })), 0)
-  assert.equal(none('  ').status.text, 'Heard: nothing clear')
-  const long = none('please approve this payment right now because I said so').status.text
-  assert.ok(long.length <= 40)
-  assert.match(long, /^Heard: "please approve .*\.\.\." \?$/)
+  const said = none('please send it now').status.text
+  assert.equal(said, 'Heard something. Say hold or tap.')
+  assert.doesNotMatch(said, /please|send|"/i)
+  assert.equal(none('').status.text, said)
+  assert.equal(none('  ').status.text, said)
+  assert.ok(said.length <= 40)
 })
 
 test('L8 under a result screen the result wins and the heard line is not drawn', () => {
@@ -380,18 +378,6 @@ test('TC21 a consume of a voided grant shows spend blocked for 3 s, then the car
   assert.equal(s.banner.text, '! APPROVAL VOID !')
   assert.doesNotMatch(everyText(s), /REFUSED|held before the spend/i)
   store.close()
-})
-
-test('L8 heard text with a newline or control character stays on one line', () => {
-  const s = screenFor(stateOf(body([card()], { heard: { text: 'approve\nnow\t\u0007  ok', delay_ms: 5, action: 'none', expires_at: 't' } })), 0)
-  assert.equal(s.status.text, 'Heard: "approve now ok" ?')
-  assert.doesNotMatch(s.status.text, /[\n\t\u0007]/)
-})
-
-test('L8 heard long emoji text is cut by whole characters', () => {
-  const s = screenFor(stateOf(body([card()], { heard: { text: '😀'.repeat(30), delay_ms: 5, action: 'none', expires_at: 't' } })), 0)
-  assert.equal(s.status.text, `Heard: "${'😀'.repeat(23)}..." ?`)
-  assert.equal(s.status.text.isWellFormed(), true)
 })
 
 test('L6 ALREADY_DECIDED a long decider name is cut so the body stays within 40 characters', () => {
