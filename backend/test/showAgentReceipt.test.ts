@@ -155,3 +155,9 @@ test('a cut never splits an emoji', () => {
   const edge = renderReceipt({ ...base, receipt: { ...base.receipt, plan: { ...base.receipt.plan, reason: `${'x'.repeat(89)}😀` } } })
   assert.ok(edge.includes(`reason="${'x'.repeat(89)}😀"`))
 })
+
+test('every Bidi_Control code point is removed from the output', () => {
+  const all = '؜‎‏‪‫‬‭‮⁦⁧⁨⁩'
+  const out = renderReceipt({ ...base, receipt: { ...base.receipt, plan: { ...base.receipt.plan, payee: `a${all}b`, reason: `c${all}d` } } })
+  assert.ok(!/\p{Bidi_Control}/u.test(out))
+})

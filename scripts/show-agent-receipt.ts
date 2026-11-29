@@ -20,7 +20,7 @@ function object(value: unknown): Json | null {
 
 /** One value as one line of text: control characters become spaces, and it is cut at 90 characters. */
 function cut(value: unknown): string {
-  const text = String(value).replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, ' ')
+  const text = String(value).replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, ' ')
   const points = Array.from(text)
   return points.length > MAX_VALUE ? `${points.slice(0, MAX_VALUE - 1).join('')}…` : text
 }
