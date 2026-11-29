@@ -4,7 +4,7 @@ Nothing pays until you've seen it.
 
 Vidi turns spend requests from AI agents and teammates in Telegram into a gate on your paired glasses: one tap grants one spend, saying hold stops it, and any edit voids it.
 
-Built for Heads Up: Even Realities Hackathon. Site: https://vidi-wheat.vercel.app · Code: https://github.com/degencodebeast/vidi
+Built for Heads Up: Even Realities Hackathon. Demo video: https://vimeo.com/1251073740 · Site: https://vidi-wheat.vercel.app · Code: https://github.com/degencodebeast/vidi
 
 ## Why glasses
 
