@@ -18,6 +18,7 @@ The table was run on commit 7ed686e, the parent of the commit that set these cou
 | `node --test 'backend/test/**/*.test.ts'` | `ℹ tests 798`, `ℹ pass 798`, `ℹ fail 0` |
 | `node --test 'app/test/**/*.test.ts'` | `ℹ tests 154`, `ℹ pass 154`, `ℹ fail 0` |
 | Open the [Arc Testnet transaction](https://explorer.testnet.arc.io/tx/0x59b17b188ea1169d63b4dc3b527f36e407f3ad58b6babb159be53b6eb6a38a7b) (test USDC, sent 2026-11-28) | One test transfer after one approval. The send and the paid state are in `evidence/arc/transfer-ledger.jsonl`. No mainnet, no real money. |
+| Open the [demo video's test transfer](https://explorer.testnet.arc.io/tx/0x7aff77e1b3a3341c747fbd788af925f7660681e8d75fb90ec72b9f58300b2445) (test USDC, sent 2026-11-29), or check it with `JUDGE_RECEIPT=evidence/take/receipt-12.json bash scripts/judge.sh` | Request #12 in the video: one lens approve, one spend, then 12 test USDC on Arc Testnet. `evidence/take/receipt-12.json` holds the request, the terms hash, the grant and the tx hash. The recipient row stays "not checked": the backend does not record the payee address. Its own check compared the transfer with its setting and posted "Checked on Arc testnet: 12 USDC sent to the payee address." in the card thread. |
 | Read the [Proof](#proof) table below | One row per claim, with the command and the proof files for it. |
 
 Vidi was called GlanceGate during the build; some addresses keep that name.

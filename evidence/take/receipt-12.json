@@ -1,0 +1,8 @@
+{
+  "request_id": 12,
+  "decision": "approved",
+  "terms_hash": "d8c23548e3a3efd067e541fd621c49195388f3f643ffab8727e981e0c9e57711",
+  "grant_id": "84ad2e3d-0b45-418d-ab79-9dbb200b4d64",
+  "amount_minor": 12000000,
+  "tx_hash": "0x7aff77e1b3a3341c747fbd788af925f7660681e8d75fb90ec72b9f58300b2445"
+}
