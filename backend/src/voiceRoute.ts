@@ -82,6 +82,8 @@ export type VoiceAnswer = {
  * Empty or whitespace-only text sets no `heard` slot (room noise).
  * Voice is hold-only (TC29): an exact "approve" sets `heard` with `action: none` and decides
  * nothing, because the approve window is cut. The replay calls this with recognised text only.
+ * Only a hold keeps its words: any other speech (an "approve", a bystander) is stored and answered
+ * with empty text, so the server keeps no words that were not a command.
  */
 export function applyVoiceCommand({
   store,
@@ -101,9 +103,10 @@ export function applyVoiceCommand({
   now: Date
 }): VoiceAnswer {
   const action: LensHeardAction = matchCommand(speech.text) === 'hold' ? 'hold' : 'none'
+  const text = action === 'hold' ? speech.text : ''
   const decision = store.runQueued(now, () => {
     // Room noise gives an empty result: no slot, so the lens draws nothing new.
-    if (speech.text.trim() !== '') store.setHeard({ heard: { text: speech.text, delay_ms: speech.delay_ms, action }, now })
+    if (speech.text.trim() !== '') store.setHeard({ heard: { text, delay_ms: speech.delay_ms, action }, now })
     if (action !== 'hold') return null
     // S4-34: an all-digit id too long to be a stored request is unknown, like the decision route.
     if (requestId === 'unknown') return { state: 'unknown' }
@@ -122,7 +125,7 @@ export function applyVoiceCommand({
     )
     return decisionAnswer(result, 'hold')
   })
-  return { text: speech.text, confidence: speech.confidence, delay_ms: speech.delay_ms, action, decision }
+  return { text, confidence: speech.confidence, delay_ms: speech.delay_ms, action, decision }
 }
 
 /** `POST /api/voice?request_id=&terms_hash=`; returns false when the request is for another route. */
@@ -197,7 +200,7 @@ async function serveVoice(context: VoiceRouteContext, req: IncomingMessage, res:
       now: now(),
     })
     // Counts only: the speech itself never reaches the log.
-    log('info', 'voice.heard', { chars: [...answer.text].length, action: answer.action, delay_ms: answer.delay_ms })
+    log('info', 'voice.heard', { chars: [...heard.text].length, action: answer.action, delay_ms: answer.delay_ms })
     return json(res, 200, answer)
   } catch (error) {
     log('warn', 'voice.unavailable', { message: error instanceof Error ? error.message : 'unknown' })
