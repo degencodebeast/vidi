@@ -4,6 +4,22 @@ Nothing pays until you've seen it.
 
 Vidi turns spend requests from AI agents and teammates in Telegram into a gate on your paired glasses: one tap grants one spend, saying hold stops it, and any edit voids it.
 
+## Check it in 5 minutes (no keys)
+
+You need Node 24 and this repository. No npm install is needed. You need no keys, no `.env` file and no network. The replay starts only a local backend on 127.0.0.1, with a fake Telegram inside the same program and a stand-in spender. It makes no call to Telegram or to Arc.
+
+The hosted demo has one approver: the glasses of the person who runs it. So a judge checks the flow with the replay and the video, not by pairing. See [JUDGE.md](JUDGE.md).
+
+The table was run on commit 9095ace, the parent of the commit that added this section.
+
+| Do this | You see |
+| --- | --- |
+| `bash scripts/replay.sh` | One `PASS <row> ...` line per check, 43 in all. The last two lines are: `NOT CHECKED HERE: strict time order across a Telegram line (no test covers this; see README Known limits)` and `PASS (1 not checked by replay)`. The exit code is 0. |
+| `node --test 'backend/test/**/*.test.ts'` | `ℹ tests 768`, `ℹ pass 768`, `ℹ fail 0` |
+| `node --test 'app/test/**/*.test.ts'` | `ℹ tests 145`, `ℹ pass 145`, `ℹ fail 0` |
+| Open the [Arc Testnet transaction](https://explorer.testnet.arc.io/tx/0x59b17b188ea1169d63b4dc3b527f36e407f3ad58b6babb159be53b6eb6a38a7b) (test USDC, sent 2026-11-28) | One test transfer after one approval. The send and the paid state are in `evidence/arc/transfer-ledger.jsonl`. No mainnet, no real money. |
+| Read the [Proof](#proof) table below | One row per claim, with the command and the proof files for it. |
+
 Vidi was called GlanceGate during the build; some addresses keep that name.
 
 ## What is new

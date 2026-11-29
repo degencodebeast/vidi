@@ -1,5 +1,7 @@
 # Judge guide
 
+The hosted demo has one approver: the glasses of the person who runs it. So you check the flow with the replay and the video, not by pairing.
+
 Vidi turns spend requests from AI agents and teammates in Telegram into a gate on your paired glasses: one tap grants one spend, saying hold stops it, and any edit voids it. This page shows how to check each claim in about five minutes. You need Node 24 and this repository. You need no keys, no network and no `.env` file. All data is made-up test data. No real payments happen.
 
 Tested in the simulator only. Not tested on G2 hardware.
@@ -10,7 +12,7 @@ Tested in the simulator only. Not tested on G2 hardware.
 bash scripts/replay.sh
 ```
 
-The replay starts the real backend with a fake Telegram port and a stand-in spender. It runs with no keys. It prints one line per check: `PASS <row> <what was checked>` or `FAIL <row> <what failed>`. It exits non-zero on any FAIL.
+The replay starts the real backend with a fake Telegram inside the same program and a stand-in spender. It runs with no keys. It prints one line per check: `PASS <row> <what was checked>` or `FAIL <row> <what failed>`. It exits non-zero on any FAIL.
 
 A good run ends with these two lines:
 
